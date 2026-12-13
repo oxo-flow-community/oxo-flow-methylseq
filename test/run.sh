@@ -16,11 +16,12 @@ trap 'rm -rf "$TMPDIR_TEST"' EXIT
 
 # Expanded shell for one rule (all instances), comments stripped so assertions
 # match executable flags rather than explanatory comments.
-expanded() {
+expanded_to() {
     local workflow=${2:-main.oxoflow}
+    local out=$3
     "$OXO" debug "$workflow" -r "$1" 2>&1 \
         | sed -n '/Shell (expanded):/,$p' \
-        | sed '/^[[:space:]]*#/d'
+        | sed '/^[[:space:]]*#/d' > "$out"
 }
 
 fail() {
@@ -63,29 +64,43 @@ echo "==> dry-run with default config"
 grep -qE "would (run|execute)" "$TMPDIR_TEST/default.txt"
 
 echo "==> debug: expanded commands contain no literal {wildcards}"
-"$OXO" debug main.oxoflow 2>&1 | grep -q '{sample}' && { echo "unexpanded wildcards in debug output"; exit 1; } || true
+"$OXO" debug main.oxoflow > "$TMPDIR_TEST/debug-all.txt" 2>&1 || true
+# Extract only the executed shell bodies; descriptions and warnings legitimately
+# contain the pattern text.
+awk '
+  /Shell \(expanded\):/ { sub(/^.*Shell \(expanded\):/, ""); if ($0 != "") print; f=1; next }
+  /^── Rule:|^  (Description|Outputs|Dependencies):/ { f=0 }
+  f { print }
+' "$TMPDIR_TEST/debug-all.txt" > "$TMPDIR_TEST/debug-shells.txt"
+if grep -q '{sample}' "$TMPDIR_TEST/debug-shells.txt"; then
+    fail "unexpanded wildcards in debug shell output"
+fi
 
 echo "==> 5.0.0 default path: combined index + Bismark 3.6 threading"
-expanded bismark_genomepreparation | grep -q -- '--combined_genome' \
+expanded_to bismark_genomepreparation main.oxoflow "$TMPDIR_TEST/genomeprep.shell"
+grep -q -- '--combined_genome' "$TMPDIR_TEST/genomeprep.shell" \
     || fail "genome preparation does not request --combined_genome"
-expanded bismark_genomepreparation | grep -q -- '--parallel $pthreads' \
+grep -q -- '--parallel $pthreads' "$TMPDIR_TEST/genomeprep.shell" \
     || fail "genome preparation does not request --parallel"
-expanded bismark_align | grep -q -- '--combined_index' \
+expanded_to bismark_align main.oxoflow "$TMPDIR_TEST/align.shell"
+grep -q -- '--combined_index' "$TMPDIR_TEST/align.shell" \
     || fail "Bismark alignment has no --combined_index path"
-expanded bismark_align | grep -q -- '-p $pthreads' \
+grep -q -- '-p $pthreads' "$TMPDIR_TEST/align.shell" \
     || fail "Bismark alignment has no Bowtie 2 -p threading"
-if expanded bismark_align | grep -q -- '--multicore'; then
+if grep -q -- '--multicore' "$TMPDIR_TEST/align.shell"; then
     fail "Bismark alignment still uses the 4.x --multicore model"
 fi
-expanded bismark_deduplicate | grep -q -- '--parallel $pthreads' \
+expanded_to bismark_deduplicate main.oxoflow "$TMPDIR_TEST/dedup.shell"
+grep -q -- '--parallel $pthreads' "$TMPDIR_TEST/dedup.shell" \
     || fail "deduplicate_bismark does not request --parallel"
 
 echo "==> 5.0.0 default path: Trim Galore 2.7.0 raw + trimmed FastQC"
-expanded trimgalore | grep -q -- '--fastqc_raw --fastqc' \
+expanded_to trimgalore main.oxoflow "$TMPDIR_TEST/trimgalore.shell"
+grep -q -- '--fastqc_raw --fastqc' "$TMPDIR_TEST/trimgalore.shell" \
     || fail "Trim Galore does not request raw + trimmed FastQC"
-expanded trimgalore | grep -q -- '--fastqc_args' \
+grep -q -- '--fastqc_args' "$TMPDIR_TEST/trimgalore.shell" \
     || fail "Trim Galore FastQC does not receive --fastqc_args"
-expanded trimgalore | grep -q -- 'trimming_report.json' \
+grep -q -- 'trimming_report.json' "$TMPDIR_TEST/trimgalore.shell" \
     || fail "Trim Galore JSON reports are not produced"
 # FastQC runs inside Trim Galore in the default path (upstream 5.0.0)
 if grep -qE '^  [0-9]+\. fastqc_cohort_S1 +\[run:' "$TMPDIR_TEST/default.txt"; then
@@ -94,22 +109,22 @@ fi
 
 echo "==> 5.0.0 default path: split methylation calls + R2 auto defaults"
 grep -A 6 'bismark_methylationextractor_cohort_S1 .*\[run:' "$TMPDIR_TEST/default.txt" \
-    | grep -q 'methylation_calls/CpG_OT_' \
+    > "$TMPDIR_TEST/extractor.section" || true
+grep -q 'methylation_calls/CpG_OT_' "$TMPDIR_TEST/extractor.section" \
     || fail "default extraction does not declare the split CpG_OT files"
-if grep -A 6 'bismark_methylationextractor_cohort_S1 .*\[run:' "$TMPDIR_TEST/default.txt" \
-    | grep -q 'CpG_context_'; then
+if grep -q 'CpG_context_' "$TMPDIR_TEST/extractor.section"; then
     fail "default extraction declares merged CpG_context files"
 fi
-extractor_shell=$(expanded bismark_methylationextractor)
-grep -q -- '--ignore_r2 \$ignore_r2' <<<"$extractor_shell" \
+expanded_to bismark_methylationextractor main.oxoflow "$TMPDIR_TEST/extractor.shell"
+grep -q -- '--ignore_r2 \$ignore_r2' "$TMPDIR_TEST/extractor.shell" \
     || fail "extraction has no --ignore_r2 path"
-grep -q 'ignore_r2=2' <<<"$extractor_shell" \
+grep -q 'ignore_r2=2' "$TMPDIR_TEST/extractor.shell" \
     || fail "default extraction does not fall back to --ignore_r2 2"
-grep -q -- '--ignore_3prime_r2 \$ignore_3prime_r2' <<<"$extractor_shell" \
+grep -q -- '--ignore_3prime_r2 \$ignore_3prime_r2' "$TMPDIR_TEST/extractor.shell" \
     || fail "extraction has no --ignore_3prime_r2 path"
-grep -q 'ignore_3prime_r2=2' <<<"$extractor_shell" \
+grep -q 'ignore_3prime_r2=2' "$TMPDIR_TEST/extractor.shell" \
     || fail "default extraction does not fall back to --ignore_3prime_r2 2"
-if expanded bismark_methylationextractor | grep -q -e '--multicore' -e '--buffer_size'; then
+if grep -q -e '--multicore' -e '--buffer_size' "$TMPDIR_TEST/extractor.shell"; then
     fail "methylation extractor still passes 4.x --multicore/--buffer_size"
 fi
 # an R2 end handled by Trim Galore drops the default ignore
@@ -145,10 +160,10 @@ if grep -qE 'bismark_methylationextractor_cohort_S1 +\[run:' "$TMPDIR_TEST/comp.
     fail "comprehensive=true still runs the split-call rule"
 fi
 grep -A 6 'bismark_methylationextractor_comprehensive_cohort_S1 .*\[run:' "$TMPDIR_TEST/comp.txt" \
-    | grep -q 'CpG_context_' \
+    > "$TMPDIR_TEST/comp-extractor.section" || true
+grep -q 'CpG_context_' "$TMPDIR_TEST/comp-extractor.section" \
     || fail "comprehensive=true does not declare merged CpG output"
-if grep -A 6 'bismark_methylationextractor_comprehensive_cohort_S1 .*\[run:' "$TMPDIR_TEST/comp.txt" \
-    | grep -q 'methylation_calls/CpG_OT_'; then
+if grep -q 'methylation_calls/CpG_OT_' "$TMPDIR_TEST/comp-extractor.section"; then
     fail "comprehensive=true also declares split CpG_OT files"
 fi
 
@@ -156,9 +171,10 @@ echo "==> 5.0.0 bwameth branch: task-local reference + Picard metrics naming"
 "$OXO" dry-run main.oxoflow --samples first:1 aligner=bwameth > "$TMPDIR_TEST/bwameth.txt" 2>&1
 grep -q 'bwameth_ref' "$TMPDIR_TEST/bwameth.txt" \
     || fail "bwameth alignment does not build the task-local reference dir"
-expanded bwameth_align | grep -q -- '--reference "bwameth_ref/\$fa"' \
+expanded_to bwameth_align main.oxoflow "$TMPDIR_TEST/bwameth.shell"
+grep -q -- '--reference "bwameth_ref/\$fa"' "$TMPDIR_TEST/bwameth.shell" \
     || fail "bwameth alignment does not read the task-local reference"
-if expanded bwameth_align | grep -q 'ln -sf "$PWD".*refs/BwamethIndex'; then
+if grep -q 'ln -sf "$PWD".*refs/BwamethIndex' "$TMPDIR_TEST/bwameth.shell"; then
     fail "bwameth alignment still writes into the shared index"
 fi
 grep -q 'markdup.sorted.metrics.txt' "$TMPDIR_TEST/bwameth.txt" \
