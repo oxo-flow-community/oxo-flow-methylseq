@@ -1,8 +1,9 @@
 # Engine per-run state (checkpoints, logs)
 .oxo-flow/
 
-# test/run.sh materializes the single-end variant from main.oxoflow
+# test/run.sh materializes variant workflows from main.oxoflow
 .se-tmp.oxoflow
+.phase2-*.oxoflow
 
 # Rule workdir staging symlinks (Trim Galore/FastQC naming, raw-read fallback)
 *_1.fastq.gz
@@ -12,8 +13,14 @@
 *_trimmed.fq.gz
 
 # Live-run artifacts (results/, workdirs, built indexes)
-results/
-refs/
-S3.fastq.gz
-*_work/
-multiqc_plots/
+/results/
+/refs/
+/S3.fastq.gz
+/*_work/
+/multiqc_plots/
+
+# Scratch files written in the task cwd by the vendored/port shell helpers
+/usable.bed
+/windows.bed
+/windows_seq.bed
+/zcat-bin/

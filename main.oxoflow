@@ -1,4 +1,5 @@
-# oxo-flow port of nf-core/methylseq 5.0.0 (Phase 1: default Bismark path).
+# oxo-flow port of nf-core/methylseq 5.0.0 (Phase 2: bwa-mem3, 5-Base/TAPS,
+# rastair2 and the 5.0.0 targeted filters).
 #
 # Upstream: https://github.com/nf-core/methylseq @ 5.0.0
 #   (sha 46c8b0a474ec379d4bd6b20d7f496c7d32455cc5)
@@ -9,6 +10,27 @@
 # when no prebuilt Bismark index is supplied, exactly like the upstream default.
 # FastQC runs standalone only with skip_trimming (upstream 5.0.0: Trim Galore
 # writes the raw and trimmed FastQC reports in the default path).
+#
+# Phase 2 adds:
+# - the bwa-mem3 0.18.0 aligner (`aligner = "bwamem3"`): a `--meth` index,
+#   `mem --meth` alignment, dupblaster 0.3.1 + mako 0.1.8 deduplication by
+#   default (`dedup_tool = ""`), or Picard MarkDuplicates
+#   (`dedup_tool = "picard"`), and the same MethylDackel/rastair downstream
+#   branches as the other bwa aligners;
+# - Bismark's 5-Base/TAPS mode (`aligner = "bismark"` + `taps = true` or
+#   `illumina_5base = true`): bwa-mem3 `--meth` index, `bismark --bwamem3`
+#   alignment against the unconverted FASTA, normal Bismark extraction and
+#   reports; `five_base_baseq` is passed through;
+# - rastair 2 (`taps_caller = "rastair2"`, `accept_rastair2_license`), which
+#   is free for non-commercial use only and is gated in config_guard; the
+#   rastair 0.8 caller stays the default;
+# - explicit `trim_OT`/`trim_OB` M-bias trims for both callers, the 5.0.0
+#   targeted CpG-boundary widening/filtering (widen_targets_cpg +
+#   filter_bedgraph_targets/filter_cov_targets, `*.targeted.cov`) and
+#   targeted rastair/rastair2 calls (`*.targeted.bed`).
+# Phase 3 (methylsieve, riker, methurator, UMI/fgumi, methylation summary,
+# spike-in controls and multi-panel targeted sequencing) remains excluded and
+# is recorded in the README inventory and metadata.json.
 #
 # Fidelity notes:
 # - Commands mirror the upstream modules under the same param defaults
@@ -41,7 +63,14 @@
 # limitations — see the README for the full list):
 # - bismark_hisat output BAMs/reports are renamed to the canonical
 #   `_bismark_bt2_` names so the shared downstream chain works unchanged
-#   (upstream names them `_bismark_hisat2_`; the infix is cosmetic).
+#   (upstream names them `_bismark_hisat2_`; the infix is cosmetic). The same
+#   normalization renames Bismark's 5-Base/TAPS `_bismark_bwamem3_` outputs.
+# - `aligner` is a literal config value in oxo-flow, so upstream's dynamic
+#   `aligner = params.taps ? 'bwamem3' : 'bismark'` default cannot be
+#   reproduced: `taps = true` alone keeps the default Bismark aligner and
+#   therefore runs Bismark's 5-Base/TAPS mode, while `aligner = "bwamem3"`
+#   must be set explicitly for the rastair route (upstream `--taps` alone
+#   would select bwa-mem3).
 # - `--known-splicesite-infile <(...)` process substitution is replaced by
 #   materializing the splice-site list to a temp file (same input data).
 # - `--PROGRAM_RECORD_ID 'null'` is passed as `--PROGRAM_RECORD_ID null`
@@ -49,17 +78,28 @@
 # - preseq's `*.command.log` is preseq's own stderr (oxo-flow has no
 #   Nextflow .command.err file).
 # - The Bismark index directory always contains the FASTA as `reference.fa`
-#   (canonical name), and the staged reference for the bwameth/bwamem/HS
-#   branches lives at refs/FastaRef/reference.fa with refs/RefDict/reference.dict.
+#   (canonical name), and the staged reference for the bwameth/bwamem/bwamem3,
+#   Bismark 5-Base/TAPS and HS branches lives at refs/FastaRef/reference.fa
+#   with refs/RefDict/reference.dict.
 # - `picard_bedtointervallist` writes `target_regions.intervallist` (upstream
 #   uses the BED file's basename; the port uses a fixed canonical name).
 # - Envs: upstream splits GUNZIP/UNTAR into a coreutils env and rastair into
 #   three envs; the port merges the decompression dep into the tool env and
-#   uses one rastair env (the `=*_2` build, which carries the R helper
-#   scripts) for every rastair rule.
-# - TAPS on the bismark aligners: upstream 4.2.0 built no fasta index for that
-#   combination, so BAM_TAPS_CONVERSION silently produced nothing there; the
-#   port replicates that behavior (use bwameth or bwamem for rastair 0.8 TAPS).
+#   uses one rastair 0.8 env (the `=*_2` build, which carries the R helper
+#   scripts) for every rastair 0.8 rule. rastair 2 has its own env (2.2.0).
+# - TAPS on the bismark aligner: upstream 5.0.0 runs Bismark's own
+#   5-Base/TAPS mode, ported here; rastair still does not run on that branch.
+# - bwamem3 final BAM with skip_deduplication/rrbs: MethylDackel reads a
+#   canonical <sample>.markdup.sorted.bam symlink so call-file names stay
+#   stable; the published final BAM keeps the upstream <sample>.sorted.bam.
+# - rastair2 publishes only the selected longest-contig cutoffs file, and its
+#   summary tables are staged per sample for MultiQC (upstream publishes all
+#   cutoffs files and does not publish the summary tables).
+# - dupblaster's intermediate BAM is declared under
+#   results/bwamem3/deduplicated/dupblaster/ for the DAG; upstream publishes
+#   only its metrics and mako's sorted BAM.
+# - multi-panel targeted sequencing is Phase 3; config_guard rejects a
+#   comma-separated target_regions_file instead of mis-reading it as one path.
 # - Bismark methylation extraction reserves 72G (upstream: process_medium 36G,
 #   raised to 72G only with --nomeseq) so one rule covers both modes; the
 #   default path's command and outputs are unchanged.
@@ -69,8 +109,8 @@
 
 [workflow]
 name = "oxo-flow-methylseq"
-version = "1.0.0"
-description = "Bisulfite methylation analysis: FastQC, TrimGalore, alignment (bismark/bismark_hisat/bwameth/bwamem), deduplication, methylation calls (bismark/methyldackel/rastair), QC (qualimap/preseq), targeted-sequencing metrics, MultiQC"
+version = "1.1.0"
+description = "Bisulfite/TAPS methylation analysis: FastQC, TrimGalore, alignment (bismark/bismark_hisat/bwameth/bwamem/bwamem3, incl. Bismark 5-Base/TAPS), deduplication (deduplicate_bismark/Picard/dupblaster+mako), methylation calls (bismark/methyldackel/rastair/rastair2), QC (qualimap/preseq), targeted-sequencing metrics, MultiQC"
 author = "oxo-flow-community"
 # Single-end reads (upstream samplesheet `single_end` column): uncomment and
 # set config.single_end_mode = true to route each sample by its row in
@@ -91,24 +131,75 @@ fasta = "test/fixtures/refs/genome.fa"
 raw_dir = "test/fixtures/raw"
 out_dir = "results"
 # Aligner (upstream: --aligner, default 'bismark'). One of:
-#   'bismark'       - bowtie2, the default main path
+#   'bismark'       - bowtie2, the default main path; with taps/illumina_5base
+#                     this is Bismark's 5-Base/TAPS mode (bwa-mem3 alignment)
 #   'bismark_hisat' - hisat2 (needs a --known_splices GTF for splice sites)
 #   'bwameth'       - bwa-meth (needs a --use_mem2 flag to use the mem2 index)
 #   'bwamem'        - BWA-MEM (TAPS-optimized)
+#   'bwamem3'       - bwa-mem3 0.18.0 (`mem --meth` on bisulfite/EM-seq reads,
+#                     `mem --meth=taps` with taps or illumina_5base)
 aligner = "bismark"
 # Prebuilt Bismark index archive (.tar.gz/.tar.bz2, as produced by
 # bismark_genome_preparation). Empty string (default) = build the index from
 # config.fasta (upstream default). When set, the archive is untarred into
 # refs/BismarkIndex and the build is skipped, like the upstream UNTAR module.
 bismark_index = ""
-# TAPS protocol (upstream: --taps, default false). Runs rastair 0.8 conversion
-# on the alignments. Only meaningful with the bwameth or bwamem aligners
-# (upstream 4.2.0 built no fasta index for TAPS on the bismark aligners, so
-# rastair silently produced nothing there — replicated). Upstream 5.0.0
-# defaults --taps to the bwa-mem3 aligner; bwa-mem3 and rastair2 are not
-# ported in this phase (see README), so taps still requires an explicit
-# bwameth/bwamem aligner here.
+# Prebuilt bwa-mem3 `--meth` index (upstream: --bwamem3_index, default empty).
+# Accepts a .tar.gz archive, a directory, or an index prefix whose
+# <prefix>.{amb,ann,pac,meth.amb,meth.ann,meth.bwt.2bit.64,meth.pac} files
+# exist. Empty = build one from config.fasta (upstream default).
+bwamem3_index = ""
+# Duplicate marking tool on the bwa-mem3 non-UMI route (upstream:
+# --dedup_tool, default empty = dupblaster with bwa-mem3 and Picard
+# otherwise). Values: "" (auto), "dupblaster" or "picard". dupblaster only
+# applies to aligner = "bwamem3".
+dedup_tool = ""
+# dupblaster sequencing-duplicate detection (upstream:
+# --dupblaster_sequencing_duplicates, default false). Off, dupblaster only
+# marks library duplicates; on, it also detects optical/sequencing duplicates.
+dupblaster_sequencing_duplicates = false
+# TAPS protocol (upstream: --taps, default false). Methylated C reads as T.
+# Route depends on the aligner, exactly like upstream:
+#   - 'bwamem3' / 'bwameth' / 'bwamem': rastair calls (taps_caller selects
+#     rastair 0.8 or rastair 2); bwamem is always on the rastair route.
+#   - 'bismark': Bismark's 5-Base/TAPS mode, which aligns with bwa-mem3 and
+#     makes the calls with Bismark (taps_caller is ignored).
+# Upstream 5.0.0 also makes --taps default the aligner to bwamem3; oxo-flow
+# config values are static, so set aligner = "bwamem3" explicitly for the
+# rastair route.
 taps = false
+# Illumina 5-Base library (upstream: --illumina_5base, default false). Same
+# alignment as --taps; on the bismark aligner it selects Bismark's
+# --illumina_5base mode, on the bwa aligners the rastair route.
+illumina_5base = false
+# Minimum base quality for Bismark's 5-Base mode (upstream:
+# --five_base_baseq, default 0 = Bismark's own default). Only applies to
+# Bismark's 5-Base/TAPS mode.
+five_base_baseq = 0
+# TAPS caller on the rastair route (upstream: --taps_caller, default
+# "rastair" = rastair 0.8). "rastair2" selects rastair version 2, which is
+# free for non-commercial research use only; accept_rastair2_license must
+# confirm the use complies.
+taps_caller = "rastair"
+# Accept the rastair 2 non-commercial license terms (upstream:
+# --accept_rastair2_license, default false). Required when taps_caller is
+# rastair2; config_guard fails fast otherwise.
+accept_rastair2_license = false
+# rastair 2 M-bias region (upstream: --rastair2_mbias_region, default empty =
+# the first 10 Mb of the longest contig). Only with taps_caller = rastair2.
+rastair2_mbias_region = ""
+# rastair 2 calling options (upstream defaults: keep CpG-only calls, use the
+# ML model). --no-ml and --ml are mutually exclusive; an unset
+# rastair2_ml_threshold means no --ml flag.
+rastair2_no_ml = false
+rastair2_ml_threshold = ""
+rastair2_all_sites = false
+# Explicit TAPS read-end trims (upstream: --trim_OT / --trim_OB, default
+# empty = M-bias estimate). Format "r1_start,r1_end,r2_start,r2_end"; an
+# unset one with the other set means "0,0,0,0" (no trimming), exactly like
+# upstream. Both callers use them; the M-bias steps are skipped.
+trim_OT = ""
+trim_OB = ""
 # Skip options (upstream: --skip_fastqc / --skip_trimming / --skip_deduplication /
 # --skip_multiqc). Same defaults as upstream.
 skip_fastqc = false
@@ -193,7 +284,10 @@ run_targeted_sequencing = false
 # (upstream: --collecthsmetrics, default false)
 collecthsmetrics = false
 # Targeted-sequencing inputs (upstream: --target_regions_file /
-# --bamqc_regions_file, default empty)
+# --bamqc_regions_file, default empty). One BED; upstream 5.0.0 also accepts a
+# comma-separated panel list, which is deferred to Phase 3 (the port's static
+# rule outputs cannot express a variable number of panels) and rejected by
+# config_guard rather than mis-read as one path.
 target_regions_file = ""
 bamqc_regions_file = ""
 # Methyldackel options (upstream params with the same defaults, active on
@@ -223,45 +317,218 @@ samples = ["S1", "S2"]
 # ---------------------------------------------------------------------------
 # Engine 0.35 warns about (but does not reject) undeclared config keys, so
 # removed keys other than the slamseq tombstone are ignored and must be
-# removed by the user. This rule validates the combinations upstream 5.0.0
-# rejects in its launch checks: slamseq (removed), combined_index = true with
-# a non-Bismark aligner, local_alignment or taps on the bismark aligner (the
-# port has no bismark TAPS mode), and relax_mismatches + local_alignment.
+# removed by the user. This rule always runs and reproduces upstream 5.0.0's
+# launch checks for the ported parameters: the removed slamseq key, the
+# 5.0.0 aligner/5-Base/dedup option combinations, the rastair 2 license
+# gate, the trim format, and the multi-panel targeted path that Phase 3 has
+# not ported yet. Options that upstream only warns about are warned about
+# here in the same way.
 [[rules]]
 name = "config_guard"
-description = "Fail fast on removed keys and invalid 5.0.0 configuration combinations"
-when = "config.slamseq || (config.combined_index == \"true\" && (config.local_alignment || (config.aligner != \"bismark\" && config.aligner != \"bismark_hisat\") || (config.taps && config.aligner == \"bismark\"))) || (config.aligner == \"bismark\" && config.local_alignment && config.relax_mismatches)"
+description = "Fail fast on removed keys, invalid 5.0.0 combinations and the rastair 2 license gate"
+when = "true"
 input = []
 output = []
 shell = """
+set -o pipefail
 failed=false
-if [ "{config.slamseq}" = "true" ]; then
-    echo "error: config.slamseq was removed upstream in nf-core/methylseq 5.0.0 (Bismark 3.x has no SLAM-seq mode); remove the key instead of setting it" >&2
-    failed=true
+warn() { echo "warning: $*" >&2; }
+fail() { echo "error: $*" >&2; failed=true; }
+
+# ------------------------------------------------------------- aligner/routes
+case "{config.aligner}" in
+    bismark|bismark_hisat|bwameth|bwamem|bwamem3) ;;
+    *) fail "aligner must be one of bismark, bismark_hisat, bwameth, bwamem or bwamem3 (got '{config.aligner}')" ;;
+esac
+case "{config.taps_caller}" in
+    rastair|rastair2) ;;
+    *) fail "taps_caller must be 'rastair' or 'rastair2' (got '{config.taps_caller}')" ;;
+esac
+
+# The rastair route (upstream isTaps()): non-Bismark aligners with TAPS or
+# 5-Base data; bwamem is always on it, as upstream.
+taps_route=false
+if [ "{config.aligner}" != "bismark" ] && [ "{config.aligner}" != "bismark_hisat" ]; then
+    if [ "{config.taps}" = "true" ] || [ "{config.illumina_5base}" = "true" ] || [ "{config.aligner}" = "bwamem" ]; then
+        taps_route=true
+    fi
 fi
+# Bismark's 5-Base/TAPS mode (upstream bismarkBwamem3()).
+bismark_5base=false
+if [ "{config.aligner}" = "bismark" ] && { [ "{config.taps}" = "true" ] || [ "{config.illumina_5base}" = "true" ]; }; then
+    bismark_5base=true
+fi
+
+if [ "{config.slamseq}" = "true" ]; then
+    fail "config.slamseq was removed upstream in nf-core/methylseq 5.0.0 (Bismark 3.x has no SLAM-seq mode); remove the key instead of setting it"
+fi
+if [ "{config.taps}" = "true" ] && [ "{config.illumina_5base}" = "true" ]; then
+    fail "--taps and --illumina_5base can't be combined: pick the one that matches the library. Both run the same alignment (config taps / illumina_5base)."
+fi
+if { [ "{config.taps}" = "true" ] || [ "{config.illumina_5base}" = "true" ]; } && [ "{config.aligner}" = "bismark_hisat" ]; then
+    fail "--taps/--illumina_5base is not supported with aligner = bismark_hisat: Bismark's 5-Base/TAPS mode aligns with bwa-mem3. Use aligner = bismark for Bismark calls, or aligner = bwamem3 for rastair calls."
+fi
+
+# Bismark's 5-Base/TAPS mode only takes paired-end directional libraries.
+if [ "$bismark_5base" = true ]; then
+    unsupported=""
+    for option in non_directional pbat zymo single_cell rrbs nomeseq em_seq accel local_alignment relax_mismatches; do
+        value=""
+        case "$option" in
+            non_directional) value="{config.non_directional}" ;;
+            pbat) value="{config.pbat}" ;;
+            zymo) value="{config.zymo}" ;;
+            single_cell) value="{config.single_cell}" ;;
+            rrbs) value="{config.rrbs}" ;;
+            nomeseq) value="{config.nomeseq}" ;;
+            em_seq) value="{config.em_seq}" ;;
+            accel) value="{config.accel}" ;;
+            local_alignment) value="{config.local_alignment}" ;;
+            relax_mismatches) value="{config.relax_mismatches}" ;;
+        esac
+        if [ "$value" = "true" ]; then
+            unsupported="$unsupported --$option"
+        fi
+    done
+    if [ -n "{config.minins}" ] || [ -n "{config.maxins}" ] || [ -n "{config.known_splices}" ]; then
+        unsupported="$unsupported --minins/--maxins/--known_splices"
+    fi
+    if [ -n "$unsupported" ]; then
+        fail "${unsupported# } can't be combined with --taps/--illumina_5base aligner = bismark: Bismark's 5-Base/TAPS mode takes paired-end, directional libraries and aligns with bwa-mem3. The rastair route (aligner = bwamem3) is the alternative where it supports the option."
+    fi
+    fasta_name=$(basename "{config.fasta}")
+    fasta_name=${fasta_name%.gz}
+    case "$fasta_name" in
+        *.fa|*.fasta) ;;
+        *) fail "Bismark's 5-Base/TAPS mode needs a FASTA named *.fa or *.fasta (optionally .gz): rename $fasta_name." ;;
+    esac
+fi
+
+# bwa-mem3 `--meth` seeds read 1 as C->T and read 2 as G->A.
+if [ "{config.aligner}" = "bwamem3" ]; then
+    unsupported=""
+    [ "{config.pbat}" = "true" ] && unsupported="$unsupported --pbat"
+    [ "{config.non_directional}" = "true" ] && unsupported="$unsupported --non_directional"
+    [ "{config.zymo}" = "true" ] && unsupported="$unsupported --zymo"
+    [ "{config.single_cell}" = "true" ] && unsupported="$unsupported --single_cell"
+    if [ -n "$unsupported" ]; then
+        fail "aligner = bwamem3 only supports directional libraries:${unsupported} not supported. Use aligner = bismark for PBAT or non-directional libraries."
+    fi
+fi
+
+# Combined CT+GA index (upstream combined_index launch checks).
 if [ "{config.combined_index}" = "true" ]; then
     if [ "{config.aligner}" != "bismark" ] && [ "{config.aligner}" != "bismark_hisat" ]; then
-        echo "error: combined_index = true only applies to aligner = bismark or bismark_hisat (got {config.aligner})" >&2
-        failed=true
+        fail "combined_index = true only applies to aligner = bismark or bismark_hisat (got {config.aligner})"
     fi
     if [ "{config.local_alignment}" = "true" ]; then
-        echo "error: combined_index = true cannot be combined with local_alignment" >&2
-        failed=true
+        fail "combined_index = true cannot be combined with local_alignment"
     fi
-    if [ "{config.taps}" = "true" ] && [ "{config.aligner}" = "bismark" ]; then
-        echo "error: combined_index = true cannot be combined with taps on the bismark aligner (the port has no bismark TAPS mode)" >&2
-        failed=true
+    if [ "$bismark_5base" = true ]; then
+        fail "combined_index = true can't be combined with --taps/--illumina_5base aligner = bismark: Bismark's 5-Base/TAPS mode aligns with bwa-mem3."
     fi
 fi
 if [ "{config.aligner}" = "bismark" ] && [ "{config.local_alignment}" = "true" ] && [ "{config.relax_mismatches}" = "true" ]; then
-    echo "error: relax_mismatches cannot be combined with local_alignment for aligner = bismark" >&2
-    failed=true
+    fail "relax_mismatches cannot be combined with local_alignment for aligner = bismark"
 fi
-if [ "$failed" != true ]; then
-    echo "error: invalid configuration combination reached config_guard" >&2
+
+# --------------------------------------------------------------- dedup tools
+if [ -n "{config.dedup_tool}" ] && [ "{config.dedup_tool}" != "picard" ] && [ "{config.dedup_tool}" != "dupblaster" ]; then
+    fail "dedup_tool must be empty (auto), 'picard' or 'dupblaster' (got '{config.dedup_tool}')"
+fi
+if [ "{config.dedup_tool}" = "dupblaster" ] && [ "{config.aligner}" != "bwamem3" ]; then
+    fail "dedup_tool = dupblaster needs aligner = bwamem3. aligner = {config.aligner} marks duplicates with deduplicate_bismark or Picard MarkDuplicates."
+fi
+if [ -n "{config.dedup_tool}" ] && { [ "{config.aligner}" = "bismark" ] || [ "{config.aligner}" = "bismark_hisat" ]; }; then
+    warn "dedup_tool only applies to duplicate marking without UMIs on the bwa routes (aligner = bwamem3, bwameth or bwamem); Bismark marks duplicates with deduplicate_bismark. It is ignored."
+fi
+dupblaster_dedup=false
+if [ "{config.aligner}" = "bwamem3" ] && [ "{config.skip_deduplication}" != "true" ] && [ "{config.rrbs}" != "true" ]; then
+    if [ -z "{config.dedup_tool}" ] || [ "{config.dedup_tool}" = "dupblaster" ]; then
+        dupblaster_dedup=true
+    fi
+fi
+if [ "{config.dupblaster_sequencing_duplicates}" = "true" ] && [ "$dupblaster_dedup" != true ]; then
+    warn "dupblaster_sequencing_duplicates only applies when dupblaster marks duplicates (aligner = bwamem3 without dedup_tool = picard, --skip_deduplication or --rrbs); it is ignored."
+fi
+
+# ------------------------------------------------------------------- trims
+for trim_name in trim_OT trim_OB; do
+    if [ "$trim_name" = "trim_OT" ]; then trim="{config.trim_OT}"; else trim="{config.trim_OB}"; fi
+    if [ -n "$trim" ] && ! printf '%s\n' "$trim" | grep -Eq '^[0-9]+,[0-9]+,[0-9]+,[0-9]+$'; then
+        fail "$trim_name must be four comma-separated whole numbers (r1_start,r1_end,r2_start,r2_end), got '$trim'"
+    fi
+done
+if { [ -n "{config.trim_OT}" ] || [ -n "{config.trim_OB}" ]; }; then
+    if [ "$bismark_5base" = true ]; then
+        warn "--trim_OT/--trim_OB only apply to rastair calls; with aligner = bismark trim read ends with --ignore_r1, --ignore_r2, --ignore_3prime_r1 or --ignore_3prime_r2. They are ignored."
+    elif [ "$taps_route" != true ]; then
+        warn "--trim_OT/--trim_OB only apply to rastair calls (TAPS or 5-Base data with aligner = bwamem3, bwameth or bwamem); they are ignored."
+    fi
+fi
+if ! printf '%s\n' "{config.five_base_baseq}" | grep -Eq '^[0-9]+$'; then
+    fail "five_base_baseq must be a whole number (got '{config.five_base_baseq}')"
+fi
+if [ "{config.five_base_baseq}" != "0" ] && [ "$bismark_5base" != true ]; then
+    warn "--five_base_baseq only applies to Bismark's 5-Base/TAPS mode (--illumina_5base or --taps with aligner = bismark); it is ignored."
+fi
+if [ -n "{config.rastair2_ml_threshold}" ] && ! printf '%s\n' "{config.rastair2_ml_threshold}" | grep -Eq '^[0-9]+([.][0-9]+)?$'; then
+    fail "rastair2_ml_threshold must be a number between 0 and 1 (got '{config.rastair2_ml_threshold}')"
+fi
+
+# ------------------------------------------------------- rastair 2 license
+if [ "{config.taps_caller}" = "rastair2" ]; then
+    if [ "$taps_route" = true ]; then
+        if [ "{config.accept_rastair2_license}" != "true" ]; then
+            fail "--taps_caller rastair2 uses rastair version 2, which is free for non-commercial research use only. Commercial use requires a license from Oxford University Innovation (enquiries@innovation.ox.ac.uk, reference 24811). Run 'rastair license' for the full terms. Set --accept_rastair2_license to confirm your use complies, or use --taps_caller rastair."
+        else
+            warn "rastair version 2 is free for non-commercial research use only; commercial use requires a license from Oxford University Innovation (enquiries@innovation.ox.ac.uk, reference 24811). Publications using its results must include the notice: Copyright (c) 2025, University of Oxford."
+        fi
+    elif [ "$bismark_5base" = true ]; then
+        warn "--taps_caller only applies to rastair calls (aligner = bwamem3, bwameth or bwamem); with aligner = bismark, Bismark makes the calls. It is ignored."
+    else
+        warn "--taps_caller rastair2 only applies to rastair calls (TAPS or 5-Base data with aligner = bwamem3, bwameth or bwamem); it is ignored."
+    fi
+else
+    if [ -n "{config.rastair2_mbias_region}" ] || [ "{config.rastair2_no_ml}" = "true" ] || [ -n "{config.rastair2_ml_threshold}" ] || [ "{config.rastair2_all_sites}" = "true" ]; then
+        warn "--rastair2_mbias_region, --rastair2_no_ml, --rastair2_ml_threshold and --rastair2_all_sites only apply with taps_caller = rastair2 on the rastair route; they are ignored."
+    fi
+fi
+if [ "{config.rastair2_no_ml}" = "true" ] && [ -n "{config.rastair2_ml_threshold}" ]; then
+    warn "rastair2_ml_threshold has no effect with rastair2_no_ml; it is ignored."
+fi
+
+# --------------------------------------------------------------- targeted
+if [ "{config.run_targeted_sequencing}" = "true" ] && [ -z "{config.target_regions_file}" ]; then
+    fail "target_regions_file must be specified when using run_targeted_sequencing."
+fi
+if [ "{config.run_targeted_sequencing}" = "true" ]; then
+    case "{config.target_regions_file}" in
+        *,*) fail "target_regions_file: multi-panel targeted sequencing (comma-separated BEDs) is not ported in Phase 2; use one BED and see the README inventory for the remaining Phase 3 work." ;;
+    esac
+fi
+if [ "{config.methyl_kit}" = "true" ] && [ "{config.run_targeted_sequencing}" = "true" ] && { [ "{config.aligner}" = "bwameth" ] || [ "{config.aligner}" = "bwamem3" ]; } && [ "$taps_route" != true ]; then
+    fail "methyl_kit can't be combined with run_targeted_sequencing for aligner = {config.aligner}: the targeted analysis reads MethylDackel bedGraphs, which --methyl_kit replaces."
+fi
+if [ "{config.collecthsmetrics}" = "true" ] && [ "{config.run_targeted_sequencing}" != "true" ]; then
+    warn "collecthsmetrics only applies with run_targeted_sequencing; it is ignored."
+fi
+if [ -n "{config.bamqc_regions_file}" ] && [ "{config.run_qualimap}" != "true" ]; then
+    warn "bamqc_regions_file only applies with run_qualimap; it is ignored."
+fi
+
+# ------------------------------------------------------------ unused indices
+if [ -n "{config.bwamem3_index}" ] && [ "{config.aligner}" != "bwamem3" ] && [ "$bismark_5base" != true ]; then
+    warn "bwamem3_index only applies to aligner = bwamem3 and to Bismark's 5-Base/TAPS mode; it is ignored for aligner = {config.aligner}."
+fi
+if [ -n "{config.bismark_index}" ] && [ "$bismark_5base" = true ]; then
+    warn "bismark_index is not used by Bismark's 5-Base/TAPS mode, which aligns with bwa-mem3 against the FASTA (bwamem3_index); it is ignored."
+fi
+
+if [ "$failed" = true ]; then
     exit 1
 fi
-exit 1
+exit 0
 """
 
 [rules.resources]
@@ -283,7 +550,7 @@ name = "bismark_genomepreparation"
 input = ["{config.fasta}"]
 output = ["refs/BismarkIndex"]
 description = "Build the Bismark bisulfite genome index from the reference FASTA (bowtie2, or hisat2 for the bismark_hisat aligner)"
-when = "(config.aligner == \"bismark\" || config.aligner == \"bismark_hisat\") && config.bismark_index == \"\""
+when = "(config.aligner == \"bismark\" || config.aligner == \"bismark_hisat\") && config.bismark_index == \"\" && !(config.aligner == \"bismark\" && (config.taps || config.illumina_5base))"
 depends_on = ["config_guard"]
 shell = """
 rm -rf refs/BismarkIndex
@@ -329,7 +596,7 @@ name = "bismark_untar"
 input = ["{config.bismark_index}"]
 output = ["refs/BismarkIndex"]
 description = "Untar a prebuilt Bismark index archive into refs/BismarkIndex (upstream UNTAR)"
-when = "(config.aligner == \"bismark\" || config.aligner == \"bismark_hisat\") && config.bismark_index != \"\""
+when = "(config.aligner == \"bismark\" || config.aligner == \"bismark_hisat\") && config.bismark_index != \"\" && !(config.aligner == \"bismark\" && (config.taps || config.illumina_5base))"
 shell = """
 rm -rf refs/BismarkIndex
 mkdir -p refs/BismarkIndex
@@ -429,11 +696,124 @@ time_limit = "24h"
 [rules.environment]
 conda = "envs/bwa.yaml"
 
+# 1d2. Build the bwa-mem3 `--meth` index (upstream BWAMEM3_INDEX, active on
+#      the bwamem3 branch and in Bismark's 5-Base/TAPS mode; default when no
+#      prebuilt --bwamem3_index is supplied). Mirrors the upstream command:
+#      a methylation-only build (`--meth --meth-only`, which skips the plain
+#      FM index that `mem --meth` never reads), scratch files in the work
+#      dir, and --max-memory from the task budget. The upstream module sizes
+#      memory dynamically at 560 MB per 10 Mb of FASTA; the port requests a
+#      fixed 72G budget (adequate for small/medium references, see README)
+#      and passes the effective budget to bwa-mem3.
+[[rules]]
+name = "bwamem3_index"
+input = ["{config.fasta}"]
+output = ["refs/Bwamem3Index"]
+description = "Build the bwa-mem3 --meth index from the reference FASTA (upstream BWAMEM3_INDEX)"
+when = "(config.aligner == \"bwamem3\" || (config.aligner == \"bismark\" && (config.taps || config.illumina_5base))) && config.bwamem3_index == \"\""
+depends_on = ["config_guard"]
+shell = """
+rm -rf refs/Bwamem3Index
+mkdir -p refs/Bwamem3Index/bwamem3
+fa=$(basename {config.fasta})
+if [[ {config.fasta} == *.gz ]]; then
+    gzip -cd {config.fasta} > refs/Bwamem3Index/genome.fa
+    fa=genome.fa
+    fasta_src=refs/Bwamem3Index/genome.fa
+else
+    case "{config.fasta}" in
+        /*) fasta_abs="{config.fasta}" ;;
+        *)  fasta_abs="$PWD/{config.fasta}" ;;
+    esac
+    ln -sf "$fasta_abs" "refs/Bwamem3Index/$fa"
+    fasta_src="refs/Bwamem3Index/$fa"
+fi
+# --meth-only and --tmp-dir . are upstream's additions for a --meth build.
+# --max-memory is the task budget in MiB (upstream derives it from task.memory).
+bwa-mem3 \\
+    index \\
+    --meth \\
+    --meth-only \\
+    --tmp-dir . \\
+    --max-memory {effective_memory_mb}M \\
+    -t {threads} \\
+    -p "refs/Bwamem3Index/bwamem3/$fa" \\
+    "$fasta_src"
+# The index references the FASTA by name; keep it next to the index files so
+# Bismark 5-Base mode can use refs/FastaRef as its genome.
+"""
+
+[rules.resources]
+threads = 12
+memory = "72G"
+time_limit = "24h"
+
+[rules.environment]
+conda = "envs/bwamem3_index.yaml"
+
+# 1d3. Use a prebuilt bwa-mem3 index (upstream --bwamem3_index). Accepts a
+#      .tar.gz archive (untarred), a directory (copied) or an index prefix
+#      whose seven index files are copied; other archive formats fail, like
+#      upstream. The archive/prefix is not a declared input because a prefix
+#      is not itself a file; the rule validates the path in its shell.
+[[rules]]
+name = "bwamem3_untar"
+input = []
+output = ["refs/Bwamem3Index"]
+description = "Stage a prebuilt bwa-mem3 --meth index (archive, directory or prefix) into refs/Bwamem3Index"
+when = "(config.aligner == \"bwamem3\" || (config.aligner == \"bismark\" && (config.taps || config.illumina_5base))) && config.bwamem3_index != \"\""
+depends_on = ["config_guard"]
+shell = """
+rm -rf refs/Bwamem3Index
+mkdir -p refs/Bwamem3Index
+src="{config.bwamem3_index}"
+if [ -d "$src" ]; then
+    cp -a "$src"/. refs/Bwamem3Index/
+elif [ -f "$src" ] && [[ "$src" == *.tar.gz ]]; then
+    # Upstream strips a single top-level directory
+    if [ $(tar -taf "$src" | grep -o -P '^.*?/' | uniq | wc -l) -eq 1 ]; then
+        tar -C refs/Bwamem3Index --strip-components 1 -xavf "$src"
+    else
+        tar -C refs/Bwamem3Index -xavf "$src"
+    fi
+elif [ -f "$src" ]; then
+    echo "error: bwamem3_index '$src' is an archive format the pipeline can't unpack; repack it as .tar.gz, or unpack it and pass the directory" >&2
+    exit 1
+else
+    # Index prefix: the seven files bwa-mem3 --meth writes
+    found=0
+    for ext in amb ann pac meth.amb meth.ann meth.bwt.2bit.64 meth.pac; do
+        if [ -f "$src.$ext" ]; then
+            cp -a "$src.$ext" refs/Bwamem3Index/
+            found=$((found + 1))
+        fi
+    done
+    if [ $found -ne 7 ]; then
+        echo "error: bwamem3_index '$src' is not a directory, a .tar.gz or a complete index prefix (found $found of 7 index files)" >&2
+        exit 1
+    fi
+fi
+if ! find -L refs/Bwamem3Index -name '*.meth.amb' | grep -q .; then
+    echo "error: bwamem3_index did not yield a bwa-mem3 --meth index (*.meth.amb)" >&2
+    exit 1
+fi
+"""
+
+[rules.resources]
+threads = 1
+memory = "6G"
+time_limit = "4h"
+
+[rules.environment]
+conda = "envs/coreutils.yaml"
+
 # 1e. Fasta index (upstream SAMTOOLS_FAIDX, label process_single; active on
-#     the bwameth/bwamem branches and when collecthsmetrics is requested,
-#     exactly like the upstream fasta_index_methylseq gate). Stages the
-#     reference at the canonical refs/FastaRef/reference.fa (decompressing a
-#     gzipped FASTA, like the upstream GUNZIP module).
+#     the bwameth/bwamem/bwamem3 branches, in Bismark's 5-Base/TAPS mode and
+#     whenever the targeted analysis (which needs the index to widen targets)
+#     or collecthsmetrics is requested, exactly like the upstream
+#     fasta_index_methylseq gate). Stages the reference at the canonical
+#     refs/FastaRef/reference.fa (decompressing a gzipped FASTA, like the
+#     upstream GUNZIP module).
 [[rules]]
 name = "samtools_faidx"
 input = ["{config.fasta}"]
@@ -445,7 +825,7 @@ output = [
     "refs/FastaRef/reference.fa",
 ]
 description = "Index the reference FASTA with samtools faidx (upstream SAMTOOLS_FAIDX)"
-when = "config.aligner == \"bwameth\" || config.aligner == \"bwamem\" || config.collecthsmetrics"
+when = "config.aligner == \"bwameth\" || config.aligner == \"bwamem\" || config.aligner == \"bwamem3\" || config.run_targeted_sequencing || (config.aligner == \"bismark\" && (config.taps || config.illumina_5base))"
 shell = """
 rm -rf refs/FastaRef
 mkdir -p refs/FastaRef
@@ -1130,7 +1510,7 @@ output = [
     "{config.out_dir}/bismark/alignments/logs/{sample}_1_val_1_bismark_bt2_PE_report.txt",
 ]
 description = "Align reads with Bismark (bowtie2 by default, hisat2 for bismark_hisat, paired-end)"
-when = "(config.aligner == \"bismark\" || config.aligner == \"bismark_hisat\") && {meta.endedness} != 'SE'"
+when = "(config.aligner == \"bismark\" || config.aligner == \"bismark_hisat\") && !(config.aligner == \"bismark\" && (config.taps || config.illumina_5base)) && {meta.endedness} != 'SE'"
 depends_on = ["config_guard", "bismark_genomepreparation", "bismark_untar"]
 shell = """
 # ---------------------------------------------------------------- reads
@@ -1287,7 +1667,7 @@ output = [
     "{config.out_dir}/bismark/alignments/logs/{sample}_trimmed_bismark_bt2_SE_report.txt",
 ]
 description = "Align the single-end read with Bismark (bowtie2 by default, hisat2 for bismark_hisat)"
-when = "config.single_end_mode && {meta.endedness} == 'SE' && (config.aligner == \"bismark\" || config.aligner == \"bismark_hisat\")"
+when = "config.single_end_mode && {meta.endedness} == 'SE' && (config.aligner == \"bismark\" || config.aligner == \"bismark_hisat\") && !(config.aligner == \"bismark\" && (config.taps || config.illumina_5base))"
 depends_on = ["config_guard", "bismark_genomepreparation", "bismark_untar"]
 shell = """
 # ---------------------------------------------------------------- reads
@@ -1400,6 +1780,107 @@ time_limit = "192h"
 
 [rules.environment]
 conda = "envs/bismark.yaml"
+
+# 5a3. Bismark 5-Base/TAPS alignment (upstream 5.0.0 BISMARK_ALIGN with a
+#      bwa-mem3 index: `--taps --bwamem3` or `--illumina_5base --bwamem3`
+#      and `--five_base_index <prefix>`). No Bismark genome preparation runs:
+#      bwa-mem3 aligns the (unconverted) reads to the FASTA, so the staged
+#      refs/FastaRef is the --genome folder and refs/Bwamem3Index supplies the
+#      index. Paired-end only, like upstream's per-sample check; SE samples
+#      fail in bismark_5base_se_error below. --bwamem3 takes -p >= 2.
+[[rules]]
+name = "bismark_align_5base"
+input = [
+    # Trimmed pair (skip_trimming = false)
+    "{config.out_dir}/trimgalore/{sample}_1_val_1.fq.gz",
+    "{config.out_dir}/trimgalore/{sample}_2_val_2.fq.gz",
+    # Raw pair — the skip_trimming fallback (single-pair pass-through)
+    "{config.raw_dir}/{sample}_R1.fastq.gz",
+    "{config.raw_dir}/{sample}_R2.fastq.gz",
+    # Concatenated pair — the skip_trimming fallback for multi-pair samples
+    "{config.out_dir}/fastq/{sample}_R1.fastq.gz",
+    "{config.out_dir}/fastq/{sample}_R2.fastq.gz",
+    "refs/FastaRef/reference.fa",
+    "refs/FastaRef/reference.fa.fai",
+    "refs/Bwamem3Index",
+]
+optional = "any"
+output = [
+    "{config.out_dir}/bismark/alignments/{sample}_1_val_1_bismark_bt2_pe.bam",
+    "{config.out_dir}/bismark/alignments/logs/{sample}_1_val_1_bismark_bt2_PE_report.txt",
+]
+description = "Align reads with Bismark's 5-Base/TAPS mode (bwa-mem3, paired-end)"
+when = "config.aligner == \"bismark\" && (config.taps || config.illumina_5base) && {meta.endedness} != 'SE'"
+depends_on = ["config_guard", "bwamem3_index", "bwamem3_untar", "samtools_faidx"]
+shell = """
+# ---------------------------------------------------------------- reads
+r1="{input[0]}"; r2="{input[1]}"
+if [ ! -f "$r1" ] || [ ! -f "$r2" ]; then
+    if [ -f "{input[4]}" ] && [ -f "{input[5]}" ]; then
+        r1="{input[4]}"; r2="{input[5]}"
+    else
+        r1="{input[2]}"; r2="{input[3]}"
+    fi
+    ln -sf "$r1" {sample}_1_val_1.fq.gz
+    ln -sf "$r2" {sample}_2_val_2.fq.gz
+    r1={sample}_1_val_1.fq.gz
+    r2={sample}_2_val_2.fq.gz
+fi
+# ------------------------------------------------------- bwa-mem3 --meth index
+PREFIX=$(find -L refs/Bwamem3Index -name '*.meth.amb' | sed 's/\\.meth\\.amb$//')
+if [ "$(printf '%s\\n' "$PREFIX" | grep -c .)" -ne 1 ]; then
+    echo "bwamem3 index must hold exactly one bwa-mem3 --meth index (*.meth.amb), found: ${PREFIX:-none}" >&2
+    exit 1
+fi
+# ---------------------------------------------------------------- args
+if [ "{config.taps}" = "true" ]; then
+    args="--taps --bwamem3"
+else
+    args="--illumina_5base --bwamem3"
+fi
+[ {config.five_base_baseq} -gt 0 ] && args="$args --five_base_baseq {config.five_base_baseq}"
+[ "{config.unmapped}" = "true" ] && args="$args --unmapped"
+# One bwa-mem3 instance; bismark requires -p >= 2
+pthreads={threads}
+[ $pthreads -lt 2 ] && pthreads=2
+args="$args -p $pthreads"
+bismark \\
+    -1 "$r1" \\
+    -2 "$r2" \\
+    --genome refs/FastaRef \\
+    --bam \\
+    --five_base_index "$PREFIX" \\
+    $args
+mv {sample}_1_val_1_bismark_bwamem3_pe.bam {output[0]}
+mv {sample}_1_val_1_bismark_bwamem3_PE_report.txt {output[1]}
+"""
+
+[rules.resources]
+threads = 12
+memory = "32G"
+time_limit = "192h"
+
+[rules.environment]
+conda = "envs/bismark.yaml"
+
+# 5a4. Per-sample guard: upstream rejects single-end samples in Bismark's
+#      5-Base/TAPS mode (it needs paired-end reads). oxo-flow's config_guard
+#      cannot see per-sample metadata, so this per-sample rule fails fast.
+[[rules]]
+name = "bismark_5base_se_error"
+input = []
+output = ["{config.out_dir}/bismark/5base_se_error/{sample}.txt"]
+description = "Fail fast on single-end samples in Bismark's 5-Base/TAPS mode"
+when = "config.single_end_mode && {meta.endedness} == 'SE' && config.aligner == \"bismark\" && (config.taps || config.illumina_5base)"
+shell = """
+echo "error: sample {sample} is single-end: Bismark's 5-Base/TAPS mode (--taps/--illumina_5base aligner = bismark) needs paired-end reads." >&2
+exit 1
+"""
+
+[rules.resources]
+threads = 1
+memory = "1G"
+time_limit = "1h"
 
 # 5b. bwameth alignment (upstream: BWAMETH_ALIGN, label process_high,
 #     time override 6d; active on the bwameth branch). Upstream 5.0.0 builds
@@ -1538,6 +2019,170 @@ time_limit = "16h"
 
 [rules.environment]
 conda = "envs/bwa.yaml"
+
+# 5d. bwa-mem3 alignment, unsorted (upstream: BWAMEM3_MEM with sort_bam=false
+#     when dupblaster marks duplicates, label process_high, time override 2d).
+#     `--meth=taps` for TAPS/5-Base data (`=` is required), bare `--meth` for
+#     bisulfite/EM-seq; -K fixes the batch size so the output does not depend
+#     on task.cpus. The read group mirrors the upstream ext.args. dupblaster
+#     needs query-grouped input, so the BAM stays unsorted and lightly
+#     compressed (samtools view, level 1).
+[[rules]]
+name = "bwamem3_align_unsorted"
+input = [
+    # Trimmed pair (0/1) or single-end trimmed read (2)
+    "{config.out_dir}/trimgalore/{sample}_1_val_1.fq.gz",
+    "{config.out_dir}/trimgalore/{sample}_2_val_2.fq.gz",
+    "{config.out_dir}/trimgalore/{sample}_trimmed.fq.gz",
+    # Raw fallbacks (skip_trimming): pair 3/4, R1 5
+    "{config.raw_dir}/{sample}_R1.fastq.gz",
+    "{config.raw_dir}/{sample}_R2.fastq.gz",
+    # Concatenated fallbacks (skip_trimming, multi-pair): pair 5/6, R1 7
+    "{config.out_dir}/fastq/{sample}_R1.fastq.gz",
+    "{config.out_dir}/fastq/{sample}_R2.fastq.gz",
+    "refs/Bwamem3Index",
+]
+optional = "any"
+output = ["{config.out_dir}/bwamem3/alignments/{sample}.unsorted.bam"]
+description = "Align reads with bwa-mem3 (unsorted, for dupblaster; paired-end or single-end)"
+when = "config.aligner == \"bwamem3\" && !config.skip_deduplication && !config.rrbs && config.dedup_tool != \"picard\""
+depends_on = ["config_guard", "bwamem3_index", "bwamem3_untar"]
+shell = """
+set -o pipefail
+sel=\"{config.aligner}\"
+if [ "{meta.endedness}" = "SE" ]; then
+    r1="{input[2]}"
+    if [ ! -f "$r1" ]; then
+        if [ -f "{input[6]}" ]; then r1="{input[6]}"; else r1="{input[3]}"; fi
+    fi
+    reads="$r1"
+    # bismark's 5-Base mode needs paired-end reads; bwa-mem3 itself can take one
+else
+    r1="{input[0]}"; r2="{input[1]}"
+    if [ ! -f "$r1" ] || [ ! -f "$r2" ]; then
+        if [ -f "{input[5]}" ] && [ -f "{input[6]}" ]; then
+            r1="{input[5]}"; r2="{input[6]}"
+        else
+            r1="{input[3]}"; r2="{input[4]}"
+        fi
+    fi
+    reads="$r1 $r2"
+fi
+# `mem --meth` reads the plain prefix and seeds from the .meth index files.
+INDEX=$(find -L refs/Bwamem3Index -name "*.amb" ! -name "*.meth.amb" | sed 's/\\.amb$//')
+if [ -z "$INDEX" ]; then
+    echo "error: no bwa-mem3 plain index prefix (*.amb, not *.meth.amb) under refs/Bwamem3Index" >&2
+    exit 1
+fi
+if [ "{config.taps}" = "true" ] || [ "{config.illumina_5base}" = "true" ]; then
+    meth="--meth=taps"
+else
+    meth="--meth"
+fi
+rg=$(printf '@RG\\tID:%s\\tSM:%s\\tLB:%s\\tPL:ILLUMINA' {sample} {sample} {sample})
+bwa-mem3 \\
+    mem \\
+    $meth \\
+    -K 150000000 \\
+    -R "$rg" \\
+    -t {threads} \\
+    "$INDEX" \\
+    $reads \\
+    | samtools view \\
+        --output-fmt-option level=1 \\
+        -@ {threads} \\
+        -o {sample}.unsorted.bam -
+mv {sample}.unsorted.bam {output[0]}
+"""
+
+[rules.resources]
+threads = 12
+memory = "72G"
+time_limit = "48h"
+
+[rules.environment]
+conda = "envs/bwamem3.yaml"
+
+# 5e. bwa-mem3 alignment, coordinate-sorted and indexed (upstream BWAMEM3_MEM
+#     with sort_bam=true: Picard MarkDuplicates, --skip_deduplication or
+#     --rrbs). samtools sort --write-index writes the BAI in the same step.
+[[rules]]
+name = "bwamem3_align_sorted"
+input = [
+    # Trimmed pair (0/1) or single-end trimmed read (2)
+    "{config.out_dir}/trimgalore/{sample}_1_val_1.fq.gz",
+    "{config.out_dir}/trimgalore/{sample}_2_val_2.fq.gz",
+    "{config.out_dir}/trimgalore/{sample}_trimmed.fq.gz",
+    # Raw fallbacks (skip_trimming): pair 3/4, R1 5
+    "{config.raw_dir}/{sample}_R1.fastq.gz",
+    "{config.raw_dir}/{sample}_R2.fastq.gz",
+    # Concatenated fallbacks (skip_trimming, multi-pair): pair 5/6, R1 7
+    "{config.out_dir}/fastq/{sample}_R1.fastq.gz",
+    "{config.out_dir}/fastq/{sample}_R2.fastq.gz",
+    "refs/Bwamem3Index",
+]
+optional = "any"
+output = [
+    "{config.out_dir}/bwamem3/alignments/{sample}.sorted.bam",
+    "{config.out_dir}/bwamem3/alignments/{sample}.sorted.bam.bai",
+]
+description = "Align reads with bwa-mem3 and coordinate-sort (Picard/no dedup; paired-end or single-end)"
+when = "config.aligner == \"bwamem3\" && (config.skip_deduplication || config.rrbs || config.dedup_tool == \"picard\")"
+depends_on = ["config_guard", "bwamem3_index", "bwamem3_untar"]
+shell = """
+set -o pipefail
+if [ "{meta.endedness}" = "SE" ]; then
+    r1="{input[2]}"
+    if [ ! -f "$r1" ]; then
+        if [ -f "{input[6]}" ]; then r1="{input[6]}"; else r1="{input[3]}"; fi
+    fi
+    reads="$r1"
+else
+    r1="{input[0]}"; r2="{input[1]}"
+    if [ ! -f "$r1" ] || [ ! -f "$r2" ]; then
+        if [ -f "{input[5]}" ] && [ -f "{input[6]}" ]; then
+            r1="{input[5]}"; r2="{input[6]}"
+        else
+            r1="{input[3]}"; r2="{input[4]}"
+        fi
+    fi
+    reads="$r1 $r2"
+fi
+INDEX=$(find -L refs/Bwamem3Index -name "*.amb" ! -name "*.meth.amb" | sed 's/\\.amb$//')
+if [ -z "$INDEX" ]; then
+    echo "error: no bwa-mem3 plain index prefix (*.amb, not *.meth.amb) under refs/Bwamem3Index" >&2
+    exit 1
+fi
+if [ "{config.taps}" = "true" ] || [ "{config.illumina_5base}" = "true" ]; then
+    meth="--meth=taps"
+else
+    meth="--meth"
+fi
+rg=$(printf '@RG\\tID:%s\\tSM:%s\\tLB:%s\\tPL:ILLUMINA' {sample} {sample} {sample})
+bwa-mem3 \\
+    mem \\
+    $meth \\
+    -K 150000000 \\
+    -R "$rg" \\
+    -t {threads} \\
+    "$INDEX" \\
+    $reads \\
+    | samtools sort \\
+        --threads {threads} \\
+        --write-index \\
+        -T {sample}.sorted \\
+        -o '{sample}.sorted.bam##idx##{sample}.sorted.bam.bai' -
+mv {sample}.sorted.bam {output[0]}
+mv {sample}.sorted.bam.bai {output[1]}
+"""
+
+[rules.resources]
+threads = 12
+memory = "72G"
+time_limit = "48h"
+
+[rules.environment]
+conda = "envs/bwamem3.yaml"
 
 # ---------------------------------------------------------------------------
 # 6. Sort / index / stat the alignment BAMs (upstream: SAMTOOLS_SORT,
@@ -1720,6 +2365,102 @@ samtools \\
     idxstats \\
     --threads $(({threads} - 1)) \\
     {input[0]} \\
+    > {sample}.idxstats
+mv {sample}.idxstats {output[0]}
+"""
+
+[rules.resources]
+threads = 1
+memory = "6G"
+time_limit = "4h"
+
+[rules.environment]
+conda = "envs/samtools.yaml"
+
+# 6h. samtools flagstat of the final bwa-mem3 BAM (upstream BAM_STATS_SAMTOOLS
+#     inside FASTQ_ALIGN_DEDUP_BWAMEM3; the final BAM is the deduplicated one,
+#     or the sorted alignment with --skip_deduplication/--rrbs)
+[[rules]]
+name = "samtools_flagstat_bwamem3"
+input = [
+    "{config.out_dir}/bwamem3/deduplicated/{sample}.markdup.sorted.bam",
+    "{config.out_dir}/bwamem3/alignments/{sample}.sorted.bam",
+]
+optional = "any"
+output = ["{config.out_dir}/bwamem3/alignments/samtools_stats/{sample}.flagstat"]
+description = "Run samtools flagstat on the final bwa-mem3 BAM"
+when = "config.aligner == \"bwamem3\""
+shell = """
+bam="{input[0]}"
+[ ! -f "$bam" ] && bam="{input[1]}"
+samtools \\
+    flagstat \\
+    --threads {threads} \\
+    "$bam" \\
+    > {sample}.flagstat
+mv {sample}.flagstat {output[0]}
+"""
+
+[rules.resources]
+threads = 4
+memory = "6G"
+time_limit = "4h"
+
+[rules.environment]
+conda = "envs/samtools.yaml"
+
+# 6i. samtools stats of the final bwa-mem3 BAM (BAM_STATS_SAMTOOLS passes the
+#     reference FASTA, so --reference is used like upstream)
+[[rules]]
+name = "samtools_stats_bwamem3"
+input = [
+    "{config.out_dir}/bwamem3/deduplicated/{sample}.markdup.sorted.bam",
+    "{config.out_dir}/bwamem3/alignments/{sample}.sorted.bam",
+    "refs/FastaRef/reference.fa",
+]
+optional = "any"
+output = ["{config.out_dir}/bwamem3/alignments/samtools_stats/{sample}.stats"]
+description = "Run samtools stats on the final bwa-mem3 BAM"
+when = "config.aligner == \"bwamem3\""
+depends_on = ["samtools_faidx"]
+shell = """
+bam="{input[0]}"
+[ ! -f "$bam" ] && bam="{input[1]}"
+samtools \\
+    stats \\
+    --threads {threads} \\
+    --reference {input[2]} \\
+    "$bam" \\
+    > {sample}.stats
+mv {sample}.stats {output[0]}
+"""
+
+[rules.resources]
+threads = 1
+memory = "6G"
+time_limit = "4h"
+
+[rules.environment]
+conda = "envs/samtools.yaml"
+
+# 6j. samtools idxstats of the final bwa-mem3 BAM
+[[rules]]
+name = "samtools_idxstats_bwamem3"
+input = [
+    "{config.out_dir}/bwamem3/deduplicated/{sample}.markdup.sorted.bam",
+    "{config.out_dir}/bwamem3/alignments/{sample}.sorted.bam",
+]
+optional = "any"
+output = ["{config.out_dir}/bwamem3/alignments/samtools_stats/{sample}.idxstats"]
+description = "Run samtools idxstats on the final bwa-mem3 BAM"
+when = "config.aligner == \"bwamem3\""
+shell = """
+bam="{input[0]}"
+[ ! -f "$bam" ] && bam="{input[1]}"
+samtools \\
+    idxstats \\
+    --threads $(({threads} - 1)) \\
+    "$bam" \\
     > {sample}.idxstats
 mv {sample}.idxstats {output[0]}
 """
@@ -1944,6 +2685,147 @@ input = ["{config.out_dir}/bwamem/deduplicated/{sample}.markdup.sorted.bam"]
 output = ["{config.out_dir}/bwamem/deduplicated/{sample}.markdup.sorted.bam.bai"]
 description = "Index the deduplicated bwamem BAM with samtools"
 when = "config.aligner == \"bwamem\" && !config.skip_deduplication"
+shell = """
+samtools \\
+    index \\
+    -@ {threads} \\
+    {input[0]}
+"""
+
+[rules.resources]
+threads = 2
+memory = "12G"
+time_limit = "4h"
+
+[rules.environment]
+conda = "envs/samtools.yaml"
+
+# 7g. dupblaster duplicate marking on the unsorted bwa-mem3 BAM (upstream
+#     DUPBLASTER, cpus 2, memory 8G, time process_medium 8h). dupblaster only
+#     marks duplicates; mako then sorts. --single-end-strategy is
+#     strand-aware for single-end samples and picard-exact for pairs;
+#     sequencing-duplicate detection is off unless requested. The BAM is
+#     lightly compressed because only mako reads it.
+[[rules]]
+name = "dupblaster"
+input = ["{config.out_dir}/bwamem3/alignments/{sample}.unsorted.bam"]
+output = [
+    # Intermediate BAM; upstream does not publish it (mako's output is the
+    # published BAM), the port declares it so the DAG can consume it.
+    "{config.out_dir}/bwamem3/deduplicated/dupblaster/{sample}.markdup.bam",
+    "{config.out_dir}/bwamem3/deduplicated/dupblaster_metrics/{sample}.markdup.duplicate-metrics.tsv",
+    "{config.out_dir}/bwamem3/deduplicated/dupblaster_metrics/{sample}.markdup.duplication-sampled.tsv",
+]
+description = "Mark duplicates with dupblaster (bwa-mem3, non-UMI default)"
+when = "config.aligner == \"bwamem3\" && !config.skip_deduplication && !config.rrbs && config.dedup_tool != \"picard\""
+shell = """
+se=false
+[ "{meta.endedness}" = "SE" ] && se=true
+if [ "$se" = true ]; then
+    strategy="strand-aware"
+else
+    strategy="picard-exact"
+fi
+seq_dup="--sequencing-duplicate-detection off "
+[ "{config.dupblaster_sequencing_duplicates}" = "true" ] && seq_dup=""
+dupblaster \\
+    --input {input[0]} \\
+    --output {sample}.markdup.bam \\
+    --metrics-prefix {sample}.markdup \\
+    --single-end-strategy $strategy \\
+    ${seq_dup}--compression-level 1 \\
+    --tmp-dir .
+mv {sample}.markdup.bam {output[0]}
+mv {sample}.markdup.duplicate-metrics.tsv {output[1]}
+mv {sample}.markdup.duplication-sampled.tsv {output[2]}
+# Undeclared optional dupblaster outputs stay out of the project root.
+rm -f {sample}.markdup.duplication-sampled.pdf {sample}.markdup.duplication-spectrum.tsv {sample}.markdup.sequencing-units.tsv
+"""
+
+[rules.resources]
+threads = 2
+memory = "8G"
+time_limit = "8h"
+
+[rules.environment]
+conda = "envs/dupblaster.yaml"
+
+# 7h. mako sorts the dupblaster-marked BAM in coordinate order and writes the
+#     BAI (upstream MAKO, cpus 8, memory 8G)
+[[rules]]
+name = "mako"
+input = ["{config.out_dir}/bwamem3/deduplicated/dupblaster/{sample}.markdup.bam"]
+output = [
+    "{config.out_dir}/bwamem3/deduplicated/{sample}.markdup.sorted.bam",
+    "{config.out_dir}/bwamem3/deduplicated/{sample}.markdup.sorted.bam.bai",
+]
+description = "Sort and index the dupblaster-marked BAM with mako"
+when = "config.aligner == \"bwamem3\" && !config.skip_deduplication && !config.rrbs && config.dedup_tool != \"picard\""
+shell = """
+mako \\
+    --input {input[0]} \\
+    --output {sample}.markdup.sorted.bam \\
+    --threads {threads} \\
+    --order coordinate --write-index --max-memory 256M --tmp-dir .
+mv {sample}.markdup.sorted.bam {output[0]}
+mv {sample}.markdup.sorted.bam.bai {output[1]}
+"""
+
+[rules.resources]
+threads = 8
+memory = "8G"
+time_limit = "8h"
+
+[rules.environment]
+conda = "envs/mako.yaml"
+
+# 7i. Picard MarkDuplicates on the sorted bwa-mem3 alignment (upstream
+#     PICARD_MARKDUPLICATES; selected with dedup_tool = "picard")
+[[rules]]
+name = "picard_markduplicates_bwamem3"
+input = [
+    "{config.out_dir}/bwamem3/alignments/{sample}.sorted.bam",
+    "refs/FastaRef/reference.fa",
+]
+output = [
+    "{config.out_dir}/bwamem3/deduplicated/{sample}.markdup.sorted.bam",
+    "{config.out_dir}/bwamem3/deduplicated/picard_metrics/{sample}.markdup.sorted.metrics.txt",
+]
+description = "Mark duplicates in the bwa-mem3 alignments with Picard MarkDuplicates"
+when = "config.aligner == \"bwamem3\" && !config.skip_deduplication && !config.rrbs && config.dedup_tool == \"picard\""
+depends_on = ["samtools_faidx"]
+shell = """
+mkdir -p tmp
+XMX=$(({effective_memory_mb} * 8 / 10))
+picard \\
+    -Xmx${XMX}M \\
+    MarkDuplicates \\
+    --ASSUME_SORTED true --REMOVE_DUPLICATES false --VALIDATION_STRINGENCY LENIENT --TMP_DIR tmp \\
+    --PROGRAM_RECORD_ID null \\
+    --INPUT {input[0]} \\
+    --OUTPUT {sample}.markdup.sorted.bam \\
+    --REFERENCE_SEQUENCE refs/FastaRef/reference.fa \\
+    --METRICS_FILE {sample}.markdup.sorted.metrics.txt
+mv {sample}.markdup.sorted.bam {output[0]}
+mv {sample}.markdup.sorted.metrics.txt {output[1]}
+"""
+
+[rules.resources]
+threads = 6
+memory = "36G"
+time_limit = "8h"
+
+[rules.environment]
+conda = "envs/picard.yaml"
+
+# 7j. samtools index of the bwa-mem3 Picard-deduplicated BAM (upstream
+#     SAMTOOLS_INDEX in FASTQ_ALIGN_DEDUP_BWAMEM3)
+[[rules]]
+name = "samtools_index_deduplicated_bwamem3"
+input = ["{config.out_dir}/bwamem3/deduplicated/{sample}.markdup.sorted.bam"]
+output = ["{config.out_dir}/bwamem3/deduplicated/{sample}.markdup.sorted.bam.bai"]
+description = "Index the deduplicated bwa-mem3 BAM with samtools"
+when = "config.aligner == \"bwamem3\" && !config.skip_deduplication && !config.rrbs && config.dedup_tool == \"picard\""
 shell = """
 samtools \\
     index \\
@@ -2455,15 +3337,209 @@ time_limit = "4h"
 [rules.environment]
 conda = "envs/methyldackel.yaml"
 
+# 8f. MethylDackel extract on the bwamem3 final BAM, CpG contexts (upstream
+#     METHYLDACKEL_EXTRACT; active when the run is not on the TAPS route).
+#     The final BAM is <sample>.markdup.sorted.bam after deduplication, or
+#     <sample>.sorted.bam with skip_deduplication/rrbs. Upstream names the
+#     call files after that BAM; the port stages a canonical
+#     <sample>.markdup.sorted.bam symlink so the call-file names stay stable
+#     across dedup modes (documented deviation).
+[[rules]]
+name = "methyldackel_extract_bwamem3"
+input = [
+    "{config.out_dir}/bwamem3/deduplicated/{sample}.markdup.sorted.bam",
+    "{config.out_dir}/bwamem3/deduplicated/{sample}.markdup.sorted.bam.bai",
+    "{config.out_dir}/bwamem3/alignments/{sample}.sorted.bam",
+    "{config.out_dir}/bwamem3/alignments/{sample}.sorted.bam.bai",
+    "refs/FastaRef/reference.fa",
+    "refs/FastaRef/reference.fa.fai",
+]
+optional = "any"
+output = ["{config.out_dir}/methyldackel/{sample}.markdup.sorted_CpG.bedGraph"]
+description = "Extract CpG methylation with MethylDackel extract from the bwamem3 alignments"
+when = "config.aligner == \"bwamem3\" && !(config.taps || config.illumina_5base) && !config.all_contexts"
+depends_on = ["samtools_faidx"]
+shell = """
+bam="{input[0]}"; bai="{input[1]}"
+if [ ! -f "$bam" ]; then
+    bam="{input[2]}"; bai="{input[3]}"
+fi
+case "$bam" in /*) ;; *) bam="$PWD/$bam" ;; esac
+case "$bai" in /*) ;; *) bai="$PWD/$bai" ;; esac
+# Canonical staged names keep the MethylDackel output names stable.
+ln -sf "$bam" {sample}.markdup.sorted.bam
+ln -sf "$bai" {sample}.markdup.sorted.bam.bai
+args=""
+[ "{config.merge_context}" = "true" ] && args="$args --mergeContext"
+[ "{config.ignore_flags}" = "true" ] && args="$args --ignoreFlags"
+[ {config.min_depth} -gt 0 ] && args="$args --minDepth {config.min_depth}"
+MethylDackel extract \\
+    $args \\
+    refs/FastaRef/reference.fa \\
+    {sample}.markdup.sorted.bam
+mv {sample}.markdup.sorted_CpG.bedGraph {output[0]}
+"""
+
+[rules.resources]
+threads = 6
+memory = "36G"
+time_limit = "8h"
+
+[rules.environment]
+conda = "envs/methyldackel.yaml"
+
+# 8g. MethylDackel extract with --CHG --CHH on the bwamem3 final BAM
+[[rules]]
+name = "methyldackel_extract_allcontexts_bwamem3"
+input = [
+    "{config.out_dir}/bwamem3/deduplicated/{sample}.markdup.sorted.bam",
+    "{config.out_dir}/bwamem3/deduplicated/{sample}.markdup.sorted.bam.bai",
+    "{config.out_dir}/bwamem3/alignments/{sample}.sorted.bam",
+    "{config.out_dir}/bwamem3/alignments/{sample}.sorted.bam.bai",
+    "refs/FastaRef/reference.fa",
+    "refs/FastaRef/reference.fa.fai",
+]
+optional = "any"
+output = [
+    "{config.out_dir}/methyldackel/{sample}.markdup.sorted_CpG.bedGraph",
+    "{config.out_dir}/methyldackel/{sample}.markdup.sorted_CHG.bedGraph",
+    "{config.out_dir}/methyldackel/{sample}.markdup.sorted_CHH.bedGraph",
+]
+description = "Extract CpG/CHG/CHH methylation from the bwamem3 alignments (all_contexts)"
+when = "config.aligner == \"bwamem3\" && !(config.taps || config.illumina_5base) && config.all_contexts"
+depends_on = ["samtools_faidx"]
+shell = """
+bam="{input[0]}"; bai="{input[1]}"
+if [ ! -f "$bam" ]; then
+    bam="{input[2]}"; bai="{input[3]}"
+fi
+case "$bam" in /*) ;; *) bam="$PWD/$bam" ;; esac
+case "$bai" in /*) ;; *) bai="$PWD/$bai" ;; esac
+ln -sf "$bam" {sample}.markdup.sorted.bam
+ln -sf "$bai" {sample}.markdup.sorted.bam.bai
+args="--CHG --CHH"
+[ "{config.merge_context}" = "true" ] && args="$args --mergeContext"
+[ "{config.ignore_flags}" = "true" ] && args="$args --ignoreFlags"
+[ {config.min_depth} -gt 0 ] && args="$args --minDepth {config.min_depth}"
+MethylDackel extract \\
+    $args \\
+    refs/FastaRef/reference.fa \\
+    {sample}.markdup.sorted.bam
+mv {sample}.markdup.sorted_CpG.bedGraph {output[0]}
+mv {sample}.markdup.sorted_CHG.bedGraph {output[1]}
+mv {sample}.markdup.sorted_CHH.bedGraph {output[2]}
+"""
+
+[rules.resources]
+threads = 6
+memory = "36G"
+time_limit = "8h"
+
+[rules.environment]
+conda = "envs/methyldackel.yaml"
+
+# 8h. MethylDackel methylKit table on the bwamem3 final BAM
+[[rules]]
+name = "methyldackel_extract_methylkit_bwamem3"
+input = [
+    "{config.out_dir}/bwamem3/deduplicated/{sample}.markdup.sorted.bam",
+    "{config.out_dir}/bwamem3/deduplicated/{sample}.markdup.sorted.bam.bai",
+    "{config.out_dir}/bwamem3/alignments/{sample}.sorted.bam",
+    "{config.out_dir}/bwamem3/alignments/{sample}.sorted.bam.bai",
+    "refs/FastaRef/reference.fa",
+    "refs/FastaRef/reference.fa.fai",
+]
+optional = "any"
+output = ["{config.out_dir}/methyldackel/{sample}.markdup.sorted_CpG.methylKit"]
+description = "Produce the MethylKit table from the bwamem3 alignments"
+when = "config.aligner == \"bwamem3\" && !(config.taps || config.illumina_5base) && config.methyl_kit"
+depends_on = ["samtools_faidx"]
+shell = """
+bam="{input[0]}"; bai="{input[1]}"
+if [ ! -f "$bam" ]; then
+    bam="{input[2]}"; bai="{input[3]}"
+fi
+case "$bam" in /*) ;; *) bam="$PWD/$bam" ;; esac
+case "$bai" in /*) ;; *) bai="$PWD/$bai" ;; esac
+ln -sf "$bam" {sample}.markdup.sorted.bam
+ln -sf "$bai" {sample}.markdup.sorted.bam.bai
+args="--methylKit"
+[ "{config.all_contexts}" = "true" ] && args="$args --CHG --CHH"
+[ "{config.merge_context}" = "true" ] && args="$args --mergeContext"
+[ "{config.ignore_flags}" = "true" ] && args="$args --ignoreFlags"
+[ {config.min_depth} -gt 0 ] && args="$args --minDepth {config.min_depth}"
+MethylDackel extract \\
+    $args \\
+    refs/FastaRef/reference.fa \\
+    {sample}.markdup.sorted.bam
+mv {sample}.markdup.sorted_CpG.methylKit {output[0]}
+"""
+
+[rules.resources]
+threads = 6
+memory = "36G"
+time_limit = "8h"
+
+[rules.environment]
+conda = "envs/methyldackel.yaml"
+
+# 8i. MethylDackel mbias on the bwamem3 final BAM
+[[rules]]
+name = "methyldackel_mbias_bwamem3"
+input = [
+    "{config.out_dir}/bwamem3/deduplicated/{sample}.markdup.sorted.bam",
+    "{config.out_dir}/bwamem3/deduplicated/{sample}.markdup.sorted.bam.bai",
+    "{config.out_dir}/bwamem3/alignments/{sample}.sorted.bam",
+    "{config.out_dir}/bwamem3/alignments/{sample}.sorted.bam.bai",
+    "refs/FastaRef/reference.fa",
+    "refs/FastaRef/reference.fa.fai",
+]
+optional = "any"
+output = ["{config.out_dir}/methyldackel/mbias/{sample}.mbias.txt"]
+description = "Assess methylation bias with MethylDackel mbias (bwamem3 branch)"
+when = "config.aligner == \"bwamem3\" && !(config.taps || config.illumina_5base)"
+depends_on = ["samtools_faidx"]
+shell = """
+bam="{input[0]}"; bai="{input[1]}"
+if [ ! -f "$bam" ]; then
+    bam="{input[2]}"; bai="{input[3]}"
+fi
+case "$bam" in /*) ;; *) bam="$PWD/$bam" ;; esac
+case "$bai" in /*) ;; *) bai="$PWD/$bai" ;; esac
+ln -sf "$bam" {sample}.markdup.sorted.bam
+ln -sf "$bai" {sample}.markdup.sorted.bam.bai
+args=""
+[ "{config.all_contexts}" = "true" ] && args="$args --CHG --CHH"
+[ "{config.ignore_flags}" = "true" ] && args="$args --ignoreFlags"
+MethylDackel mbias \\
+    $args \\
+    refs/FastaRef/reference.fa \\
+    {sample}.markdup.sorted.bam \\
+    {sample} \\
+    --txt \\
+    > {sample}.mbias.txt
+mv {sample}.mbias.txt {output[0]}
+"""
+
+[rules.resources]
+threads = 2
+memory = "12G"
+time_limit = "4h"
+
+[rules.environment]
+conda = "envs/methyldackel.yaml"
+
 # ---------------------------------------------------------------------------
-# 9. TAPS conversion (upstream: BAM_TAPS_CONVERSION — rastair). Active on
-#    the bwameth branch with taps, and always on the bwamem branch (upstream
-#    `if (params.taps || params.aligner == 'bwamem')`). Upstream builds no
-#    fasta index for taps on the bismark aligners, so rastair silently
-#    produces nothing there — replicated by not defining bismark variants.
+# 9. TAPS conversion (upstream: BAM_TAPS_CONVERSION — rastair 0.8, or
+#    rastair 2.2.0 with taps_caller = "rastair2"). Active on the rastair
+#    route: bwameth with taps/illumina_5base, bwamem (always, like upstream)
+#    and bwamem3 with taps/illumina_5base. Bismark's 5-Base/TAPS mode makes
+#    its calls with Bismark and does not run rastair.
+#    With trim_OT/trim_OB set, both callers use those bases and skip the
+#    M-bias steps; an unset one means "0,0,0,0", exactly like upstream.
 # ---------------------------------------------------------------------------
-# 9a. rastair mbias (upstream: RASTAIR_MBIAS, label process_medium; bwameth
-#     branch with taps)
+# 9a. rastair 0.8 mbias (upstream: RASTAIR_MBIAS, label process_medium;
+#     bwameth branch with TAPS/5-Base data)
 [[rules]]
 name = "rastair_mbias_bwameth"
 input = [
@@ -2473,8 +3549,8 @@ input = [
     "refs/FastaRef/reference.fa.fai",
 ]
 output = ["{config.out_dir}/rastair/mbias/{sample}.rastair_mbias.txt"]
-description = "Assess C->T conversion with rastair mbias (TAPS, bwameth branch)"
-when = "config.taps && config.aligner == \"bwameth\""
+description = "Assess C->T conversion with rastair 0.8 mbias (TAPS, bwameth branch)"
+when = "(config.taps || config.illumina_5base) && config.aligner == \"bwameth\" && config.taps_caller == \"rastair\" && config.trim_OT == \"\" && config.trim_OB == \"\""
 depends_on = ["samtools_faidx"]
 shell = """
 rastair mbias \\
@@ -2496,7 +3572,7 @@ time_limit = "8h"
 [rules.environment]
 conda = "envs/rastair.yaml"
 
-# 9b. rastair mbias, bwamem branch
+# 9b. rastair 0.8 mbias, bwamem branch (bwamem is always on the rastair route)
 [[rules]]
 name = "rastair_mbias_bwamem"
 input = [
@@ -2506,8 +3582,8 @@ input = [
     "refs/FastaRef/reference.fa.fai",
 ]
 output = ["{config.out_dir}/rastair/mbias/{sample}.rastair_mbias.txt"]
-description = "Assess C->T conversion with rastair mbias (TAPS, bwamem branch)"
-when = "config.aligner == \"bwamem\""
+description = "Assess C->T conversion with rastair 0.8 mbias (TAPS, bwamem branch)"
+when = "config.aligner == \"bwamem\" && config.taps_caller == \"rastair\" && config.trim_OT == \"\" && config.trim_OB == \"\""
 depends_on = ["samtools_faidx"]
 shell = """
 rastair mbias \\
@@ -2529,8 +3605,45 @@ time_limit = "8h"
 [rules.environment]
 conda = "envs/rastair.yaml"
 
-# 9c. rastair mbias parser (upstream: RASTAIR_MBIASPARSER, label process_low;
-#     derives the per-strand trim values that rastair call consumes)
+# 9b2. rastair 0.8 mbias, bwamem3 TAPS/5-Base branch. The final BAM is the
+#      deduplicated one, or the sorted alignment with skip_deduplication/rrbs.
+[[rules]]
+name = "rastair_mbias_bwamem3"
+input = [
+    "{config.out_dir}/bwamem3/deduplicated/{sample}.markdup.sorted.bam",
+    "{config.out_dir}/bwamem3/deduplicated/{sample}.markdup.sorted.bam.bai",
+    "{config.out_dir}/bwamem3/alignments/{sample}.sorted.bam",
+    "{config.out_dir}/bwamem3/alignments/{sample}.sorted.bam.bai",
+    "refs/FastaRef/reference.fa",
+    "refs/FastaRef/reference.fa.fai",
+]
+optional = "any"
+output = ["{config.out_dir}/rastair/mbias/{sample}.rastair_mbias.txt"]
+description = "Assess C->T conversion with rastair 0.8 mbias (TAPS, bwamem3 branch)"
+when = "config.aligner == \"bwamem3\" && (config.taps || config.illumina_5base) && config.taps_caller == \"rastair\" && config.trim_OT == \"\" && config.trim_OB == \"\""
+depends_on = ["samtools_faidx"]
+shell = """
+bam="{input[0]}"
+[ ! -f "$bam" ] && bam="{input[2]}"
+rastair mbias \\
+    --threads {threads} \\
+    --fasta-file refs/FastaRef/reference.fa \\
+    "$bam" > {sample}.rastair_mbias.txt
+[ -s {sample}.rastair_mbias.txt ] || { echo "rastair mbias produced no output"; exit 1; }
+mv {sample}.rastair_mbias.txt {output[0]}
+"""
+
+[rules.resources]
+threads = 6
+memory = "36G"
+time_limit = "8h"
+
+[rules.environment]
+conda = "envs/rastair.yaml"
+
+# 9c. rastair 0.8 mbias parser (upstream: RASTAIR_MBIASPARSER, label
+#     process_low; derives the per-strand trim values that rastair call
+#     consumes). Skipped when trim_OT/trim_OB are given.
 [[rules]]
 name = "rastair_mbiasparser"
 input = ["{config.out_dir}/rastair/mbias/{sample}.rastair_mbias.txt"]
@@ -2539,7 +3652,7 @@ output = [
     "{config.out_dir}/rastair/mbiasparser/{sample}.rastair_mbias_processed.csv",
 ]
 description = "Parse the rastair mbias output to trim values with plot_mbias.R / parse_mbias.R"
-when = "(config.taps && config.aligner == \"bwameth\") || config.aligner == \"bwamem\""
+when = "config.taps_caller == \"rastair\" && config.trim_OT == \"\" && config.trim_OB == \"\" && ((config.aligner == \"bwameth\" && (config.taps || config.illumina_5base)) || config.aligner == \"bwamem\" || (config.aligner == \"bwamem3\" && (config.taps || config.illumina_5base)))"
 shell = """
 plot_mbias.R --pdf -o {sample}.rastair_mbias_processed.pdf {input[0]} > {sample}.rastair_mbias_processed.txt
 # Fail fast on an empty rastair mbias input (plot_mbias.R writes nothing).
@@ -2557,9 +3670,8 @@ time_limit = "4h"
 [rules.environment]
 conda = "envs/rastair.yaml"
 
-# 9d. rastair call (upstream: RASTAIR_CALL, label process_medium; bwameth
-#     branch with taps). The trim values flow from the mbiasparser CSV
-#     (upstream passes them through channels; the port re-reads the CSV).
+# 9d. rastair 0.8 call, bwameth branch (upstream RASTAIR_CALL). Trims come
+#     from trim_OT/trim_OB when given, else from the mbiasparser CSV.
 [[rules]]
 name = "rastair_call_bwameth"
 input = [
@@ -2567,13 +3679,24 @@ input = [
     "{config.out_dir}/bwameth/deduplicated/{sample}.markdup.sorted.bam.bai",
     "{config.out_dir}/rastair/mbiasparser/{sample}.rastair_mbias_processed.csv",
 ]
+optional = "any"
 output = ["{config.out_dir}/rastair/call/{sample}.rastair_call.txt"]
-description = "Call C->T conversion rates with rastair call (TAPS, bwameth branch)"
-when = "config.taps && config.aligner == \"bwameth\""
+description = "Call C->T conversion rates with rastair 0.8 call (TAPS, bwameth branch)"
+when = "(config.taps || config.illumina_5base) && config.aligner == \"bwameth\" && config.taps_caller == \"rastair\""
 depends_on = ["samtools_faidx"]
 shell = """
-trim_OT=$(head -n 1 {input[2]})
-trim_OB=$(head -n 2 {input[2]} | tail -n 1)
+trim_OT="{config.trim_OT}"; trim_OB="{config.trim_OB}"
+if [ -n "$trim_OT" ] || [ -n "$trim_OB" ]; then
+    [ -z "$trim_OT" ] && trim_OT="0,0,0,0"
+    [ -z "$trim_OB" ] && trim_OB="0,0,0,0"
+else
+    trim_OT=$(head -n 1 "{input[2]}")
+    trim_OB=$(head -n 2 "{input[2]}" | tail -n 1)
+fi
+if [ -z "$trim_OT" ] || [ -z "$trim_OB" ]; then
+    echo "error: no rastair trims from the M-bias parser and no trim_OT/trim_OB given" >&2
+    exit 1
+fi
 rastair call \\
     --threads {threads} \\
     --nOT "$trim_OT" \\
@@ -2591,7 +3714,7 @@ time_limit = "8h"
 [rules.environment]
 conda = "envs/rastair.yaml"
 
-# 9e. rastair call, bwamem branch
+# 9e. rastair 0.8 call, bwamem branch
 [[rules]]
 name = "rastair_call_bwamem"
 input = [
@@ -2599,13 +3722,24 @@ input = [
     "{config.out_dir}/bwamem/deduplicated/{sample}.markdup.sorted.bam.bai",
     "{config.out_dir}/rastair/mbiasparser/{sample}.rastair_mbias_processed.csv",
 ]
+optional = "any"
 output = ["{config.out_dir}/rastair/call/{sample}.rastair_call.txt"]
-description = "Call C->T conversion rates with rastair call (TAPS, bwamem branch)"
-when = "config.aligner == \"bwamem\""
+description = "Call C->T conversion rates with rastair 0.8 call (TAPS, bwamem branch)"
+when = "config.aligner == \"bwamem\" && config.taps_caller == \"rastair\""
 depends_on = ["samtools_faidx"]
 shell = """
-trim_OT=$(head -n 1 {input[2]})
-trim_OB=$(head -n 2 {input[2]} | tail -n 1)
+trim_OT="{config.trim_OT}"; trim_OB="{config.trim_OB}"
+if [ -n "$trim_OT" ] || [ -n "$trim_OB" ]; then
+    [ -z "$trim_OT" ] && trim_OT="0,0,0,0"
+    [ -z "$trim_OB" ] && trim_OB="0,0,0,0"
+else
+    trim_OT=$(head -n 1 "{input[2]}")
+    trim_OB=$(head -n 2 "{input[2]}" | tail -n 1)
+fi
+if [ -z "$trim_OT" ] || [ -z "$trim_OB" ]; then
+    echo "error: no rastair trims from the M-bias parser and no trim_OT/trim_OB given" >&2
+    exit 1
+fi
 rastair call \\
     --threads {threads} \\
     --nOT "$trim_OT" \\
@@ -2623,15 +3757,65 @@ time_limit = "8h"
 [rules.environment]
 conda = "envs/rastair.yaml"
 
-# 9f. rastair call to MethylKit (upstream: RASTAIR_METHYLKIT, label
+# 9e2. rastair 0.8 call, bwamem3 TAPS/5-Base branch (final BAM selected as
+#      above). Upstream notes rastair 0.8 only calls properly paired reads;
+#      single-end samples are still passed through, as upstream does.
+[[rules]]
+name = "rastair_call_bwamem3"
+input = [
+    "{config.out_dir}/bwamem3/deduplicated/{sample}.markdup.sorted.bam",
+    "{config.out_dir}/bwamem3/deduplicated/{sample}.markdup.sorted.bam.bai",
+    "{config.out_dir}/bwamem3/alignments/{sample}.sorted.bam",
+    "{config.out_dir}/bwamem3/alignments/{sample}.sorted.bam.bai",
+    "{config.out_dir}/rastair/mbiasparser/{sample}.rastair_mbias_processed.csv",
+]
+optional = "any"
+output = ["{config.out_dir}/rastair/call/{sample}.rastair_call.txt"]
+description = "Call C->T conversion rates with rastair 0.8 call (TAPS, bwamem3 branch)"
+when = "config.aligner == \"bwamem3\" && (config.taps || config.illumina_5base) && config.taps_caller == \"rastair\""
+depends_on = ["samtools_faidx"]
+shell = """
+bam="{input[0]}"
+[ ! -f "$bam" ] && bam="{input[2]}"
+trim_OT="{config.trim_OT}"; trim_OB="{config.trim_OB}"
+if [ -n "$trim_OT" ] || [ -n "$trim_OB" ]; then
+    [ -z "$trim_OT" ] && trim_OT="0,0,0,0"
+    [ -z "$trim_OB" ] && trim_OB="0,0,0,0"
+else
+    trim_OT=$(head -n 1 "{input[4]}")
+    trim_OB=$(head -n 2 "{input[4]}" | tail -n 1)
+fi
+if [ -z "$trim_OT" ] || [ -z "$trim_OB" ]; then
+    echo "error: no rastair trims from the M-bias parser and no trim_OT/trim_OB given" >&2
+    exit 1
+fi
+rastair call \\
+    --threads {threads} \\
+    --nOT "$trim_OT" \\
+    --nOB "$trim_OB" \\
+    --fasta-file refs/FastaRef/reference.fa \\
+    "$bam" > {sample}.rastair_call.txt
+mv {sample}.rastair_call.txt {output[0]}
+"""
+
+[rules.resources]
+threads = 6
+memory = "36G"
+time_limit = "8h"
+
+[rules.environment]
+conda = "envs/rastair.yaml"
+
+# 9f. rastair 0.8 call to MethylKit (upstream: RASTAIR_METHYLKIT, label
 #     process_low)
 [[rules]]
 name = "rastair_methylkit"
 input = ["{config.out_dir}/rastair/call/{sample}.rastair_call.txt"]
 output = ["{config.out_dir}/rastair/methylkit/{sample}.rastair_methylkit.txt.gz"]
 description = "Convert the rastair call table to MethylKit format"
-when = "(config.taps && config.aligner == \"bwameth\") || config.aligner == \"bwamem\""
+when = "config.taps_caller == \"rastair\" && ((config.aligner == \"bwameth\" && (config.taps || config.illumina_5base)) || config.aligner == \"bwamem\" || (config.aligner == \"bwamem3\" && (config.taps || config.illumina_5base)))"
 shell = """
+set -o pipefail
 cat {input[0]} | rastair_call_to_methylkit.sh | gzip -c > {sample}.rastair_methylkit.txt.gz
 mv {sample}.rastair_methylkit.txt.gz {output[0]}
 """
@@ -2643,6 +3827,432 @@ time_limit = "4h"
 
 [rules.environment]
 conda = "envs/rastair.yaml"
+
+# ---------------------------------------------------------------------------
+# 9g-9l. rastair 2.2.0 (upstream RASTAIR2_MBIAS / RASTAIR2_CALL /
+#    BCFTOOLS_STATS / RASTAIR2_SUMMARY). Free for non-commercial research
+#    use only; config_guard requires accept_rastair2_license = true.
+# ---------------------------------------------------------------------------
+# 9g. rastair 2 mbias, bwameth branch. `rastair mbias --bam` resolves
+#     symlinks and misses the staged .bai/.fai, so the upstream module runs
+#     `rastair per-read` and then `rastair mbias --bed`. The report is
+#     limited to rastair2_mbias_region or, by default, the first 10 Mb of the
+#     longest contig. Only paired-end samples get an estimate; the call rule
+#     calls single-end samples without trims.
+[[rules]]
+name = "rastair2_mbias_bwameth"
+input = [
+    "{config.out_dir}/bwameth/deduplicated/{sample}.markdup.sorted.bam",
+    "{config.out_dir}/bwameth/deduplicated/{sample}.markdup.sorted.bam.bai",
+    "refs/FastaRef/reference.fa",
+    "refs/FastaRef/reference.fa.fai",
+]
+output = [
+    "{config.out_dir}/rastair2/mbias/{sample}.mbias.html",
+    "{config.out_dir}/rastair2/mbias/{sample}.cutoffs.txt",
+]
+description = "Assess C->T conversion with rastair 2 mbias (TAPS, bwameth branch)"
+when = "(config.taps || config.illumina_5base) && config.aligner == \"bwameth\" && config.taps_caller == \"rastair2\" && config.trim_OT == \"\" && config.trim_OB == \"\" && {meta.endedness} != 'SE'"
+depends_on = ["samtools_faidx"]
+shell = """
+prefix={sample}
+if [ -n "{config.rastair2_mbias_region}" ]; then
+    region="{config.rastair2_mbias_region}"
+else
+    region=$(sort -k2,2nr "{input[3]}" | awk 'NR == 1 { print $1":1-" ($2 < 10000000 ? $2 : 10000000) }')
+fi
+guess=""
+if [ "{config.non_directional}" = "true" ] || [ "{config.pbat}" = "true" ] || [ "{config.zymo}" = "true" ] || [ "{config.single_cell}" = "true" ]; then
+    guess="--guess-read-orientation"
+fi
+rastair per-read \\
+    --count-clipped \\
+    --region "$region" \\
+    $guess \\
+    --threads {threads} \\
+    --fasta-file refs/FastaRef/reference.fa \\
+    --bed $prefix.per_read.bed.gz \\
+    {input[0]}
+reads_with_cpgs=$(gzip -dc $prefix.per_read.bed.gz | awk -F '\\t' '!/^#/ && $10 > 0 { n++ } END { print n + 0 }')
+# rastair's QC_report.Rmd calls `zcat`; macOS /usr/bin/zcat is BSD and
+# refuses .gz files, so provide the GNU-compatible behaviour via gzip.
+mkdir -p zcat-bin
+cat > zcat-bin/zcat <<'ZCAT'
+#!/usr/bin/env bash
+exec gzip -cd "$@"
+ZCAT
+chmod +x zcat-bin/zcat
+if [ "$reads_with_cpgs" -gt 0 ]; then
+    PATH="$PWD/zcat-bin:$PATH" rastair mbias \\
+        --r-script-dir $(dirname $(which rastair))/../share/rastair/scripts \\
+        --no-vbias \\
+        --no-gc \\
+        --threads {threads} \\
+        --bed $prefix.per_read.bed.gz \\
+        --output-prefix .
+    mv qc_report.html $prefix.mbias.html
+else
+    echo "<html><body><p>$prefix: no reads with CpGs in range, so no M-bias estimate.</p></body></html>" > $prefix.mbias.html
+fi
+rm -f $prefix.per_read.bed.gz $prefix.per_read.bed.gz.tbi
+# Choose the cutoffs for the longest contig, as upstream does in Nextflow;
+# write an empty file when there is no estimate so the call runs untrimmed.
+chosen=""
+chosen_len=0
+for cutoffs in *_cutoffs.txt; do
+    [ -e "$cutoffs" ] || continue
+    base=${cutoffs%.cutoffs.txt}
+    contig=${base#${prefix}.}
+    len=$(awk -v c="$contig" '$1 == c { print $2; exit }' "{input[3]}")
+    if [ -n "$len" ] && [ "$len" -gt "$chosen_len" ]; then
+        chosen="$cutoffs"; chosen_len=$len
+    fi
+done
+: > $prefix.cutoffs.txt
+[ -n "$chosen" ] && cat "$chosen" > $prefix.cutoffs.txt
+rm -f *_cutoffs.txt
+mv $prefix.mbias.html {output[0]}
+mv $prefix.cutoffs.txt {output[1]}
+rm -rf zcat-bin
+"""
+
+[rules.resources]
+threads = 2
+memory = "4G"
+time_limit = "8h"
+
+[rules.environment]
+conda = "envs/rastair2.yaml"
+
+# 9h. rastair 2 mbias, bwamem branch
+[[rules]]
+name = "rastair2_mbias_bwamem"
+input = [
+    "{config.out_dir}/bwamem/deduplicated/{sample}.markdup.sorted.bam",
+    "{config.out_dir}/bwamem/deduplicated/{sample}.markdup.sorted.bam.bai",
+    "refs/FastaRef/reference.fa",
+    "refs/FastaRef/reference.fa.fai",
+]
+output = [
+    "{config.out_dir}/rastair2/mbias/{sample}.mbias.html",
+    "{config.out_dir}/rastair2/mbias/{sample}.cutoffs.txt",
+]
+description = "Assess C->T conversion with rastair 2 mbias (TAPS, bwamem branch)"
+when = "config.aligner == \"bwamem\" && config.taps_caller == \"rastair2\" && config.trim_OT == \"\" && config.trim_OB == \"\" && {meta.endedness} != 'SE'"
+depends_on = ["samtools_faidx"]
+shell = """
+prefix={sample}
+if [ -n "{config.rastair2_mbias_region}" ]; then
+    region="{config.rastair2_mbias_region}"
+else
+    region=$(sort -k2,2nr "{input[3]}" | awk 'NR == 1 { print $1":1-" ($2 < 10000000 ? $2 : 10000000) }')
+fi
+guess=""
+if [ "{config.non_directional}" = "true" ] || [ "{config.pbat}" = "true" ] || [ "{config.zymo}" = "true" ] || [ "{config.single_cell}" = "true" ]; then
+    guess="--guess-read-orientation"
+fi
+rastair per-read \\
+    --count-clipped \\
+    --region "$region" \\
+    $guess \\
+    --threads {threads} \\
+    --fasta-file refs/FastaRef/reference.fa \\
+    --bed $prefix.per_read.bed.gz \\
+    {input[0]}
+reads_with_cpgs=$(gzip -dc $prefix.per_read.bed.gz | awk -F '\\t' '!/^#/ && $10 > 0 { n++ } END { print n + 0 }')
+# rastair's QC_report.Rmd calls `zcat`; macOS /usr/bin/zcat is BSD and
+# refuses .gz files, so provide the GNU-compatible behaviour via gzip.
+mkdir -p zcat-bin
+cat > zcat-bin/zcat <<'ZCAT'
+#!/usr/bin/env bash
+exec gzip -cd "$@"
+ZCAT
+chmod +x zcat-bin/zcat
+if [ "$reads_with_cpgs" -gt 0 ]; then
+    PATH="$PWD/zcat-bin:$PATH" rastair mbias \\
+        --r-script-dir $(dirname $(which rastair))/../share/rastair/scripts \\
+        --no-vbias \\
+        --no-gc \\
+        --threads {threads} \\
+        --bed $prefix.per_read.bed.gz \\
+        --output-prefix .
+    mv qc_report.html $prefix.mbias.html
+else
+    echo "<html><body><p>$prefix: no reads with CpGs in range, so no M-bias estimate.</p></body></html>" > $prefix.mbias.html
+fi
+rm -f $prefix.per_read.bed.gz $prefix.per_read.bed.gz.tbi
+chosen=""
+chosen_len=0
+for cutoffs in *_cutoffs.txt; do
+    [ -e "$cutoffs" ] || continue
+    base=${cutoffs%.cutoffs.txt}
+    contig=${base#${prefix}.}
+    len=$(awk -v c="$contig" '$1 == c { print $2; exit }' "{input[3]}")
+    if [ -n "$len" ] && [ "$len" -gt "$chosen_len" ]; then
+        chosen="$cutoffs"; chosen_len=$len
+    fi
+done
+: > $prefix.cutoffs.txt
+[ -n "$chosen" ] && cat "$chosen" > $prefix.cutoffs.txt
+rm -f *_cutoffs.txt
+mv $prefix.mbias.html {output[0]}
+mv $prefix.cutoffs.txt {output[1]}
+rm -rf zcat-bin
+"""
+
+[rules.resources]
+threads = 2
+memory = "4G"
+time_limit = "8h"
+
+[rules.environment]
+conda = "envs/rastair2.yaml"
+
+# 9i. rastair 2 mbias, bwamem3 TAPS/5-Base branch (final BAM selected)
+[[rules]]
+name = "rastair2_mbias_bwamem3"
+input = [
+    "{config.out_dir}/bwamem3/deduplicated/{sample}.markdup.sorted.bam",
+    "{config.out_dir}/bwamem3/deduplicated/{sample}.markdup.sorted.bam.bai",
+    "{config.out_dir}/bwamem3/alignments/{sample}.sorted.bam",
+    "{config.out_dir}/bwamem3/alignments/{sample}.sorted.bam.bai",
+    "refs/FastaRef/reference.fa",
+    "refs/FastaRef/reference.fa.fai",
+]
+optional = "any"
+output = [
+    "{config.out_dir}/rastair2/mbias/{sample}.mbias.html",
+    "{config.out_dir}/rastair2/mbias/{sample}.cutoffs.txt",
+]
+description = "Assess C->T conversion with rastair 2 mbias (TAPS, bwamem3 branch)"
+when = "config.aligner == \"bwamem3\" && (config.taps || config.illumina_5base) && config.taps_caller == \"rastair2\" && config.trim_OT == \"\" && config.trim_OB == \"\" && {meta.endedness} != 'SE'"
+depends_on = ["samtools_faidx"]
+shell = """
+bam="{input[0]}"
+[ ! -f "$bam" ] && bam="{input[2]}"
+prefix={sample}
+if [ -n "{config.rastair2_mbias_region}" ]; then
+    region="{config.rastair2_mbias_region}"
+else
+    region=$(sort -k2,2nr "{input[5]}" | awk 'NR == 1 { print $1":1-" ($2 < 10000000 ? $2 : 10000000) }')
+fi
+guess=""
+if [ "{config.non_directional}" = "true" ] || [ "{config.pbat}" = "true" ] || [ "{config.zymo}" = "true" ] || [ "{config.single_cell}" = "true" ]; then
+    guess="--guess-read-orientation"
+fi
+rastair per-read \\
+    --count-clipped \\
+    --region "$region" \\
+    $guess \\
+    --threads {threads} \\
+    --fasta-file refs/FastaRef/reference.fa \\
+    --bed $prefix.per_read.bed.gz \\
+    "$bam"
+reads_with_cpgs=$(gzip -dc $prefix.per_read.bed.gz | awk -F '\\t' '!/^#/ && $10 > 0 { n++ } END { print n + 0 }')
+# rastair's QC_report.Rmd calls `zcat`; macOS /usr/bin/zcat is BSD and
+# refuses .gz files, so provide the GNU-compatible behaviour via gzip.
+mkdir -p zcat-bin
+cat > zcat-bin/zcat <<'ZCAT'
+#!/usr/bin/env bash
+exec gzip -cd "$@"
+ZCAT
+chmod +x zcat-bin/zcat
+if [ "$reads_with_cpgs" -gt 0 ]; then
+    PATH="$PWD/zcat-bin:$PATH" rastair mbias \\
+        --r-script-dir $(dirname $(which rastair))/../share/rastair/scripts \\
+        --no-vbias \\
+        --no-gc \\
+        --threads {threads} \\
+        --bed $prefix.per_read.bed.gz \\
+        --output-prefix .
+    mv qc_report.html $prefix.mbias.html
+else
+    echo "<html><body><p>$prefix: no reads with CpGs in range, so no M-bias estimate.</p></body></html>" > $prefix.mbias.html
+fi
+rm -f $prefix.per_read.bed.gz $prefix.per_read.bed.gz.tbi
+chosen=""
+chosen_len=0
+for cutoffs in *_cutoffs.txt; do
+    [ -e "$cutoffs" ] || continue
+    base=${cutoffs%.cutoffs.txt}
+    contig=${base#${prefix}.}
+    len=$(awk -v c="$contig" '$1 == c { print $2; exit }' "{input[5]}")
+    if [ -n "$len" ] && [ "$len" -gt "$chosen_len" ]; then
+        chosen="$cutoffs"; chosen_len=$len
+    fi
+done
+: > $prefix.cutoffs.txt
+[ -n "$chosen" ] && cat "$chosen" > $prefix.cutoffs.txt
+rm -f *_cutoffs.txt
+mv $prefix.mbias.html {output[0]}
+mv $prefix.cutoffs.txt {output[1]}
+rm -rf zcat-bin
+"""
+
+[rules.resources]
+threads = 2
+memory = "4G"
+time_limit = "8h"
+
+[rules.environment]
+conda = "envs/rastair2.yaml"
+
+# 9j. rastair 2 call (upstream RASTAIR2_CALL, cpus 12, memory 12G). One rule
+#     covers the bwameth/bwamem/bwamem3 rastair routes; the final BAM is
+#     selected by aligner and dedup mode. Single-end samples get --unpaired.
+#     Trims come from trim_OT/trim_OB when given, else from the mbias cutoffs.
+[[rules]]
+name = "rastair2_call"
+input = [
+    # bwameth final BAM
+    "{config.out_dir}/bwameth/deduplicated/{sample}.markdup.sorted.bam",
+    "{config.out_dir}/bwameth/deduplicated/{sample}.markdup.sorted.bam.bai",
+    # bwamem final BAM
+    "{config.out_dir}/bwamem/deduplicated/{sample}.markdup.sorted.bam",
+    "{config.out_dir}/bwamem/deduplicated/{sample}.markdup.sorted.bam.bai",
+    # bwamem3 final BAM: deduplicated, else sorted alignment
+    "{config.out_dir}/bwamem3/deduplicated/{sample}.markdup.sorted.bam",
+    "{config.out_dir}/bwamem3/deduplicated/{sample}.markdup.sorted.bam.bai",
+    "{config.out_dir}/bwamem3/alignments/{sample}.sorted.bam",
+    "{config.out_dir}/bwamem3/alignments/{sample}.sorted.bam.bai",
+    # rastair 2 mbias cutoffs (absent with trim_OT/trim_OB or single-end)
+    "{config.out_dir}/rastair2/mbias/{sample}.cutoffs.txt",
+    "refs/FastaRef/reference.fa",
+    "refs/FastaRef/reference.fa.fai",
+]
+optional = "any"
+output = [
+    "{config.out_dir}/rastair2/call/{sample}.vcf.gz",
+    "{config.out_dir}/rastair2/call/{sample}.vcf.gz.tbi",
+    "{config.out_dir}/rastair2/call/{sample}.bed.gz",
+    "{config.out_dir}/rastair2/call/{sample}.bed.gz.tbi",
+]
+description = "Call methylation and SNVs with rastair 2 (TAPS/5-Base)"
+when = "config.taps_caller == \"rastair2\" && ((config.aligner == \"bwameth\" && (config.taps || config.illumina_5base)) || config.aligner == \"bwamem\" || (config.aligner == \"bwamem3\" && (config.taps || config.illumina_5base)))"
+depends_on = ["samtools_faidx"]
+shell = """
+case "{config.aligner}" in
+    bwameth) bam="{input[0]}"; bai="{input[1]}" ;;
+    bwamem)  bam="{input[2]}"; bai="{input[3]}" ;;
+    bwamem3)
+        bam="{input[4]}"; bai="{input[5]}"
+        if [ ! -f "$bam" ]; then bam="{input[6]}"; bai="{input[7]}"; fi
+        ;;
+    *)
+        echo "error: rastair2_call reached with aligner {config.aligner}" >&2
+        exit 1
+        ;;
+esac
+if [ ! -f "$bam" ] || [ ! -f "$bai" ]; then
+    echo "error: no final BAM/BAI for sample {sample} on the rastair2 route" >&2
+    exit 1
+fi
+trim=""
+trim_OT="{config.trim_OT}"; trim_OB="{config.trim_OB}"
+if [ -n "$trim_OT" ] || [ -n "$trim_OB" ]; then
+    [ -z "$trim_OT" ] && trim_OT="0,0,0,0"
+    [ -z "$trim_OB" ] && trim_OB="0,0,0,0"
+    trim="--nOT $trim_OT --nOB $trim_OB"
+elif [ -f "{input[8]}" ] && [ "$(grep -c . "{input[8]}")" -eq 2 ]; then
+    trim="--nOT $(sed -n 1p "{input[8]}") --nOB $(sed -n 2p "{input[8]}")"
+elif [ -f "{input[8]}" ]; then
+    echo "warning: {input[8]} does not have M-bias cutoffs for both strands (OT and OB): calling without trims" >&2
+fi
+unpaired=""
+[ "{meta.endedness}" = "SE" ] && unpaired="--unpaired"
+guess=""
+if [ "{config.non_directional}" = "true" ] || [ "{config.pbat}" = "true" ] || [ "{config.zymo}" = "true" ] || [ "{config.single_cell}" = "true" ]; then
+    guess="--guess-read-orientation"
+fi
+cpgs="--cpgs-only"
+[ "{config.rastair2_all_sites}" = "true" ] && cpgs=""
+ml=""
+if [ "{config.rastair2_no_ml}" = "true" ]; then
+    ml="--no-ml"
+elif [ -n "{config.rastair2_ml_threshold}" ]; then
+    ml="--ml {config.rastair2_ml_threshold}"
+fi
+rastair call \\
+    $guess \\
+    $cpgs \\
+    $ml \\
+    $unpaired \\
+    $trim \\
+    --threads {threads} \\
+    --fasta-file refs/FastaRef/reference.fa \\
+    --vcf {sample}.vcf.gz \\
+    --bed {sample}.bed.gz \\
+    "$bam"
+tabix -p vcf {sample}.vcf.gz
+mv {sample}.vcf.gz {output[0]}
+mv {sample}.vcf.gz.tbi {output[1]}
+mv {sample}.bed.gz {output[2]}
+mv {sample}.bed.gz.tbi {output[3]}
+"""
+
+[rules.resources]
+threads = 12
+memory = "12G"
+time_limit = "8h"
+
+[rules.environment]
+conda = "envs/rastair2.yaml"
+
+# 9k. bcftools stats on the rastair 2 VCF (upstream BCFTOOLS_STATS,
+#     label process_single)
+[[rules]]
+name = "bcftools_stats"
+input = [
+    "{config.out_dir}/rastair2/call/{sample}.vcf.gz",
+    "{config.out_dir}/rastair2/call/{sample}.vcf.gz.tbi",
+]
+output = ["{config.out_dir}/rastair2/bcftools_stats/{sample}.bcftools_stats.txt"]
+description = "Summarise the rastair 2 VCF with bcftools stats"
+when = "config.taps_caller == \"rastair2\" && ((config.aligner == \"bwameth\" && (config.taps || config.illumina_5base)) || config.aligner == \"bwamem\" || (config.aligner == \"bwamem3\" && (config.taps || config.illumina_5base)))"
+shell = """
+bcftools stats {input[0]} > {sample}.bcftools_stats.txt
+mv {sample}.bcftools_stats.txt {output[0]}
+"""
+
+[rules.resources]
+threads = 1
+memory = "6G"
+time_limit = "4h"
+
+[rules.environment]
+conda = "envs/bcftools.yaml"
+
+# 9l. rastair 2 summary for MultiQC (upstream RASTAIR2_SUMMARY: General
+#     Statistics, a CpG methylation distribution and a per-contig table from
+#     the CpG BED). The summary files are staged as one directory per sample;
+#     upstream does not publish them separately.
+[[rules]]
+name = "rastair2_summary"
+input = ["{config.out_dir}/rastair2/call/{sample}.bed.gz"]
+output = ["{config.out_dir}/rastair2/summary/{sample}"]
+description = "Summarise the rastair 2 CpG BED as MultiQC custom content"
+when = "config.taps_caller == \"rastair2\" && ((config.aligner == \"bwameth\" && (config.taps || config.illumina_5base)) || config.aligner == \"bwamem\" || (config.aligner == \"bwamem3\" && (config.taps || config.illumina_5base)))"
+shell = """
+mkdir -p {output[0]}
+status=0
+bin/methylation_summary.sh -f rastair2 -n rastair2 -- {sample} {input[0]} || status=$?
+# No covered reference CpG leaves some/all tables unwritten; keep the
+# directory output valid and let MultiQC read whatever was produced.
+for f in {sample}.rastair2_generalstats_mqc.tsv {sample}.rastair2_beta_hist_mqc.tsv {sample}.rastair2_contigs_mqc.tsv; do
+    [ -f "$f" ] && mv "$f" {output[0]}/
+done
+if [ "$status" -ne 0 ]; then
+    exit "$status"
+fi
+"""
+
+[rules.resources]
+threads = 1
+memory = "6G"
+time_limit = "4h"
+
+[rules.environment]
+conda = "envs/methylation_summary.yaml"
 
 # ---------------------------------------------------------------------------
 # 10. Coverage to cytosine report (upstream: BISMARK_COVERAGE2CYTOSINE,
@@ -2665,7 +4275,7 @@ output = [
     "{config.out_dir}/bismark/coverage2cytosine/summaries/{sample}.cytosine_context_summary.txt",
 ]
 description = "Convert coverage files to a genome-wide CpG cytosine report (coverage2cytosine)"
-when = "config.cytosine_report && !config.nomeseq && (config.aligner == \"bismark\" || config.aligner == \"bismark_hisat\")"
+when = "config.cytosine_report && !config.nomeseq && (config.aligner == \"bismark\" || config.aligner == \"bismark_hisat\") && !(config.aligner == \"bismark\" && (config.taps || config.illumina_5base))"
 depends_on = ["bismark_genomepreparation", "bismark_untar"]
 shell = """
 cov="{input[0]}"
@@ -2722,6 +4332,42 @@ mv {sample}.NOMe.GpC_report.txt.gz {config.out_dir}/bismark/coverage2cytosine/re
 mv {sample}.NOMe.CpG.cov.gz {config.out_dir}/bismark/coverage2cytosine/coverage/{sample}.NOMe.CpG.cov.gz
 mv {sample}.NOMe.GpC.cov.gz {config.out_dir}/bismark/coverage2cytosine/coverage/{sample}.NOMe.GpC.cov.gz
 mv {sample}.cytosine_context_summary.txt {config.out_dir}/bismark/coverage2cytosine/summaries/{sample}.cytosine_context_summary.txt
+"""
+
+[rules.resources]
+threads = 2
+memory = "12G"
+time_limit = "4h"
+
+[rules.environment]
+conda = "envs/bismark.yaml"
+
+# 10c. Cytosine report in Bismark's 5-Base/TAPS mode (upstream
+#      BISMARK_COVERAGE2CYTOSINE with index = [:], so the staged FASTA folder
+#      is the genome). The BAM and coverage names are the same as the normal
+#      Bismark path.
+[[rules]]
+name = "bismark_coverage2cytosine_5base"
+input = [
+    "{config.out_dir}/bismark/methylation_calls/methylation_coverage/{sample}_1_val_1_bismark_bt2_pe.deduplicated.bismark.cov.gz",
+    "refs/FastaRef/reference.fa",
+    "refs/FastaRef/reference.fa.fai",
+]
+output = [
+    "{config.out_dir}/bismark/coverage2cytosine/reports/{sample}.CpG_report.txt.gz",
+    "{config.out_dir}/bismark/coverage2cytosine/summaries/{sample}.cytosine_context_summary.txt",
+]
+description = "Convert coverage to a CpG cytosine report in Bismark's 5-Base/TAPS mode"
+when = "config.cytosine_report && !config.nomeseq && config.aligner == \"bismark\" && (config.taps || config.illumina_5base) && {meta.endedness} != 'SE'"
+depends_on = ["samtools_faidx"]
+shell = """
+coverage2cytosine \\
+    {input[0]} \\
+    --genome refs/FastaRef \\
+    --output {sample} \\
+    --gzip
+mv {sample}.CpG_report.txt.gz {output[0]}
+mv {sample}.cytosine_context_summary.txt {output[1]}
 """
 
 [rules.resources]
@@ -3014,12 +4660,90 @@ time_limit = "4h"
 [rules.environment]
 conda = "envs/preseq.yaml"
 
+# 13e. Qualimap BamQC on the final bwamem3 BAM
+[[rules]]
+name = "qualimap_bamqc_bwamem3"
+input = [
+    "{config.out_dir}/bwamem3/deduplicated/{sample}.markdup.sorted.bam",
+    "{config.out_dir}/bwamem3/alignments/{sample}.sorted.bam",
+]
+optional = "any"
+output = ["{config.out_dir}/bwamem3/qualimap/bamqc/{sample}"]
+description = "Run QualiMap BamQC on the bwamem3 alignments"
+when = "config.run_qualimap && config.aligner == \"bwamem3\""
+shell = """
+unset DISPLAY
+mkdir -p tmp
+export _JAVA_OPTIONS=-Djava.io.tmpdir=./tmp
+bam="{input[0]}"
+[ ! -f "$bam" ] && bam="{input[1]}"
+args=""
+[ -n "{config.bamqc_regions_file}" ] && args="$args --gff {config.bamqc_regions_file}"
+[ "{meta.endedness}" != "SE" ] && args="$args --collect-overlap-pairs"
+qualimap \\
+    --java-mem-size=29491M \\
+    bamqc \\
+    $args \\
+    -bam "$bam" \\
+    -p non-strand-specific \\
+    -outdir {sample} \\
+    -nt {threads}
+mkdir -p {config.out_dir}/bwamem3/qualimap/bamqc
+(cd {config.out_dir}/bwamem3/qualimap/bamqc && rm -rf {sample})
+mv {sample} {config.out_dir}/bwamem3/qualimap/bamqc/{sample}
+"""
+
+[rules.resources]
+threads = 6
+memory = "36G"
+time_limit = "8h"
+
+[rules.environment]
+conda = "envs/qualimap.yaml"
+
+# 13f. Preseq lc_extrap on the final bwamem3 BAM
+[[rules]]
+name = "preseq_lcextrap_bwamem3"
+input = [
+    "{config.out_dir}/bwamem3/deduplicated/{sample}.markdup.sorted.bam",
+    "{config.out_dir}/bwamem3/alignments/{sample}.sorted.bam",
+]
+optional = "any"
+output = [
+    "{config.out_dir}/bwamem3/preseq/{sample}.lc_extrap.txt",
+    "{config.out_dir}/bwamem3/preseq/log/{sample}.command.log",
+]
+description = "Estimate library complexity with preseq lc_extrap (bwamem3 branch)"
+when = "config.run_preseq && config.aligner == \"bwamem3\""
+shell = """
+bam="{input[0]}"
+[ ! -f "$bam" ] && bam="{input[1]}"
+pe="-pe"
+[ "{meta.endedness}" = "SE" ] && pe=""
+preseq \\
+    lc_extrap \\
+    -verbose -bam \\
+    $pe \\
+    -output {sample}.lc_extrap.txt \\
+    "$bam" 2> {sample}.command.log
+mv {sample}.lc_extrap.txt {output[0]}
+mv {sample}.command.log {output[1]}
+"""
+
+[rules.resources]
+threads = 1
+memory = "6G"
+time_limit = "4h"
+
+[rules.environment]
+conda = "envs/preseq.yaml"
+
 # ---------------------------------------------------------------------------
-# 14. Targeted sequencing (upstream: TARGETED_SEQUENCING — bedtools
-#     intersect + Picard HS metrics; off by default). Upstream errors when
-#     run with the rastair branches (taps / bwamem) — the port's gates
-#     reproduce that by limiting the rules to the bismark and bwameth
-#     branches.
+# 14. Targeted sequencing (upstream: TARGETED_SEQUENCING — the 5.0.0
+#     CpG-boundary widen/filter scripts + Picard HS metrics; off by default).
+#     One target BED (multi-panel is Phase 3 and rejected by config_guard);
+#     Bismark coverage gets *.targeted.cov, MethylDackel bedGraphs get
+#     *.targeted.bedGraph, and rastair/rastair2 calls get *.targeted.bed.
 # ---------------------------------------------------------------------------
 # 14a. Picard CreateSequenceDictionary (upstream: PICARD_CREATESEQUENCEDICTIONARY,
 #      label process_medium; runs only when collecthsmetrics is requested)
@@ -3080,9 +4804,47 @@ time_limit = "4h"
 [rules.environment]
 conda = "envs/picard_targeted.yaml"
 
-# 14c. bedtools intersect of the bismark bedGraph with the target regions
-#      (upstream: BEDTOOLS_INTERSECT, label process_single; prefix = the
-#      bedGraph basename, suffix 'targeted.bedGraph')
+# 14c. Widen each target 1 bp at an edge that cuts a reference CpG, so both
+#      strands of a cut CpG survive the filter (upstream WIDEN_TARGETS_CPG
+#      + bin/widen_targets_cpg.sh; the script is vendored unchanged).
+#      rastair/rastair2 calls carry their strand, so TAPS runs filter
+#      against the targets as given and skip this step.
+[[rules]]
+name = "widen_targets_cpg"
+input = [
+    "{config.target_regions_file}",
+    "refs/FastaRef/reference.fa",
+    "refs/FastaRef/reference.fa.fai",
+]
+output = [
+    "{config.out_dir}/targeted/widened_targets.bed",
+    "{config.out_dir}/targeted/target_issues.txt",
+]
+description = "Widen target edges that cut a reference CpG (upstream WIDEN_TARGETS_CPG)"
+when = "config.run_targeted_sequencing && !((config.aligner == \"bwameth\" && (config.taps || config.illumina_5base)) || config.aligner == \"bwamem\" || (config.aligner == \"bwamem3\" && (config.taps || config.illumina_5base)))"
+depends_on = ["samtools_faidx"]
+shell = """
+mkdir -p {config.out_dir}/targeted
+bin/widen_targets_cpg.sh {input[0]} {input[1]} {input[2]}
+if [ -s target_issues.txt ]; then
+    echo "warning: {config.target_regions_file}: $(wc -l < target_issues.txt) target(s) skipped or clipped to fit the FASTA; see {config.out_dir}/targeted/target_issues.txt" >&2
+fi
+mv widened_targets.bed {output[0]}
+mv target_issues.txt {output[1]}
+rm -f usable.bed windows.bed windows_seq.bed
+"""
+
+[rules.resources]
+threads = 1
+memory = "6G"
+time_limit = "4h"
+
+[rules.environment]
+conda = "envs/bedtools.yaml"
+
+# 14d. Filter the Bismark bedGraph to the (widened) targets, keeping header
+#      lines and each row once and unchanged (upstream
+#      FILTER_BEDGRAPH_TARGETS). Prefix = the bedGraph basename.
 [[rules]]
 name = "bedtools_intersect"
 input = [
@@ -3090,23 +4852,24 @@ input = [
     # selected per sample by its metadata row
     "{config.out_dir}/bismark/methylation_calls/bedGraph/{sample}_1_val_1_bismark_bt2_pe.deduplicated.bedGraph.gz",
     "{config.out_dir}/bismark/methylation_calls/bedGraph/{sample}_trimmed_bismark_bt2.deduplicated.bedGraph.gz",
-    "{config.target_regions_file}",
+    "{config.out_dir}/targeted/widened_targets.bed",
 ]
 output = ["{config.out_dir}/bismark/methylation_calls/bedGraph/{sample}_1_val_1_bismark_bt2_pe.deduplicated.bedGraph.targeted.bedGraph"]
-description = "Filter the bismark bedGraph to the targeted regions with bedtools intersect"
-when = "config.run_targeted_sequencing && !config.taps && (config.aligner == \"bismark\" || config.aligner == \"bismark_hisat\")"
+description = "Filter the bismark bedGraph to the targeted regions (5.0.0 CpG-boundary filters)"
+when = "config.run_targeted_sequencing && (config.aligner == \"bismark\" || config.aligner == \"bismark_hisat\")"
 optional = "any"
 shell = """
+set -o pipefail
 bedgraph="{input[0]}"
 [ "{meta.endedness}" = "SE" ] && bedgraph="{input[1]}"
-# Upstream prefixes the output with the bedGraph basename; the port renames
-# it to the fixed canonical name (documented deviation, same as
-# picard_bedtointervallist)
+[ -f "$bedgraph" ] || { echo "error: no Bismark bedGraph for sample {sample}" >&2; exit 1; }
 targeted="$(basename "$bedgraph" .gz).targeted.bedGraph"
-bedtools \\
-    intersect \\
-    -a "$bedgraph" \\
-    -b {input[2]} \\
+case "$bedgraph" in
+    *.gz) gzip -cd "$bedgraph" ;;
+    *) cat "$bedgraph" ;;
+esac \\
+    | awk '!/^track/' \\
+    | bedtools intersect -header -a stdin -b {input[2]} -wa -u \\
     > "$targeted"
 mv "$targeted" {output[0]}
 """
@@ -3119,22 +4882,27 @@ time_limit = "4h"
 [rules.environment]
 conda = "envs/bedtools.yaml"
 
-# 14d. bedtools intersect of the bwameth CpG bedGraph with the target regions
+# 14e. Filter the CpG bedGraph of the bwameth/bwamem3 non-TAPS branches to
+#      the widened targets (upstream FILTER_BEDGRAPH_TARGETS)
 [[rules]]
 name = "bedtools_intersect_bwameth"
 input = [
     "{config.out_dir}/methyldackel/{sample}.markdup.sorted_CpG.bedGraph",
-    "{config.target_regions_file}",
+    "{config.out_dir}/targeted/widened_targets.bed",
 ]
 output = ["{config.out_dir}/methyldackel/{sample}.markdup.sorted_CpG.targeted.bedGraph"]
-description = "Filter the bwameth CpG bedGraph to the targeted regions with bedtools intersect"
-when = "config.run_targeted_sequencing && !config.taps && config.aligner == \"bwameth\""
+description = "Filter the bwameth/bwamem3 CpG bedGraph to the targeted regions"
+when = "config.run_targeted_sequencing && (config.aligner == \"bwameth\" || config.aligner == \"bwamem3\") && !(config.taps || config.illumina_5base)"
 optional = true
 shell = """
-bedtools \\
-    intersect \\
-    -a {input[0]} \\
-    -b {input[1]} \\
+set -o pipefail
+[ -f "{input[0]}" ] || { echo "error: no MethylDackel CpG bedGraph for sample {sample}" >&2; exit 1; }
+case "{input[0]}" in
+    *.gz) gzip -cd "{input[0]}" ;;
+    *) cat "{input[0]}" ;;
+esac \\
+    | awk '!/^track/' \\
+    | bedtools intersect -header -a stdin -b {input[1]} -wa -u \\
     > {sample}.markdup.sorted_CpG.targeted.bedGraph
 mv {sample}.markdup.sorted_CpG.targeted.bedGraph {output[0]}
 """
@@ -3147,22 +4915,26 @@ time_limit = "4h"
 [rules.environment]
 conda = "envs/bedtools.yaml"
 
-# 14e. bedtools intersect of the bwameth CHG bedGraph (all_contexts only)
+# 14f. Filter the bwameth/bwamem3 CHG bedGraph (all_contexts only)
 [[rules]]
 name = "bedtools_intersect_bwameth_chg"
 input = [
     "{config.out_dir}/methyldackel/{sample}.markdup.sorted_CHG.bedGraph",
-    "{config.target_regions_file}",
+    "{config.out_dir}/targeted/widened_targets.bed",
 ]
 output = ["{config.out_dir}/methyldackel/{sample}.markdup.sorted_CHG.targeted.bedGraph"]
-description = "Filter the bwameth CHG bedGraph to the targeted regions with bedtools intersect"
-when = "config.run_targeted_sequencing && !config.taps && config.aligner == \"bwameth\" && config.all_contexts"
+description = "Filter the bwameth/bwamem3 CHG bedGraph to the targeted regions"
+when = "config.run_targeted_sequencing && (config.aligner == \"bwameth\" || config.aligner == \"bwamem3\") && !(config.taps || config.illumina_5base) && config.all_contexts"
 optional = true
 shell = """
-bedtools \\
-    intersect \\
-    -a {input[0]} \\
-    -b {input[1]} \\
+set -o pipefail
+[ -f "{input[0]}" ] || { echo "error: no MethylDackel CHG bedGraph for sample {sample}" >&2; exit 1; }
+case "{input[0]}" in
+    *.gz) gzip -cd "{input[0]}" ;;
+    *) cat "{input[0]}" ;;
+esac \\
+    | awk '!/^track/' \\
+    | bedtools intersect -header -a stdin -b {input[1]} -wa -u \\
     > {sample}.markdup.sorted_CHG.targeted.bedGraph
 mv {sample}.markdup.sorted_CHG.targeted.bedGraph {output[0]}
 """
@@ -3175,22 +4947,26 @@ time_limit = "4h"
 [rules.environment]
 conda = "envs/bedtools.yaml"
 
-# 14f. bedtools intersect of the bwameth CHH bedGraph (all_contexts only)
+# 14g. Filter the bwameth/bwamem3 CHH bedGraph (all_contexts only)
 [[rules]]
 name = "bedtools_intersect_bwameth_chh"
 input = [
     "{config.out_dir}/methyldackel/{sample}.markdup.sorted_CHH.bedGraph",
-    "{config.target_regions_file}",
+    "{config.out_dir}/targeted/widened_targets.bed",
 ]
 output = ["{config.out_dir}/methyldackel/{sample}.markdup.sorted_CHH.targeted.bedGraph"]
-description = "Filter the bwameth CHH bedGraph to the targeted regions with bedtools intersect"
-when = "config.run_targeted_sequencing && !config.taps && config.aligner == \"bwameth\" && config.all_contexts"
+description = "Filter the bwameth/bwamem3 CHH bedGraph to the targeted regions"
+when = "config.run_targeted_sequencing && (config.aligner == \"bwameth\" || config.aligner == \"bwamem3\") && !(config.taps || config.illumina_5base) && config.all_contexts"
 optional = true
 shell = """
-bedtools \\
-    intersect \\
-    -a {input[0]} \\
-    -b {input[1]} \\
+set -o pipefail
+[ -f "{input[0]}" ] || { echo "error: no MethylDackel CHH bedGraph for sample {sample}" >&2; exit 1; }
+case "{input[0]}" in
+    *.gz) gzip -cd "{input[0]}" ;;
+    *) cat "{input[0]}" ;;
+esac \\
+    | awk '!/^track/' \\
+    | bedtools intersect -header -a stdin -b {input[1]} -wa -u \\
     > {sample}.markdup.sorted_CHH.targeted.bedGraph
 mv {sample}.markdup.sorted_CHH.targeted.bedGraph {output[0]}
 """
@@ -3203,9 +4979,118 @@ time_limit = "4h"
 [rules.environment]
 conda = "envs/bedtools.yaml"
 
-# 14g. Picard CollectHsMetrics on the bismark final BAM (upstream:
+# 14h. Filter the Bismark coverage file to the (widened) targets, writing
+#      *.targeted.cov (upstream FILTER_COV_TARGETS): each 1-based row becomes
+#      [pos-1, pos) and is written back unchanged.
+[[rules]]
+name = "filter_cov_targets"
+input = [
+    # Paired-end coverage (index 0) or the single-end one (index 1)
+    "{config.out_dir}/bismark/methylation_calls/methylation_coverage/{sample}_1_val_1_bismark_bt2_pe.deduplicated.bismark.cov.gz",
+    "{config.out_dir}/bismark/methylation_calls/methylation_coverage/{sample}_trimmed_bismark_bt2.deduplicated.bismark.cov.gz",
+    "{config.out_dir}/targeted/widened_targets.bed",
+]
+optional = "any"
+output = ["{config.out_dir}/bismark/methylation_calls/methylation_coverage/{sample}_1_val_1_bismark_bt2_pe.deduplicated.bismark.cov.targeted.cov"]
+description = "Filter the Bismark coverage to the targeted regions (*.targeted.cov)"
+when = "config.run_targeted_sequencing && (config.aligner == \"bismark\" || config.aligner == \"bismark_hisat\")"
+shell = """
+set -o pipefail
+cov="{input[0]}"
+[ "{meta.endedness}" = "SE" ] && cov="{input[1]}"
+[ -f "$cov" ] || { echo "error: no Bismark coverage file for sample {sample}" >&2; exit 1; }
+prefix=$(basename "$cov" .gz)
+case "$cov" in
+    *.gz) gzip -cd "$cov" ;;
+    *) cat "$cov" ;;
+esac \\
+    | awk 'BEGIN{FS=OFS="\\t"} NF{print $1, $2-1, $2, $0}' \\
+    | bedtools intersect -a stdin -b {input[2]} -wa -u \\
+    | cut -f 4- \\
+    > "$prefix.targeted.cov"
+mv "$prefix.targeted.cov" {output[0]}
+"""
+
+[rules.resources]
+threads = 1
+memory = "6G"
+time_limit = "4h"
+
+[rules.environment]
+conda = "envs/bedtools.yaml"
+
+# 14i. Filter rastair 0.8 calls to the targets, strand-aware (upstream
+#      FILTER_BEDGRAPH_TARGETS on *.rastair_call.txt): each strand row is
+#      padded to its CpG before the intersect and restored afterwards, and
+#      the # header is kept.
+[[rules]]
+name = "bedtools_intersect_rastair"
+input = [
+    "{config.out_dir}/rastair/call/{sample}.rastair_call.txt",
+    "{config.target_regions_file}",
+]
+output = ["{config.out_dir}/rastair/call/{sample}.targeted.bed"]
+description = "Filter rastair 0.8 calls to the targets (targeted TAPS)"
+when = "config.run_targeted_sequencing && config.taps_caller == \"rastair\" && ((config.aligner == \"bwameth\" && (config.taps || config.illumina_5base)) || config.aligner == \"bwamem\" || (config.aligner == \"bwamem3\" && (config.taps || config.illumina_5base)))"
+shell = """
+set -o pipefail
+[ -f "{input[0]}" ] || { echo "error: no caller output for sample {sample}" >&2; exit 1; }
+case "{input[0]}" in
+    *.gz) gzip -cd "{input[0]}" ;;
+    *) cat "{input[0]}" ;;
+esac \\
+    | awk 'BEGIN{FS=OFS="\\t"} /^track/{next} /^#/{print; next} {if($6=="-") $2=$2-1; else if(NF>=3) $3=$3+1; print}' > extended.bedGraph
+bedtools intersect -header -a extended.bedGraph -b {input[1]} -wa -u > intersected.bedGraph
+awk 'BEGIN{FS=OFS="\\t"} /^#/{print; next} {if($6=="-") $2=$2+1; else if(NF>=3) $3=$3-1; print}' intersected.bedGraph \\
+    > {sample}.targeted.bed
+mv {sample}.targeted.bed {output[0]}
+"""
+
+[rules.resources]
+threads = 1
+memory = "6G"
+time_limit = "4h"
+
+[rules.environment]
+conda = "envs/bedtools.yaml"
+
+# 14j. Filter rastair 2 CpG BED calls to the targets, strand-aware (upstream
+#      FILTER_BEDGRAPH_TARGETS on the *.bed.gz file)
+[[rules]]
+name = "bedtools_intersect_rastair2"
+input = [
+    "{config.out_dir}/rastair2/call/{sample}.bed.gz",
+    "{config.target_regions_file}",
+]
+output = ["{config.out_dir}/rastair2/call/{sample}.targeted.bed"]
+description = "Filter rastair 2 calls to the targets (targeted TAPS)"
+when = "config.run_targeted_sequencing && config.taps_caller == \"rastair2\" && ((config.aligner == \"bwameth\" && (config.taps || config.illumina_5base)) || config.aligner == \"bwamem\" || (config.aligner == \"bwamem3\" && (config.taps || config.illumina_5base)))"
+shell = """
+set -o pipefail
+[ -f "{input[0]}" ] || { echo "error: no caller output for sample {sample}" >&2; exit 1; }
+case "{input[0]}" in
+    *.gz) gzip -cd "{input[0]}" ;;
+    *) cat "{input[0]}" ;;
+esac \\
+    | awk 'BEGIN{FS=OFS="\\t"} /^track/{next} /^#/{print; next} {if($6=="-") $2=$2-1; else if(NF>=3) $3=$3+1; print}' > extended.bedGraph
+bedtools intersect -header -a extended.bedGraph -b {input[1]} -wa -u > intersected.bedGraph
+awk 'BEGIN{FS=OFS="\\t"} /^#/{print; next} {if($6=="-") $2=$2+1; else if(NF>=3) $3=$3-1; print}' intersected.bedGraph \\
+    > {sample}.targeted.bed
+mv {sample}.targeted.bed {output[0]}
+"""
+
+[rules.resources]
+threads = 1
+memory = "6G"
+time_limit = "4h"
+
+[rules.environment]
+conda = "envs/bedtools.yaml"
+
+# 14k. Picard CollectHsMetrics on the bismark final BAM (upstream:
 #      PICARD_COLLECTHSMETRICS, label process_single; the same interval list
-#      is used for bait and target, like upstream)
+#      is used for bait and target, like upstream). Works for Bismark's
+#      5-Base/TAPS mode too (same final BAM names).
 [[rules]]
 name = "picard_collecthsmetrics"
 input = [
@@ -3216,7 +5101,7 @@ input = [
 ]
 output = ["{config.out_dir}/enrichment_metrics/{sample}.CollectHsMetrics.coverage_metrics"]
 description = "Collect hybrid-selection metrics with Picard CollectHsMetrics (bismark branch)"
-when = "config.run_targeted_sequencing && config.collecthsmetrics && !config.taps && (config.aligner == \"bismark\" || config.aligner == \"bismark_hisat\")"
+when = "config.run_targeted_sequencing && config.collecthsmetrics && (config.aligner == \"bismark\" || config.aligner == \"bismark_hisat\")"
 depends_on = ["samtools_faidx"]
 shell = """
 mkdir -p {config.out_dir}/enrichment_metrics
@@ -3241,31 +5126,76 @@ time_limit = "4h"
 [rules.environment]
 conda = "envs/picard_targeted.yaml"
 
-# 14h. Picard CollectHsMetrics on the bwameth final BAM (the bwamem branch
-#      is excluded by the rastair error, like upstream)
+# 14l. Picard CollectHsMetrics on the bwameth/bwamem final BAM (both TAPS
+#      and bisulfite routes: upstream runs it on ch_bam whatever the caller)
 [[rules]]
 name = "picard_collecthsmetrics_alt"
 input = [
     "{config.out_dir}/bwameth/deduplicated/{sample}.markdup.sorted.bam",
+    "{config.out_dir}/bwamem/deduplicated/{sample}.markdup.sorted.bam",
     "{config.out_dir}/enrichment_metrics/target_regions.intervallist",
     "refs/FastaRef/reference.fa",
     "refs/FastaRef/reference.fa.fai",
 ]
+optional = "any"
 output = ["{config.out_dir}/enrichment_metrics/{sample}.CollectHsMetrics.coverage_metrics"]
-description = "Collect hybrid-selection metrics with Picard CollectHsMetrics (bwameth branch)"
-when = "config.run_targeted_sequencing && config.collecthsmetrics && !config.taps && config.aligner == \"bwameth\""
+description = "Collect hybrid-selection metrics with Picard CollectHsMetrics (bwameth/bwamem branches)"
+when = "config.run_targeted_sequencing && config.collecthsmetrics && (config.aligner == \"bwameth\" || config.aligner == \"bwamem\")"
 depends_on = ["samtools_faidx"]
 shell = """
 mkdir -p {config.out_dir}/enrichment_metrics
+bam="{input[0]}"
+[ ! -f "$bam" ] && bam="{input[1]}"
 XMX=$(({effective_memory_mb} * 8 / 10))
 picard \\
     -Xmx${XMX}M \\
     CollectHsMetrics \\
     --MINIMUM_MAPPING_QUALITY 20 --COVERAGE_CAP 1000 --NEAR_DISTANCE 500 \\
-    --REFERENCE_SEQUENCE refs/FastaRef/reference.fa \\
-    --BAIT_INTERVALS {config.out_dir}/enrichment_metrics/target_regions.intervallist \\
-    --TARGET_INTERVALS {config.out_dir}/enrichment_metrics/target_regions.intervallist \\
-    --INPUT {input[0]} \\
+    --REFERENCE_SEQUENCE {input[3]} \\
+    --BAIT_INTERVALS {input[2]} \\
+    --TARGET_INTERVALS {input[2]} \\
+    --INPUT "$bam" \\
+    --OUTPUT {sample}.CollectHsMetrics.coverage_metrics
+mv {sample}.CollectHsMetrics.coverage_metrics {output[0]}
+"""
+
+[rules.resources]
+threads = 1
+memory = "6G"
+time_limit = "4h"
+
+[rules.environment]
+conda = "envs/picard_targeted.yaml"
+
+# 14m. Picard CollectHsMetrics on the bwamem3 final BAM (deduplicated or,
+#      with skip_deduplication/rrbs, the sorted alignment)
+[[rules]]
+name = "picard_collecthsmetrics_bwamem3"
+input = [
+    "{config.out_dir}/bwamem3/deduplicated/{sample}.markdup.sorted.bam",
+    "{config.out_dir}/bwamem3/alignments/{sample}.sorted.bam",
+    "{config.out_dir}/enrichment_metrics/target_regions.intervallist",
+    "refs/FastaRef/reference.fa",
+    "refs/FastaRef/reference.fa.fai",
+]
+optional = "any"
+output = ["{config.out_dir}/enrichment_metrics/{sample}.CollectHsMetrics.coverage_metrics"]
+description = "Collect hybrid-selection metrics with Picard CollectHsMetrics (bwamem3 branch)"
+when = "config.run_targeted_sequencing && config.collecthsmetrics && config.aligner == \"bwamem3\""
+depends_on = ["samtools_faidx"]
+shell = """
+mkdir -p {config.out_dir}/enrichment_metrics
+bam="{input[0]}"
+[ ! -f "$bam" ] && bam="{input[1]}"
+XMX=$(({effective_memory_mb} * 8 / 10))
+picard \\
+    -Xmx${XMX}M \\
+    CollectHsMetrics \\
+    --MINIMUM_MAPPING_QUALITY 20 --COVERAGE_CAP 1000 --NEAR_DISTANCE 500 \\
+    --REFERENCE_SEQUENCE {input[3]} \\
+    --BAIT_INTERVALS {input[2]} \\
+    --TARGET_INTERVALS {input[2]} \\
+    --INPUT "$bam" \\
     --OUTPUT {sample}.CollectHsMetrics.coverage_metrics
 mv {sample}.CollectHsMetrics.coverage_metrics {output[0]}
 """
@@ -3300,6 +5230,7 @@ BISMARK_GENOMEPREPARATION:
   bismark: 3.6.0
 BISMARK_ALIGN:
   bismark: 3.6.0
+  bwamem3: 0.18.0
 BISMARK_DEDUPLICATE:
   bismark: 3.6.0
 SAMTOOLS_SORT:
@@ -3324,6 +5255,16 @@ BWA_INDEX:
 BWA_MEM:
   bwa: 0.7.19
   samtools: 1.22.1
+BWAMEM3_INDEX:
+  bwamem3: 0.18.0
+BWAMEM3_MEM:
+  bwamem3: 0.18.0
+  samtools: 1.25
+DUPBLASTER:
+  dupblaster: 0.3.1
+MAKO:
+  mako: 0.1.8
+  fgumi: 0.8.0
 SAMTOOLS_FAIDX:
   samtools: 1.25
 SAMTOOLS_FLAGSTAT:
@@ -3354,6 +5295,15 @@ RASTAIR_CALL:
   rastair: 0.8.2
 RASTAIR_METHYLKIT:
   rastair: 0.8.2
+RASTAIR2_MBIAS:
+  rastair: 2.2.0
+RASTAIR2_CALL:
+  rastair: 2.2.0
+  tabix: 1.24
+RASTAIR2_SUMMARY:
+  gawk: 5.3.1
+BCFTOOLS_STATS:
+  bcftools: 1.25
 QUALIMAP_BAMQC:
   qualimap: 2.3
 PRESEQ_LCEXTRAP:
@@ -3554,6 +5504,13 @@ if [ "{config.run_targeted_sequencing}" = "true" ] && [ "{config.collecthsmetric
         [ -f "{config.out_dir}/enrichment_metrics/$s.CollectHsMetrics.coverage_metrics" ] && ln -sf "$out_dir_abs/enrichment_metrics/$s.CollectHsMetrics.coverage_metrics" multiqc_work/
     done
 fi
+# rastair 2 outputs: bcftools stats and the per-sample summary directory
+if [ "{config.taps_caller}" = "rastair2" ] && { [ "{config.taps}" = "true" ] || [ "{config.illumina_5base}" = "true" ]; }; then
+    for s in $(echo {config.samples_list} | tr ',' ' '); do
+        [ -f "{config.out_dir}/rastair2/bcftools_stats/$s.bcftools_stats.txt" ] && ln -sf "$out_dir_abs/rastair2/bcftools_stats/$s.bcftools_stats.txt" multiqc_work/
+        [ -d "{config.out_dir}/rastair2/summary/$s" ] && ln -sf "$out_dir_abs/rastair2/summary/$s" multiqc_work/
+    done
+fi
 args=""
 [ -n "{config.multiqc_title}" ] && args="--title \"{config.multiqc_title}\""
 # Upstream 5.0.0: with Trim Galore writing both FastQC sets, a second config
@@ -3651,6 +5608,18 @@ if [ "{config.run_preseq}" = "true" ]; then
         [ -f "{config.out_dir}/bwamem/preseq/log/$s.command.log" ] && ln -sf "$out_dir_abs/bwamem/preseq/log/$s.command.log" multiqc_work/
     done
 fi
+if [ "{config.run_targeted_sequencing}" = "true" ] && [ "{config.collecthsmetrics}" = "true" ]; then
+    for s in $(echo {config.samples_list} | tr ',' ' '); do
+        [ -f "{config.out_dir}/enrichment_metrics/$s.CollectHsMetrics.coverage_metrics" ] && ln -sf "$out_dir_abs/enrichment_metrics/$s.CollectHsMetrics.coverage_metrics" multiqc_work/
+    done
+fi
+# rastair 2 outputs: bcftools stats and the per-sample summary directory
+if [ "{config.taps_caller}" = "rastair2" ]; then
+    for s in $(echo {config.samples_list} | tr ',' ' '); do
+        [ -f "{config.out_dir}/rastair2/bcftools_stats/$s.bcftools_stats.txt" ] && ln -sf "$out_dir_abs/rastair2/bcftools_stats/$s.bcftools_stats.txt" multiqc_work/
+        [ -d "{config.out_dir}/rastair2/summary/$s" ] && ln -sf "$out_dir_abs/rastair2/summary/$s" multiqc_work/
+    done
+fi
 args=""
 [ -n "{config.multiqc_title}" ] && args="--title \"{config.multiqc_title}\""
 # Upstream 5.0.0: with Trim Galore writing both FastQC sets, a second config
@@ -3667,6 +5636,118 @@ multiqc \\
 mkdir -p {config.out_dir}/multiqc/{config.aligner}
 # Relative deletion: absolute out_dir values would otherwise trigger the
 # engine's dangerous-recursive-deletion guard.
+(cd {config.out_dir}/multiqc/{config.aligner} && rm -rf multiqc_data)
+mv multiqc_report.html {output[0]}
+mv multiqc_data {output[1]}
+"""
+
+[rules.resources]
+threads = 1
+memory = "6G"
+time_limit = "4h"
+
+[rules.environment]
+conda = "envs/multiqc.yaml"
+
+# 16d. MultiQC, bwamem3 branch (samtools stats/flagstat/idxstats + Picard
+#      metrics or the dupblaster table + rastair2 outputs)
+[[rules]]
+name = "multiqc_bwamem3"
+input = []
+expand_inputs = [
+    # FastQC: raw (--fastqc_raw) and trimmed (--fastqc) reports from Trim
+    # Galore 2.7.0, plus the standalone FASTQC outputs with skip_trimming.
+    { pattern = "{config.out_dir}/fastqc/zips/{sample}_1_raw_fastqc.zip", variables = { sample = "config.samples_list" } },
+    { pattern = "{config.out_dir}/fastqc/zips/{sample}_2_raw_fastqc.zip", variables = { sample = "config.samples_list" } },
+    { pattern = "{config.out_dir}/fastqc/zips/{sample}_raw_fastqc.zip", variables = { sample = "config.samples_list" } },
+    { pattern = "{config.out_dir}/trimgalore/fastqc/zips/{sample}_1_val_1_fastqc.zip", variables = { sample = "config.samples_list" } },
+    { pattern = "{config.out_dir}/trimgalore/fastqc/zips/{sample}_2_val_2_fastqc.zip", variables = { sample = "config.samples_list" } },
+    { pattern = "{config.out_dir}/trimgalore/fastqc/zips/{sample}_trimmed_fastqc.zip", variables = { sample = "config.samples_list" } },
+    { pattern = "{config.out_dir}/fastqc/zips/{sample}_1_fastqc.zip", variables = { sample = "config.samples_list" } },
+    { pattern = "{config.out_dir}/fastqc/zips/{sample}_2_fastqc.zip", variables = { sample = "config.samples_list" } },
+    { pattern = "{config.out_dir}/fastqc/zips/{sample}_fastqc.zip", variables = { sample = "config.samples_list" } },
+    # Trim Galore JSON reports (MultiQC 1.35 reads them)
+    { pattern = "{config.out_dir}/trimgalore/logs/{sample}_1.fastq.gz_trimming_report.json", variables = { sample = "config.samples_list" } },
+    { pattern = "{config.out_dir}/trimgalore/logs/{sample}_2.fastq.gz_trimming_report.json", variables = { sample = "config.samples_list" } },
+    { pattern = "{config.out_dir}/trimgalore/logs/{sample}.fastq.gz_trimming_report.json", variables = { sample = "config.samples_list" } },
+    { pattern = "{config.out_dir}/bwamem3/alignments/samtools_stats/{sample}.flagstat", variables = { sample = "config.samples_list" } },
+    { pattern = "{config.out_dir}/bwamem3/alignments/samtools_stats/{sample}.stats", variables = { sample = "config.samples_list" } },
+    { pattern = "{config.out_dir}/bwamem3/alignments/samtools_stats/{sample}.idxstats", variables = { sample = "config.samples_list" } },
+    { pattern = "{config.out_dir}/pipeline_info/nf_core_methylseq_software_mqc_versions.yml", variables = {} },
+]
+output = [
+    "{config.out_dir}/multiqc/bwamem3/multiqc_report.html",
+    "{config.out_dir}/multiqc/bwamem3/multiqc_data/",
+]
+description = "Collate all reports with MultiQC (bwamem3 branch)"
+when = "!config.skip_multiqc && config.aligner == \"bwamem3\""
+optional = "any"
+shell = """
+rm -rf multiqc_work multiqc_data
+mkdir -p multiqc_work
+case "{config.out_dir}" in
+    /*) out_dir_abs="{config.out_dir}" ;;
+    *)  out_dir_abs="$PWD/{config.out_dir}" ;;
+esac
+for f in {input}; do
+    case "$f" in
+        /*) ln -sf "$f" multiqc_work/ ;;
+        *)  ln -sf "$PWD/$f" multiqc_work/ ;;
+    esac
+done
+# Picard metrics (dedup_tool = picard) or the dupblaster custom-content table
+if [ "{config.dedup_tool}" = "picard" ] && [ "{config.skip_deduplication}" != "true" ] && [ "{config.rrbs}" != "true" ]; then
+    for s in $(echo {config.samples_list} | tr ',' ' '); do
+        [ -f "{config.out_dir}/bwamem3/deduplicated/picard_metrics/$s.markdup.sorted.metrics.txt" ] && ln -sf "$out_dir_abs/bwamem3/deduplicated/picard_metrics/$s.markdup.sorted.metrics.txt" multiqc_work/
+    done
+fi
+if [ "{config.dedup_tool}" != "picard" ] && [ "{config.skip_deduplication}" != "true" ] && [ "{config.rrbs}" != "true" ]; then
+    {
+        printf '%s\n' "# id: 'dupblaster'" "# section_name: 'dupblaster'" "# description: 'Duplicate marking by dupblaster. Templates are read pairs, or reads if single-end, including unmapped ones.'" "# plot_type: 'table'" "# pconfig:" "#     id: 'dupblaster'" "#     namespace: 'dupblaster'" "# headers:" "#     templates:" "#         title: 'Templates'" "#         format: '{:,.0f}'" "#     duplicates:" "#         title: 'Duplicates'" "#         format: '{:,.0f}'" "#     percent_duplicates:" "#         title: '% duplicates'" "#         format: '{:,.2f}'" "#         suffix: '%'" "#         min: 0" "#         max: 100" "#     duplicate_pairs:" "#         title: 'Duplicate pairs'" "#         format: '{:,.0f}'" "#     sequencing_duplicate_pairs:" "#         title: 'Sequencing duplicate pairs'" "#         format: '{:,.0f}'" "#     duplicate_orphans:" "#         title: 'Duplicate orphans'" "#         format: '{:,.0f}'" "#     estimated_library_size:" "#         title: 'Library size'" "#         format: '{:,.0f}'"
+        printf 'Sample\ttemplates\tduplicates\tpercent_duplicates\tduplicate_pairs\tsequencing_duplicate_pairs\tduplicate_orphans\testimated_library_size\n'
+        for s in $(echo {config.samples_list} | tr ',' ' '); do
+            f="{config.out_dir}/bwamem3/deduplicated/dupblaster_metrics/$s.markdup.duplicate-metrics.tsv"
+            [ -f "$f" ] || continue
+            awk -F '\\t' -v s="$s" '
+                NR == 1 { for (i = 1; i <= NF; i++) c[$i] = i; next }
+                { printf "%s\\t%s\\t%s\\t%.2f\\t%s\\t%s\\t%s\\t%s\\n", s, $c["total_templates"], $c["duplicate_templates"], $c["frac_duplicates"] * 100, $c["duplicate_pairs"], $c["corrected_sequencing_duplicate_pairs"], $c["duplicate_orphans"], $c["estimated_library_size"] }
+            ' "$f"
+        done
+    } > multiqc_work/dupblaster_mqc.tsv
+fi
+if [ "{config.run_qualimap}" = "true" ]; then
+    for s in $(echo {config.samples_list} | tr ',' ' '); do
+        [ -d "{config.out_dir}/bwamem3/qualimap/bamqc/$s" ] && ln -sf "$out_dir_abs/bwamem3/qualimap/bamqc/$s" multiqc_work/
+    done
+fi
+if [ "{config.run_preseq}" = "true" ]; then
+    for s in $(echo {config.samples_list} | tr ',' ' '); do
+        [ -f "{config.out_dir}/bwamem3/preseq/log/$s.command.log" ] && ln -sf "$out_dir_abs/bwamem3/preseq/log/$s.command.log" multiqc_work/
+    done
+fi
+if [ "{config.run_targeted_sequencing}" = "true" ] && [ "{config.collecthsmetrics}" = "true" ]; then
+    for s in $(echo {config.samples_list} | tr ',' ' '); do
+        [ -f "{config.out_dir}/enrichment_metrics/$s.CollectHsMetrics.coverage_metrics" ] && ln -sf "$out_dir_abs/enrichment_metrics/$s.CollectHsMetrics.coverage_metrics" multiqc_work/
+    done
+fi
+if [ "{config.taps_caller}" = "rastair2" ]; then
+    for s in $(echo {config.samples_list} | tr ',' ' '); do
+        [ -f "{config.out_dir}/rastair2/bcftools_stats/$s.bcftools_stats.txt" ] && ln -sf "$out_dir_abs/rastair2/bcftools_stats/$s.bcftools_stats.txt" multiqc_work/
+        [ -d "{config.out_dir}/rastair2/summary/$s" ] && ln -sf "$out_dir_abs/rastair2/summary/$s" multiqc_work/
+    done
+fi
+args=""
+[ -n "{config.multiqc_title}" ] && args="--title \"{config.multiqc_title}\""
+cfg="--config config/multiqc_config.yml"
+if [ "{config.skip_trimming}" != "true" ] && [ "{config.skip_fastqc}" != "true" ]; then
+    cfg="$cfg --config config/multiqc_config_trimgalore_fastqc.yml"
+fi
+multiqc \\
+    --force \\
+    $args \\
+    $cfg \\
+    multiqc_work/
+mkdir -p {config.out_dir}/multiqc/{config.aligner}
 (cd {config.out_dir}/multiqc/{config.aligner} && rm -rf multiqc_data)
 mv multiqc_report.html {output[0]}
 mv multiqc_data {output[1]}

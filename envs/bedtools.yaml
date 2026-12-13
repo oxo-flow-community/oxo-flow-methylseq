@@ -1,11 +1,15 @@
-# Environment for the port's targeted-region filtering. Upstream 5.0.0
-# replaced the 4.2.0 bedtools/intersect module with the local
-# filter_bedgraph_targets/filter_cov_targets scripts (CpG boundary fixes);
-# this port retains the 4.2.0 bedtools path (see README "Excluded"). The pin
-# is exactly the 4.2.0 module environment (bioconda::bedtools=2.31.1).
+# Environment for the 5.0.0 targeted-region filtering and CpG-boundary
+# widening (widen_targets_cpg.sh, filter_bedgraph_targets,
+# filter_cov_targets). The pinned upstream module environment carries
+# bedtools=2.31.1; gawk and gzip are added because the port's vendored
+# scripts use awk/zcat in the same task.
 name: bedtools
 channels:
   - conda-forge
   - bioconda
 dependencies:
   - bioconda::bedtools=2.31.1
+  - conda-forge::gawk=5.3.1
+  - conda-forge::gzip=1.15
+  - conda-forge::coreutils=9.5
+  - conda-forge::grep=3.11

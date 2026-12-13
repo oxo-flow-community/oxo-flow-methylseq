@@ -1,0 +1,9 @@
+# Environment for mako sorting — pinned exactly to the upstream
+# nf-core/methylseq 5.0.0 module environment
+# (modules/nf-core/mako/environment.yml, bioconda::fg-mako=0.1.8).
+name: mako
+channels:
+  - conda-forge
+  - bioconda
+dependencies:
+  - bioconda::fg-mako=0.1.8
