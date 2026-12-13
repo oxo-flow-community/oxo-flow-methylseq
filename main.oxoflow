@@ -6290,7 +6290,11 @@ if [ -z "$cov" ]; then
     echo "error: the control methylation extractor wrote no coverage file" >&2
     exit 1
 fi
-mv "$cov" "$scratch/$prefix.bismark.cov.gz"
+# GNU mv errors when source and destination are the same file (the extractor
+# may already use the canonical controls name); skip the redundant rename.
+if [ "$cov" != "$scratch/$prefix.bismark.cov.gz" ]; then
+    mv "$cov" "$scratch/$prefix.bismark.cov.gz"
+fi
 # coverage2cytosine without a Bismark index uses the staged FASTA folder
 mkdir -p "$scratch/tmp"
 ln -sf "$root/refs/ControlBismarkIndex/control.fa" "$scratch/tmp/reference.fa"
