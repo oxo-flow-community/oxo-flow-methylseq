@@ -29,6 +29,12 @@ fail() {
     exit 1
 }
 
+assert_runs() {
+    # A rule may be a singleton (no {sample}) or a cohort instance.
+    grep -qE "(^|[[:space:]])$2(_cohort_S1)? +\[run:" "$1" \
+        || fail "$3"
+}
+
 echo "==> validate"
 "$OXO" validate main.oxoflow
 
@@ -63,6 +69,21 @@ grep -q '"tag": "5.0.0"' metadata.json \
     || fail "metadata.json source tag is not 5.0.0"
 grep -q '"sha": "46c8b0a474ec379d4bd6b20d7f496c7d32455cc5"' metadata.json \
     || fail "metadata.json source sha is not the 5.0.0 tag"
+grep -q 'bioconda::bwa-mem3=0.18.0' envs/bwamem3.yaml envs/bwamem3_index.yaml envs/bismark.yaml \
+    || fail "bwa-mem3 is not pinned to 0.18.0"
+grep -q 'bioconda::dupblaster=0.3.1' envs/dupblaster.yaml \
+    || fail "dupblaster is not pinned to 0.3.1"
+grep -q 'bioconda::fg-mako=0.1.8' envs/mako.yaml \
+    || fail "mako is not pinned to 0.1.8"
+grep -q 'bioconda::rastair=2.2.0' envs/rastair2.yaml \
+    || fail "rastair 2 is not pinned to 2.2.0"
+grep -q 'bioconda::bcftools=1.25' envs/bcftools.yaml \
+    || fail "bcftools is not pinned to 1.25"
+grep -q 'conda-forge::gawk=5.3.1' envs/methylation_summary.yaml \
+    || fail "the rastair2 summary gawk is not pinned to 5.3.1"
+for entry in BWAMEM3_INDEX BWAMEM3_MEM DUPBLASTER MAKO RASTAIR2_MBIAS RASTAIR2_CALL RASTAIR2_SUMMARY BCFTOOLS_STATS; do
+    grep -q "^$entry:" main.oxoflow || fail "software-versions file has no $entry entry"
+done
 
 echo "==> dry-run with default config"
 # oxo-flow v0.11.0 prints the plan to stderr; capture both streams
@@ -235,6 +256,223 @@ grep -q 'NOMe.CpG_report.txt.gz' "$TMPDIR_TEST/nome.section" \
 grep -q 'NOMe.GpC.cov.gz' "$TMPDIR_TEST/nome.section" \
     || fail "nomeseq does not declare the NOMe.GpC coverage"
 
+echo "==> Phase 2: new config_guard checks"
+guard_run() {
+    local name=$1 expected=$2
+    shift 2
+    rm -rf .oxo-flow
+    if "$OXO" run main.oxoflow --samples first:1 -t config_guard "$@" > "$TMPDIR_TEST/guard-$name.txt" 2>&1; then
+        fail "config_guard did not reject: $name"
+    fi
+    grep -q "$expected" "$TMPDIR_TEST/guard-$name.txt" \
+        || fail "config_guard rejection for $name does not explain: $expected"
+}
+guard_run taps5base 'taps and --illumina_5base' taps=true illumina_5base=true
+guard_run hisat5base 'not supported with aligner = bismark_hisat' aligner=bismark_hisat taps=true
+guard_run b3pbat 'only supports directional libraries' aligner=bwamem3 pbat=true
+guard_run dedupbad 'needs aligner = bwamem3' aligner=bwameth dedup_tool=dupblaster
+guard_run r2license 'accept_rastair2_license' aligner=bwamem3 taps=true taps_caller=rastair2
+guard_run combined5 '5-Base/TAPS mode aligns with bwa-mem3' aligner=bismark taps=true combined_index=true
+guard_run trimbad 'four comma-separated whole numbers' aligner=bwamem3 taps=true trim_OT=1,2
+guard_run mlbad 'rastair2_ml_threshold must be a number' aligner=bwamem3 taps=true taps_caller=rastair2 accept_rastair2_license=true rastair2_ml_threshold=abc
+guard_run panels 'multi-panel targeted sequencing' run_targeted_sequencing=true target_regions_file=a.bed,b.bed
+guard_run nofile 'target_regions_file must be specified' run_targeted_sequencing=true
+# the license gate accepts an explicit acceptance
+rm -rf .oxo-flow
+"$OXO" run main.oxoflow --samples first:1 -t config_guard aligner=bwamem3 taps=true taps_caller=rastair2 accept_rastair2_license=true > "$TMPDIR_TEST/guard-r2ok.txt" 2>&1 \
+    || fail "config_guard rejected an accepted rastair2 license"
+grep -q 'free for non-commercial research use only' "$TMPDIR_TEST/guard-r2ok.txt" \
+    || fail "config_guard did not print the rastair2 license notice"
+
+echo "==> Phase 2: bwa-mem3 index/align/dedup branches"
+"$OXO" dry-run main.oxoflow --samples first:1 aligner=bwamem3 > "$TMPDIR_TEST/bwamem3.txt" 2>&1
+for rule in bwamem3_index bwamem3_align_unsorted dupblaster mako methyldackel_extract_bwamem3 methyldackel_mbias_bwamem3 samtools_flagstat_bwamem3 samtools_stats_bwamem3 samtools_idxstats_bwamem3 multiqc_bwamem3; do
+    assert_runs "$TMPDIR_TEST/bwamem3.txt" "$rule" "bwamem3 default branch does not run $rule"
+done
+if grep -qE 'picard_markduplicates_bwamem3_cohort_S1 +\[run:' "$TMPDIR_TEST/bwamem3.txt"; then
+    fail "bwamem3 default branch runs Picard MarkDuplicates (dupblaster is the default)"
+fi
+# bwa-mem3 alignment command: --meth, fixed batch size, read group, plain index
+make_variant() {
+    local out=$1
+    shift
+    cp main.oxoflow "$out"
+    for pair in "$@"; do
+        local key=${pair%%=*}
+        local val=${pair#*=}
+        sed -E "s|^$key = .*|$key = \"$val\"|" "$out" > "$out.tmp"
+        mv "$out.tmp" "$out"
+    done
+}
+trap 'rm -f .phase2-*.oxoflow .se-tmp.oxoflow; rm -rf "$TMPDIR_TEST"' EXIT
+make_variant .phase2-b3.oxoflow aligner=bwamem3
+expanded_to bwamem3_align_unsorted .phase2-b3.oxoflow "$TMPDIR_TEST/b3-align.shell"
+grep -q 'meth="--meth"' "$TMPDIR_TEST/b3-align.shell" \
+    || fail "bwa-mem3 alignment does not pass --meth"
+grep -q -- '-K 150000000' "$TMPDIR_TEST/b3-align.shell" \
+    || fail "bwa-mem3 alignment does not fix the batch size"
+grep -q "ID:%s" "$TMPDIR_TEST/b3-align.shell" \
+    || fail "bwa-mem3 alignment does not add the read group"
+grep -q 'output-fmt-option level=1' "$TMPDIR_TEST/b3-align.shell" \
+    || fail "dupblaster-path bwa-mem3 alignment is not lightly compressed"
+grep -q '\[ "false" = "true" \]' "$TMPDIR_TEST/b3-align.shell" \
+    || fail "plain bwa-mem3 alignment does not select bare --meth"
+make_variant .phase2-b3taps.oxoflow aligner=bwamem3 taps=true
+expanded_to bwamem3_align_unsorted .phase2-b3taps.oxoflow "$TMPDIR_TEST/b3taps-align.shell"
+grep -q '\[ "true" = "true" \]' "$TMPDIR_TEST/b3taps-align.shell" \
+    || fail "TAPS bwa-mem3 alignment does not select --meth=taps"
+# Picard dedup path
+"$OXO" dry-run main.oxoflow --samples first:1 aligner=bwamem3 dedup_tool=picard > "$TMPDIR_TEST/b3picard.txt" 2>&1
+grep -qE 'bwamem3_align_sorted_cohort_S1 +\[run:' "$TMPDIR_TEST/b3picard.txt" \
+    || fail "dedup_tool = picard does not sort the bwa-mem3 alignment"
+grep -qE 'picard_markduplicates_bwamem3_cohort_S1 +\[run:' "$TMPDIR_TEST/b3picard.txt" \
+    || fail "dedup_tool = picard does not run Picard MarkDuplicates"
+if grep -qE 'dupblaster_cohort_S1 +\[run:' "$TMPDIR_TEST/b3picard.txt"; then
+    fail "dedup_tool = picard still runs dupblaster"
+fi
+# skip_deduplication uses the sorted alignment downstream
+"$OXO" dry-run main.oxoflow --samples first:1 aligner=bwamem3 skip_deduplication=true > "$TMPDIR_TEST/b3nodedup.txt" 2>&1
+grep -qE 'bwamem3_align_sorted_cohort_S1 +\[run:' "$TMPDIR_TEST/b3nodedup.txt" \
+    || fail "skip_deduplication does not use the sorted bwa-mem3 alignment"
+if grep -qE 'mako_cohort_S1 +\[run:' "$TMPDIR_TEST/b3nodedup.txt"; then
+    fail "skip_deduplication still runs mako"
+fi
+# a prebuilt bwa-mem3 index selects the staging rule instead of the build
+"$OXO" dry-run main.oxoflow --samples first:1 aligner=bwamem3 bwamem3_index=prebuilt-index > "$TMPDIR_TEST/b3prebuilt.txt" 2>&1
+grep -qE 'bwamem3_untar +\[run:' "$TMPDIR_TEST/b3prebuilt.txt" \
+    || fail "bwamem3_index does not select the prebuilt-index rule"
+if grep -qE 'bwamem3_index +\[run:' "$TMPDIR_TEST/b3prebuilt.txt"; then
+    fail "bwamem3_index still builds an index when one is supplied"
+fi
+
+echo "==> Phase 2: Bismark 5-Base/TAPS mode"
+"$OXO" dry-run main.oxoflow --samples first:1 aligner=bismark taps=true > "$TMPDIR_TEST/bis5.txt" 2>&1
+for rule in bwamem3_index bismark_align_5base bismark_deduplicate bismark_methylationextractor samtools_faidx; do
+    assert_runs "$TMPDIR_TEST/bis5.txt" "$rule" "Bismark 5-Base/TAPS mode does not run $rule"
+done
+if grep -qE 'bismark_genomepreparation .*\[run:' "$TMPDIR_TEST/bis5.txt"; then
+    fail "Bismark 5-Base/TAPS mode still builds a Bismark index"
+fi
+make_variant .phase2-bis5.oxoflow aligner=bismark taps=true cytosine_report=true
+expanded_to bismark_align_5base .phase2-bis5.oxoflow "$TMPDIR_TEST/bis5-align.shell"
+grep -q -- '--taps --bwamem3' "$TMPDIR_TEST/bis5-align.shell" \
+    || fail "Bismark 5-Base/TAPS mode does not pass --taps --bwamem3"
+grep -q -- '--five_base_index' "$TMPDIR_TEST/bis5-align.shell" \
+    || fail "Bismark 5-Base/TAPS mode has no --five_base_index"
+grep -q -- '--genome refs/FastaRef' "$TMPDIR_TEST/bis5-align.shell" \
+    || fail "Bismark 5-Base/TAPS mode does not align against the FASTA"
+grep -q 'bismark_bwamem3_pe.bam' "$TMPDIR_TEST/bis5-align.shell" \
+    || fail "Bismark 5-Base/TAPS mode does not rename the bwa-mem3 outputs"
+make_variant .phase2-bis5q.oxoflow aligner=bismark illumina_5base=true five_base_baseq=20
+expanded_to bismark_align_5base .phase2-bis5q.oxoflow "$TMPDIR_TEST/bis5q-align.shell"
+grep -q -- '--illumina_5base --bwamem3' "$TMPDIR_TEST/bis5q-align.shell" \
+    || fail "Illumina 5-Base mode does not pass --illumina_5base --bwamem3"
+grep -q -- '--five_base_baseq 20' "$TMPDIR_TEST/bis5q-align.shell" \
+    || fail "Illumina 5-Base mode does not pass --five_base_baseq"
+"$OXO" dry-run main.oxoflow --samples first:1 aligner=bismark taps=true cytosine_report=true > "$TMPDIR_TEST/bis5cyt.txt" 2>&1
+grep -qE 'bismark_coverage2cytosine_5base_cohort_S1 +\[run:' "$TMPDIR_TEST/bis5cyt.txt" \
+    || fail "5-Base/TAPS cytosine_report does not use the FASTA-genome coverage2cytosine"
+if grep -qE 'bismark_coverage2cytosine_cohort_S1 +\[run:' "$TMPDIR_TEST/bis5cyt.txt"; then
+    fail "5-Base/TAPS cytosine_report still uses the Bismark-index rule"
+fi
+expanded_to bismark_coverage2cytosine_5base .phase2-bis5.oxoflow "$TMPDIR_TEST/bis5cyt.shell"
+# the expanded command must use the FASTA folder as the genome
+grep -q -- '--genome refs/FastaRef' "$TMPDIR_TEST/bis5cyt.shell" \
+    || fail "5-Base coverage2cytosine does not use refs/FastaRef"
+
+echo "==> Phase 2: rastair 2 license, calling options and trim overrides"
+"$OXO" dry-run main.oxoflow --samples first:1 aligner=bwamem3 taps=true taps_caller=rastair2 accept_rastair2_license=true > "$TMPDIR_TEST/r2.txt" 2>&1
+for rule in rastair2_mbias_bwamem3 rastair2_call bcftools_stats rastair2_summary; do
+    assert_runs "$TMPDIR_TEST/r2.txt" "$rule" "rastair2 branch does not run $rule"
+done
+if grep -qE 'rastair_call_bwamem3_cohort_S1 +\[run:' "$TMPDIR_TEST/r2.txt"; then
+    fail "rastair2 branch still runs the rastair 0.8 caller"
+fi
+make_variant .phase2-r2.oxoflow aligner=bwamem3 taps=true taps_caller=rastair2 accept_rastair2_license=true
+expanded_to rastair2_call .phase2-r2.oxoflow "$TMPDIR_TEST/r2-call.shell"
+grep -q -- '--cpgs-only' "$TMPDIR_TEST/r2-call.shell" \
+    || fail "rastair2 call does not keep CpG-only calls by default"
+grep -q -- '--fasta-file refs/FastaRef/reference.fa' "$TMPDIR_TEST/r2-call.shell" \
+    || fail "rastair2 call has no FASTA"
+grep -q 'unpaired="--unpaired"' "$TMPDIR_TEST/r2-call.shell" \
+    || fail "rastair2 call has no --unpaired path"
+make_variant .phase2-r2noml.oxoflow aligner=bwamem3 taps=true taps_caller=rastair2 accept_rastair2_license=true rastair2_no_ml=true
+expanded_to rastair2_call .phase2-r2noml.oxoflow "$TMPDIR_TEST/r2noml.shell"
+grep -q 'if \[ "true" = "true" \]; then' "$TMPDIR_TEST/r2noml.shell" \
+    || fail "rastair2_no_ml does not select --no-ml"
+make_variant .phase2-r2ml.oxoflow aligner=bwamem3 taps=true taps_caller=rastair2 accept_rastair2_license=true rastair2_ml_threshold=0.7
+expanded_to rastair2_call .phase2-r2ml.oxoflow "$TMPDIR_TEST/r2ml.shell"
+grep -q -- '--ml 0.7' "$TMPDIR_TEST/r2ml.shell" \
+    || fail "rastair2_ml_threshold does not select --ml"
+make_variant .phase2-r2all.oxoflow aligner=bwamem3 taps=true taps_caller=rastair2 accept_rastair2_license=true rastair2_all_sites=true
+expanded_to rastair2_call .phase2-r2all.oxoflow "$TMPDIR_TEST/r2all.shell"
+grep -q '\[ "true" = "true" \] && cpgs=""' "$TMPDIR_TEST/r2all.shell" \
+    || fail "rastair2_all_sites does not drop --cpgs-only"
+# trim_OT/trim_OB replace the M-bias estimate for both callers
+"$OXO" dry-run main.oxoflow --samples first:1 aligner=bwamem3 taps=true taps_caller=rastair2 accept_rastair2_license=true trim_OT=0,0,10,0 trim_OB=0,0,3,0 > "$TMPDIR_TEST/r2trim.txt" 2>&1
+if grep -qE 'rastair2_mbias_bwamem3_cohort_S1 +\[run:' "$TMPDIR_TEST/r2trim.txt"; then
+    fail "trim_OT/trim_OB still run rastair2 mbias"
+fi
+grep -qE 'rastair2_call_cohort_S1 +\[run:' "$TMPDIR_TEST/r2trim.txt" \
+    || fail "trim_OT/trim_OB do not run rastair2 call"
+make_variant .phase2-r2trim.oxoflow aligner=bwamem3 taps=true taps_caller=rastair2 accept_rastair2_license=true trim_OT=0,0,10,0 trim_OB=0,0,3,0
+expanded_to rastair2_call .phase2-r2trim.oxoflow "$TMPDIR_TEST/r2trim.shell"
+grep -q 'trim_OT="0,0,10,0"; trim_OB="0,0,3,0"' "$TMPDIR_TEST/r2trim.shell" \
+    || fail "rastair2 call does not use the explicit trim_OT/trim_OB values"
+make_variant .phase2-r2region.oxoflow aligner=bwamem3 taps=true taps_caller=rastair2 accept_rastair2_license=true rastair2_mbias_region=chr1:1-500
+expanded_to rastair2_mbias_bwamem3 .phase2-r2region.oxoflow "$TMPDIR_TEST/r2region.shell"
+grep -q 'region="chr1:1-500"' "$TMPDIR_TEST/r2region.shell" \
+    || fail "rastair2_mbias_region does not reach rastair per-read"
+# rastair 0.8 with explicit trims
+"$OXO" dry-run main.oxoflow --samples first:1 aligner=bwamem3 taps=true trim_OT=2,0,2,0 > "$TMPDIR_TEST/r8trim.txt" 2>&1
+if grep -qE 'rastair_mbias_bwamem3_cohort_S1 +\[run:' "$TMPDIR_TEST/r8trim.txt"; then
+    fail "trim_OT still runs rastair 0.8 mbias"
+fi
+if grep -qE 'rastair_mbiasparser_cohort_S1 +\[run:' "$TMPDIR_TEST/r8trim.txt"; then
+    fail "trim_OT still runs the rastair 0.8 mbias parser"
+fi
+grep -qE 'rastair_call_bwamem3_cohort_S1 +\[run:' "$TMPDIR_TEST/r8trim.txt" \
+    || fail "trim_OT does not run the rastair 0.8 call"
+make_variant .phase2-r8trim.oxoflow aligner=bwamem3 taps=true trim_OT=2,0,2,0
+expanded_to rastair_call_bwamem3 .phase2-r8trim.oxoflow "$TMPDIR_TEST/r8trim.shell"
+grep -q 'trim_OT="2,0,2,0"; trim_OB=""' "$TMPDIR_TEST/r8trim.shell" \
+    || fail "rastair 0.8 call does not use the explicit trim_OT value"
+
+echo "==> Phase 2: 5.0.0 targeted filters and targeted TAPS"
+"$OXO" dry-run main.oxoflow --samples first:1 run_targeted_sequencing=true target_regions_file=test/fixtures/refs/targets.bed collecthsmetrics=true > "$TMPDIR_TEST/target.txt" 2>&1
+for rule in widen_targets_cpg bedtools_intersect filter_cov_targets picard_collecthsmetrics; do
+    assert_runs "$TMPDIR_TEST/target.txt" "$rule" "targeted bismark branch does not run $rule"
+done
+make_variant .phase2-target.oxoflow run_targeted_sequencing=true target_regions_file=test/fixtures/refs/targets.bed collecthsmetrics=true
+expanded_to widen_targets_cpg .phase2-target.oxoflow "$TMPDIR_TEST/widen.shell"
+grep -q -- 'bin/widen_targets_cpg.sh' "$TMPDIR_TEST/widen.shell" \
+    || fail "targets are not widened with the vendored widen_targets_cpg.sh"
+expanded_to filter_cov_targets .phase2-target.oxoflow "$TMPDIR_TEST/cov.shell"
+grep -q -- 'cut -f 4-' "$TMPDIR_TEST/cov.shell" \
+    || fail "Bismark coverage is not filtered with the 5.0.0 FILTER_COV_TARGETS logic"
+grep -q -- '.targeted.cov' "$TMPDIR_TEST/cov.shell" \
+    || fail "Bismark coverage gets no *.targeted.cov"
+expanded_to bedtools_intersect .phase2-target.oxoflow "$TMPDIR_TEST/bed.shell"
+grep -q -- 'bedtools intersect -header -a stdin -b' "$TMPDIR_TEST/bed.shell" \
+    || fail "the bedGraph filter is not the 5.0.0 header-preserving intersect"
+# bwameth all contexts filters each context against the widened targets
+"$OXO" dry-run main.oxoflow --samples first:1 aligner=bwameth all_contexts=true run_targeted_sequencing=true target_regions_file=test/fixtures/refs/targets.bed > "$TMPDIR_TEST/targetctx.txt" 2>&1
+for rule in bedtools_intersect_bwameth bedtools_intersect_bwameth_chg bedtools_intersect_bwameth_chh; do
+    assert_runs "$TMPDIR_TEST/targetctx.txt" "$rule" "bwameth all_contexts targeted branch does not run $rule"
+done
+# targeted TAPS filters the caller output and skips the CpG widening
+"$OXO" dry-run main.oxoflow --samples first:1 aligner=bwamem3 taps=true taps_caller=rastair2 accept_rastair2_license=true run_targeted_sequencing=true target_regions_file=test/fixtures/refs/targets.bed collecthsmetrics=true > "$TMPDIR_TEST/targettaps.txt" 2>&1
+for rule in bedtools_intersect_rastair2 picard_collecthsmetrics_bwamem3; do
+    assert_runs "$TMPDIR_TEST/targettaps.txt" "$rule" "targeted TAPS branch does not run $rule"
+done
+if grep -qE 'widen_targets_cpg_cohort_S1 +\[run:' "$TMPDIR_TEST/targettaps.txt"; then
+    fail "targeted TAPS still widens targets (rastair calls carry their strand)"
+fi
+make_variant .phase2-targettaps.oxoflow aligner=bwamem3 taps=true taps_caller=rastair2 accept_rastair2_license=true run_targeted_sequencing=true target_regions_file=test/fixtures/refs/targets.bed collecthsmetrics=true
+expanded_to bedtools_intersect_rastair2 .phase2-targettaps.oxoflow "$TMPDIR_TEST/rastair2target.shell"
+grep -q -- '.targeted.bed' "$TMPDIR_TEST/rastair2target.shell" \
+    || fail "targeted rastair2 calls are not written to *.targeted.bed"
+
 echo "==> absolute fasta and out_dir paths"
 FASTA_ABS="$PWD/test/fixtures/refs/genome.fa"
 OUT_ABS="$PWD/abs-results"
@@ -297,6 +535,14 @@ else
             echo "FAIL: ${pe_rule}_cohort_S3 should not run in single-end mode"; exit 1
         fi
     done
+    # Single-end samples fail fast in Bismark's 5-Base/TAPS mode (upstream
+    # validates this per sample); the error rule is selected for S3.
+    "$OXO" dry-run .se-tmp.oxoflow --samples @test/fixtures/samples_se.tsv taps=true > "$TMPDIR_TEST/se5base.txt" 2>&1
+    grep -qE 'bismark_5base_se_error_cohort_S3 +\[run:' "$TMPDIR_TEST/se5base.txt" \
+        || fail "single-end + Bismark 5-Base/TAPS mode does not select the per-sample error rule"
+    if grep -qE 'bismark_align_5base_cohort_S3 +\[run:' "$TMPDIR_TEST/se5base.txt"; then
+        fail "single-end sample still runs the paired-end Bismark 5-Base alignment"
+    fi
 fi
 
 echo "PASS"
