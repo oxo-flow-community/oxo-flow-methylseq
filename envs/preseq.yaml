@@ -1,5 +1,5 @@
 # Environment for preseq lc_extrap — pinned exactly to the upstream
-# nf-core/methylseq 4.2.0 module environment
+# nf-core/methylseq 5.0.0 module environment
 # (modules/nf-core/preseq/lcextrap/environment.yml).
 name: preseq
 channels:

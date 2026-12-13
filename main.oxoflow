@@ -1,40 +1,47 @@
-# oxo-flow port of nf-core/methylseq 4.2.0.
+# oxo-flow port of nf-core/methylseq 5.0.0 (Phase 1: default Bismark path).
 #
-# Upstream: https://github.com/nf-core/methylseq @ 4.2.0
-#   (sha 5aa56467a85a5e2d6795ea72dfa5a5f0c9babc23)
-# Default path: FastQC -> TrimGalore -> Bismark align -> dedup ->
-#   samtools sort/index -> methylation extract -> bismark report/summary -> MultiQC.
-# Genome preparation (bismark_genome_preparation, bowtie2) runs first when no
-# prebuilt Bismark index is supplied, exactly like the upstream default.
+# Upstream: https://github.com/nf-core/methylseq @ 5.0.0
+#   (sha 46c8b0a474ec379d4bd6b20d7f496c7d32455cc5)
+# Default path: TrimGalore (raw + trimmed FastQC) -> Bismark 3.6.0 align
+#   (combined CT+GA index when available) -> dedup -> samtools 1.25 sort/index
+#   -> methylation extract -> bismark report/summary -> MultiQC 1.35.
+# Genome preparation (bismark_genome_preparation 3.6.0, bowtie2) runs first
+# when no prebuilt Bismark index is supplied, exactly like the upstream default.
+# FastQC runs standalone only with skip_trimming (upstream 5.0.0: Trim Galore
+# writes the raw and trimmed FastQC reports in the default path).
 #
 # Fidelity notes:
-# - Commands mirror the upstream modules byte-for-byte under the same param
-#   defaults (default flag values are reproduced with bash conditionals driven
-#   by the same [config] keys the upstream `params.*` expose).
+# - Commands mirror the upstream modules under the same param defaults
+#   (default flag values are reproduced with bash conditionals driven by the
+#   same [config] keys the upstream `params.*` expose).
 # - Upstream process labels (cpus/memory/time) are baked into [rules.resources].
 # - Single-end reads are ported (upstream samplesheet `single_end` column):
 #   per-sample endedness comes from the engine's metadata binding
-#   ([workflow] metadata_file + {meta.endedness}, oxo-flow >= 0.17.0),
-#   gated on config.single_end_mode. Off by default — every sample stays
-#   paired-end, byte-identical to the previous port.
+#   ([workflow] metadata_file + {meta.endedness}), gated on
+#   config.single_end_mode. Off by default — every sample stays paired-end.
 # - CAT_FASTQ is ported (section 2) via the engine's input_groups primitive:
 #   samples with >1 fastq pair (unit-named raw files) are concatenated into
 #   one pair before QC/trimming; single-pair samples pass through unchanged.
-# - All four aligners are ported: bismark (bowtie2, default), bismark_hisat,
-#   bwameth and bwamem, plus the TAPS (rastair), methyldackel, qualimap,
-#   preseq, targeted-sequencing (bedtools + picard) and prebuilt-index
-#   (untar/gunzip) branches, each gated on the config key that upstream gates
-#   on, all off by default except the bismark main path.
+# - All four 4.2.0-era aligners are ported: bismark (bowtie2, default),
+#   bismark_hisat, bwameth and bwamem, plus the TAPS (rastair 0.8),
+#   methyldackel, qualimap, preseq, targeted-sequencing (bedtools + picard)
+#   and prebuilt-index (untar/gunzip) branches. The 5.0.0-only bwa-mem3,
+#   rastair2, methylsieve, riker, methurator, UMI/fgumi, 5-Base and
+#   multi-panel targeted features are explicitly excluded (see README
+#   "Upstream 5.0.0 feature inventory"); they are not silently implied.
 # - The Bismark index is always built from the reference FASTA unless
 #   config.bismark_index points at a prebuilt archive (upstream default when
 #   no --bismark_index is given). A gzipped reference FASTA is decompressed
-#   before index building, like the upstream GUNZIP module.
+#   before index building, like the upstream GUNZIP module. With
+#   config.combined_index = "auto" (default) the index is built with
+#   --combined_genome; a prebuilt index without the combined set falls back
+#   to per-strand alignment with a warning, like upstream.
 #
-# Documented deviations (each one cosmetic or a mechanism swap, never a
-# behavioral change):
+# Documented deviations (cosmetic, mechanism swaps, or explicitly recorded
+# limitations — see the README for the full list):
 # - bismark_hisat output BAMs/reports are renamed to the canonical
 #   `_bismark_bt2_` names so the shared downstream chain works unchanged
-#   (upstream names them `_bismark_hisat_`; the infix is cosmetic).
+#   (upstream names them `_bismark_hisat2_`; the infix is cosmetic).
 # - `--known-splicesite-infile <(...)` process substitution is replaced by
 #   materializing the splice-site list to a temp file (same input data).
 # - `--PROGRAM_RECORD_ID 'null'` is passed as `--PROGRAM_RECORD_ID null`
@@ -50,9 +57,15 @@
 #   three envs; the port merges the decompression dep into the tool env and
 #   uses one rastair env (the `=*_2` build, which carries the R helper
 #   scripts) for every rastair rule.
-# - TAPS on the bismark aligners: upstream builds no fasta index for that
-#   combination, so BAM_TAPS_CONVERSION silently produces nothing there; the
-#   port replicates that behavior (use bwameth or bwamem for TAPS).
+# - TAPS on the bismark aligners: upstream 4.2.0 built no fasta index for that
+#   combination, so BAM_TAPS_CONVERSION silently produced nothing there; the
+#   port replicates that behavior (use bwameth or bwamem for rastair 0.8 TAPS).
+# - Bismark methylation extraction reserves 72G (upstream: process_medium 36G,
+#   raised to 72G only with --nomeseq) so one rule covers both modes; the
+#   default path's command and outputs are unchanged.
+# - skip_deduplication / rrbs on the bismark branch: the port's downstream
+#   rules consume the deduplicated BAM, so those branches remain unavailable
+#   (documented exclusion, not a silent fallback).
 
 [workflow]
 name = "oxo-flow-methylseq"
@@ -88,10 +101,13 @@ aligner = "bismark"
 # config.fasta (upstream default). When set, the archive is untarred into
 # refs/BismarkIndex and the build is skipped, like the upstream UNTAR module.
 bismark_index = ""
-# TAPS protocol (upstream: --taps, default false). Runs rastair conversion
+# TAPS protocol (upstream: --taps, default false). Runs rastair 0.8 conversion
 # on the alignments. Only meaningful with the bwameth or bwamem aligners
-# (upstream builds no fasta index for TAPS on the bismark aligners, so
-# rastair silently produces nothing there — replicated).
+# (upstream 4.2.0 built no fasta index for TAPS on the bismark aligners, so
+# rastair silently produced nothing there — replicated). Upstream 5.0.0
+# defaults --taps to the bwa-mem3 aligner; bwa-mem3 and rastair2 are not
+# ported in this phase (see README), so taps still requires an explicit
+# bwameth/bwamem aligner here.
 taps = false
 # Skip options (upstream: --skip_fastqc / --skip_trimming / --skip_deduplication /
 # --skip_multiqc). Same defaults as upstream.
@@ -117,34 +133,45 @@ cat_fastq = true
 # oxo-flow >= 0.17.0: on older engines `{meta.*}` is inert, so the SE rules
 # stay closed while this key is false.
 single_end_mode = false
-# Library presets (upstream params with the same defaults).
+# Library presets (upstream params with the same defaults). --slamseq was
+# removed in upstream 5.0.0 (Bismark 3.x has no SLAM-seq mode); the key is
+# gone here too, so setting it fails at launch like upstream.
 rrbs = false
 pbat = false
 single_cell = false
 zymo = false
 accel = false
 em_seq = false
-slamseq = false
 non_directional = false
 # Bismark options
 cytosine_report = false
 nomeseq = false
-# The port's DAG consumes the merged (--comprehensive) methylation-call
-# outputs, so the default differs from upstream (false): the per-strand
-# split files would leave the declared outputs unmoved.
-comprehensive = true
+# Merged (--comprehensive) methylation-call files instead of the per-strand
+# split files (upstream default false; both variants are ported as separate
+# gated rules because oxo-flow validates every declared output).
+comprehensive = false
 meth_cutoff = ""
 no_overlap = true
 ignore_r1 = 0
-ignore_r2 = 2
+# R2 ignore defaults are estimated like upstream 5.0.0: empty means auto
+# (0 when Trim Galore already handles that R2 end — clip_r2 /
+# three_prime_clip_r2, a trimming preset or --rrbs — else 2). Set a number to
+# override; 0 disables the flag.
+ignore_r2 = ""
 ignore_3prime_r1 = 0
-ignore_3prime_r2 = 2
+ignore_3prime_r2 = ""
 relax_mismatches = false
 num_mismatches = 0.6
 local_alignment = false
 minins = ""
 maxins = ""
 unmapped = false
+# Bismark combined CT+GA index (upstream 5.0.0 --combined_index, default
+# "auto"): "auto" builds the index with --combined_genome and aligns with
+# --combined_index when the index has the combined set; "true" requires the
+# combined set; "false" builds/aligns per strand (the 4.2.0 behavior).
+# local_alignment disables the combined index, exactly like upstream.
+combined_index = "auto"
 # bismark_hisat splice-site GTF (upstream: --known_splices, default empty).
 # When set and aligner = 'bismark_hisat', bismark is given the splice sites
 # extracted from this file (upstream uses process substitution for the same
@@ -190,9 +217,10 @@ samples = ["S1", "S2"]
 # ---------------------------------------------------------------------------
 # 1a. Build the Bismark index from the reference FASTA (upstream default when
 #     no --bismark_index is given; upstream BISMARK_GENOMEPREPARATION + GUNZIP,
-#     label process_high). --bowtie2 by default, --hisat2 for bismark_hisat,
-#     --slam for the slamseq library preset, exactly like the upstream
-#     ext.args. A gzipped FASTA is decompressed first (upstream GUNZIP).
+#     label process_high). --bowtie2 by default, --hisat2 for bismark_hisat;
+#     --combined_genome unless combined_index = "false" or local_alignment,
+#     exactly like the upstream 5.0.0 ext.args. A gzipped FASTA is
+#     decompressed first (upstream GUNZIP).
 [[rules]]
 name = "bismark_genomepreparation"
 input = ["{config.fasta}"]
@@ -211,9 +239,16 @@ else
 fi
 idx_args="--bowtie2"
 [ "{config.aligner}" = "bismark_hisat" ] && idx_args="--hisat2"
-[ "{config.slamseq}" = "true" ] && idx_args="$idx_args --slam"
+# Combined CT+GA index by default (upstream 5.0.0: params.combined_index !=
+# false && !local_alignment). --parallel = cpus/2, at least 2.
+if [ "{config.combined_index}" != "false" ] && [ "{config.local_alignment}" != "true" ]; then
+    idx_args="$idx_args --combined_genome"
+fi
+pthreads=$(({threads} / 2))
+[ $pthreads -lt 2 ] && pthreads=2
 bismark_genome_preparation \\
     $idx_args \\
+    --parallel $pthreads \\
     refs/BismarkIndex
 """
 
@@ -449,8 +484,10 @@ output = [
     "{config.out_dir}/fastqc/zips/{sample}_1_fastqc.zip",
     "{config.out_dir}/fastqc/zips/{sample}_2_fastqc.zip",
 ]
-description = "Run FastQC on the raw paired-end reads"
-when = "!config.skip_fastqc && {meta.endedness} != 'SE'"
+# Upstream 5.0.0: with trimming, Trim Galore writes the raw and trimmed FastQC
+# reports; the standalone FASTQC process runs only with --skip_trimming.
+description = "Run FastQC on the raw paired-end reads (upstream 5.0.0: only with skip_trimming)"
+when = "!config.skip_fastqc && config.skip_trimming && {meta.endedness} != 'SE'"
 shell = """
 # Upstream ch_fastq mixes the CAT_FASTQ outputs with the single-pair reads:
 # use the concatenated pair when it exists (multi-pair sample), else the raw
@@ -462,11 +499,11 @@ fi
 # Upstream renames reads to <prefix>_1/2.fastq.gz before QC (consistent MultiQC naming)
 ln -sf "$r1" {sample}_1.fastq.gz
 ln -sf "$r2" {sample}_2.fastq.gz
-# --memory = task.memory (36G) / task.cpus (6) in MB, clamped to 100-10000
+# --memory = task.memory (8G) / task.cpus (2) in MB, clamped to 100-10000
 fastqc \\
     --quiet \\
     --threads {threads} \\
-    --memory 6144 \\
+    --memory 4096 \\
     {sample}_1.fastq.gz \\
     {sample}_2.fastq.gz
 mv {sample}_1_fastqc.html {output[0]}
@@ -476,9 +513,9 @@ mv {sample}_2_fastqc.zip {output[3]}
 """
 
 [rules.resources]
-threads = 6
-memory = "36G"
-time_limit = "8h"
+threads = 2
+memory = "8G"
+time_limit = "4h"
 
 [rules.environment]
 conda = "envs/fastqc.yaml"
@@ -499,8 +536,8 @@ output = [
     "{config.out_dir}/fastqc/{sample}_fastqc.html",
     "{config.out_dir}/fastqc/zips/{sample}_fastqc.zip",
 ]
-description = "Run FastQC on the raw single-end read"
-when = "config.single_end_mode && {meta.endedness} == 'SE' && !config.skip_fastqc"
+description = "Run FastQC on the raw single-end read (upstream 5.0.0: only with skip_trimming)"
+when = "config.single_end_mode && {meta.endedness} == 'SE' && !config.skip_fastqc && config.skip_trimming"
 shell = """
 # Upstream renames the read to <prefix>.fastq.gz before QC (consistent
 # MultiQC naming); use the concatenated copy when it exists (multi-pair
@@ -511,22 +548,26 @@ ln -sf "$r1" {sample}.fastq.gz
 fastqc \\
     --quiet \\
     --threads {threads} \\
-    --memory 6144 \\
+    --memory 4096 \\
     {sample}.fastq.gz
 mv {sample}_fastqc.html {output[0]}
 mv {sample}_fastqc.zip {output[1]}
 """
 
 [rules.resources]
-threads = 6
-memory = "36G"
-time_limit = "8h"
+threads = 2
+memory = "8G"
+time_limit = "4h"
 
 [rules.environment]
 conda = "envs/fastqc.yaml"
 
 # ---------------------------------------------------------------------------
-# 4. TrimGalore (upstream: TRIMGALORE, label process_high)
+# 4. TrimGalore 2.7.0 (upstream: TRIMGALORE, label process_high; resources
+#    12 CPUs / 4G). With trimming, Trim Galore runs the raw (--fastqc_raw)
+#    and trimmed (--fastqc) FastQC reports; --skip_fastqc removes both.
+#    Upstream 5.0.0 documents that the two report sets have distinct names
+#    (`*_raw_fastqc` for raw) and that Trim Galore writes JSON reports too.
 # ---------------------------------------------------------------------------
 [[rules]]
 name = "trimgalore"
@@ -544,16 +585,33 @@ output = [
     "{config.out_dir}/trimgalore/{sample}_2_val_2.fq.gz",
     "{config.out_dir}/trimgalore/logs/{sample}_1.fastq.gz_trimming_report.txt",
     "{config.out_dir}/trimgalore/logs/{sample}_2.fastq.gz_trimming_report.txt",
+    "{config.out_dir}/trimgalore/logs/{sample}_1.fastq.gz_trimming_report.json",
+    "{config.out_dir}/trimgalore/logs/{sample}_2.fastq.gz_trimming_report.json",
+    # Raw FastQC (--fastqc_raw) goes to the upstream fastqc/ tree
+    "{config.out_dir}/fastqc/{sample}_1_raw_fastqc.html",
+    "{config.out_dir}/fastqc/{sample}_2_raw_fastqc.html",
+    "{config.out_dir}/fastqc/zips/{sample}_1_raw_fastqc.zip",
+    "{config.out_dir}/fastqc/zips/{sample}_2_raw_fastqc.zip",
+    # Trimmed FastQC (--fastqc)
     "{config.out_dir}/trimgalore/fastqc/{sample}_1_val_1_fastqc.html",
     "{config.out_dir}/trimgalore/fastqc/{sample}_2_val_2_fastqc.html",
     "{config.out_dir}/trimgalore/fastqc/zips/{sample}_1_val_1_fastqc.zip",
     "{config.out_dir}/trimgalore/fastqc/zips/{sample}_2_val_2_fastqc.zip",
 ]
-description = "Trim adapters with TrimGalore (paired-end, --fastqc)"
-when = "!config.skip_trimming && {meta.endedness} != 'SE'"
+description = "Trim adapters with TrimGalore (paired-end, raw + trimmed FastQC)"
+when = "!config.skip_trimming && !config.skip_fastqc && {meta.endedness} != 'SE'"
 shell = """
-args="--fastqc"
+args=""
+fastqc_args=""
+if [ "{config.skip_fastqc}" != "true" ]; then
+    # Upstream 5.0.0: raw and trimmed FastQC on the task's CPUs
+    args="$args --fastqc_raw --fastqc"
+    fastqc_args="-t {threads}"
+fi
 [ "{config.rrbs}" = "true" ] && args="$args --rrbs"
+# Upstream 5.0.0 bug fix: --rrbs --non_directional passes --non_directional
+# to Trim Galore
+[ "{config.rrbs}" = "true" ] && [ "{config.non_directional}" = "true" ] && args="$args --non_directional"
 [ {config.nextseq_trim} -gt 0 ] && args="$args --nextseq {config.nextseq_trim}"
 [ {config.length_trim} -gt 0 ] && args="$args --length {config.length_trim}"
 # 5' clipping R1 (upstream: clip_r1 > 0, else library preset)
@@ -622,28 +680,168 @@ ln -sf "$r1" {sample}_1.fastq.gz
 ln -sf "$r2" {sample}_2.fastq.gz
 trim_galore \\
     $args \\
+    ${fastqc_args:+--fastqc_args "$fastqc_args"} \\
     --cores $cores \\
     --paired \\
     --gzip \\
     {sample}_1.fastq.gz \\
     {sample}_2.fastq.gz
-mv {sample}_1_val_1.fq.gz {output[0]}
-mv {sample}_2_val_2.fq.gz {output[1]}
-mv {sample}_1.fastq.gz_trimming_report.txt {output[2]}
-mv {sample}_2.fastq.gz_trimming_report.txt {output[3]}
-mv {sample}_1_val_1_fastqc.html {output[4]}
-mv {sample}_2_val_2_fastqc.html {output[5]}
-mv {sample}_1_val_1_fastqc.zip {output[6]}
-mv {sample}_2_val_2_fastqc.zip {output[7]}
+mv {sample}_1_val_1.fq.gz {config.out_dir}/trimgalore/{sample}_1_val_1.fq.gz
+mv {sample}_2_val_2.fq.gz {config.out_dir}/trimgalore/{sample}_2_val_2.fq.gz
+mv {sample}_1.fastq.gz_trimming_report.txt {config.out_dir}/trimgalore/logs/{sample}_1.fastq.gz_trimming_report.txt
+mv {sample}_2.fastq.gz_trimming_report.txt {config.out_dir}/trimgalore/logs/{sample}_2.fastq.gz_trimming_report.txt
+mv {sample}_1.fastq.gz_trimming_report.json {config.out_dir}/trimgalore/logs/{sample}_1.fastq.gz_trimming_report.json
+mv {sample}_2.fastq.gz_trimming_report.json {config.out_dir}/trimgalore/logs/{sample}_2.fastq.gz_trimming_report.json
+if [ "{config.skip_fastqc}" != "true" ]; then
+    mv {sample}_1_raw_fastqc.html {config.out_dir}/fastqc/{sample}_1_raw_fastqc.html
+    mv {sample}_2_raw_fastqc.html {config.out_dir}/fastqc/{sample}_2_raw_fastqc.html
+    mv {sample}_1_raw_fastqc.zip {config.out_dir}/fastqc/zips/{sample}_1_raw_fastqc.zip
+    mv {sample}_2_raw_fastqc.zip {config.out_dir}/fastqc/zips/{sample}_2_raw_fastqc.zip
+    mv {sample}_1_val_1_fastqc.html {config.out_dir}/trimgalore/fastqc/{sample}_1_val_1_fastqc.html
+    mv {sample}_2_val_2_fastqc.html {config.out_dir}/trimgalore/fastqc/{sample}_2_val_2_fastqc.html
+    mv {sample}_1_val_1_fastqc.zip {config.out_dir}/trimgalore/fastqc/zips/{sample}_1_val_1_fastqc.zip
+    mv {sample}_2_val_2_fastqc.zip {config.out_dir}/trimgalore/fastqc/zips/{sample}_2_val_2_fastqc.zip
+fi
 """
 
 [rules.resources]
 threads = 12
-memory = "72G"
+memory = "4G"
 time_limit = "16h"
 
 [rules.environment]
 conda = "envs/trimgalore.yaml"
+
+# 4a2. Same Trim Galore run without FastQC (--skip_fastqc). The same shell
+#      checks config.skip_fastqc, so this variant runs without FastQC and
+#      writes only the trimmed reads and reports; resources/environment are
+#      inherited through extends, the trimmed-read paths are shared with the
+#      FastQC variant, and the complementary `when` selects the writer.
+[[rules]]
+name = "trimgalore_nofastqc"
+extends = "trimgalore"
+input = [
+    # Concatenated reads — exist only for multi-pair samples (see cat_fastq)
+    "{config.out_dir}/fastq/{sample}_R1.fastq.gz",
+    "{config.out_dir}/fastq/{sample}_R2.fastq.gz",
+    # Raw reads — the single-pair pass-through (upstream ch_samplesheet.single)
+    "{config.raw_dir}/{sample}_R1.fastq.gz",
+    "{config.raw_dir}/{sample}_R2.fastq.gz",
+]
+optional = "any"
+output = [
+    "{config.out_dir}/trimgalore/{sample}_1_val_1.fq.gz",
+    "{config.out_dir}/trimgalore/{sample}_2_val_2.fq.gz",
+    "{config.out_dir}/trimgalore/logs/{sample}_1.fastq.gz_trimming_report.txt",
+    "{config.out_dir}/trimgalore/logs/{sample}_2.fastq.gz_trimming_report.txt",
+    "{config.out_dir}/trimgalore/logs/{sample}_1.fastq.gz_trimming_report.json",
+    "{config.out_dir}/trimgalore/logs/{sample}_2.fastq.gz_trimming_report.json",
+]
+description = "Trim adapters with TrimGalore (paired-end, --skip_fastqc)"
+when = "!config.skip_trimming && config.skip_fastqc && {meta.endedness} != 'SE'"
+shell = """
+args=""
+fastqc_args=""
+if [ "{config.skip_fastqc}" != "true" ]; then
+    # Upstream 5.0.0: raw and trimmed FastQC on the task's CPUs
+    args="$args --fastqc_raw --fastqc"
+    fastqc_args="-t {threads}"
+fi
+[ "{config.rrbs}" = "true" ] && args="$args --rrbs"
+# Upstream 5.0.0 bug fix: --rrbs --non_directional passes --non_directional
+# to Trim Galore
+[ "{config.rrbs}" = "true" ] && [ "{config.non_directional}" = "true" ] && args="$args --non_directional"
+[ {config.nextseq_trim} -gt 0 ] && args="$args --nextseq {config.nextseq_trim}"
+[ {config.length_trim} -gt 0 ] && args="$args --length {config.length_trim}"
+# 5' clipping R1 (upstream: clip_r1 > 0, else library preset)
+if [ {config.clip_r1} -gt 0 ]; then
+    args="$args --clip_r1 {config.clip_r1}"
+elif [ "{config.skip_trimming_presets}" != "true" ]; then
+    if [ "{config.pbat}" = "true" ]; then
+        args="$args --clip_r1 8"
+    elif [ "{config.single_cell}" = "true" ]; then
+        args="$args --clip_r1 6"
+    elif [ "{config.accel}" = "true" ] || [ "{config.zymo}" = "true" ] || [ "{config.em_seq}" = "true" ]; then
+        args="$args --clip_r1 10"
+    fi
+fi
+# 5' clipping R2 (paired-end only)
+if [ {config.clip_r2} -gt 0 ]; then
+    args="$args --clip_r2 {config.clip_r2}"
+elif [ "{config.skip_trimming_presets}" != "true" ]; then
+    if [ "{config.pbat}" = "true" ]; then
+        args="$args --clip_r2 8"
+    elif [ "{config.single_cell}" = "true" ]; then
+        args="$args --clip_r2 6"
+    elif [ "{config.zymo}" = "true" ] || [ "{config.em_seq}" = "true" ]; then
+        args="$args --clip_r2 10"
+    elif [ "{config.accel}" = "true" ]; then
+        args="$args --clip_r2 15"
+    fi
+fi
+# 3' clipping R1
+if [ {config.three_prime_clip_r1} -gt 0 ]; then
+    args="$args --three_prime_clip_r1 {config.three_prime_clip_r1}"
+elif [ "{config.skip_trimming_presets}" != "true" ]; then
+    if [ "{config.pbat}" = "true" ]; then
+        args="$args --three_prime_clip_r1 8"
+    elif [ "{config.single_cell}" = "true" ]; then
+        args="$args --three_prime_clip_r1 6"
+    elif [ "{config.accel}" = "true" ] || [ "{config.zymo}" = "true" ] || [ "{config.em_seq}" = "true" ]; then
+        args="$args --three_prime_clip_r1 10"
+    fi
+fi
+# 3' clipping R2 (paired-end only)
+if [ {config.three_prime_clip_r2} -gt 0 ]; then
+    args="$args --three_prime_clip_r2 {config.three_prime_clip_r2}"
+elif [ "{config.skip_trimming_presets}" != "true" ]; then
+    if [ "{config.pbat}" = "true" ]; then
+        args="$args --three_prime_clip_r2 8"
+    elif [ "{config.single_cell}" = "true" ]; then
+        args="$args --three_prime_clip_r2 6"
+    elif [ "{config.accel}" = "true" ] || [ "{config.zymo}" = "true" ] || [ "{config.em_seq}" = "true" ]; then
+        args="$args --three_prime_clip_r2 10"
+    fi
+fi
+# Upstream cores = cpus - 4 (paired-end), clamped to [1, 8]; cpus = 12 -> 8
+cores=$(({threads} - 4))
+[ $cores -lt 1 ] && cores=1
+[ $cores -gt 8 ] && cores=8
+# Upstream ch_fastq mixes the CAT_FASTQ outputs with the single-pair reads:
+# use the concatenated pair when it exists (multi-pair sample), else the raw
+# pair (the port's pass-through for single-pair samples).
+r1="{input[0]}"; r2="{input[1]}"
+if [ ! -f "$r1" ] || [ ! -f "$r2" ]; then
+    r1="{input[2]}"; r2="{input[3]}"
+fi
+# Soft-links to original fastqs for consistent naming in MultiQC
+ln -sf "$r1" {sample}_1.fastq.gz
+ln -sf "$r2" {sample}_2.fastq.gz
+trim_galore \\
+    $args \\
+    ${fastqc_args:+--fastqc_args "$fastqc_args"} \\
+    --cores $cores \\
+    --paired \\
+    --gzip \\
+    {sample}_1.fastq.gz \\
+    {sample}_2.fastq.gz
+mv {sample}_1_val_1.fq.gz {config.out_dir}/trimgalore/{sample}_1_val_1.fq.gz
+mv {sample}_2_val_2.fq.gz {config.out_dir}/trimgalore/{sample}_2_val_2.fq.gz
+mv {sample}_1.fastq.gz_trimming_report.txt {config.out_dir}/trimgalore/logs/{sample}_1.fastq.gz_trimming_report.txt
+mv {sample}_2.fastq.gz_trimming_report.txt {config.out_dir}/trimgalore/logs/{sample}_2.fastq.gz_trimming_report.txt
+mv {sample}_1.fastq.gz_trimming_report.json {config.out_dir}/trimgalore/logs/{sample}_1.fastq.gz_trimming_report.json
+mv {sample}_2.fastq.gz_trimming_report.json {config.out_dir}/trimgalore/logs/{sample}_2.fastq.gz_trimming_report.json
+if [ "{config.skip_fastqc}" != "true" ]; then
+    mv {sample}_1_raw_fastqc.html {config.out_dir}/fastqc/{sample}_1_raw_fastqc.html
+    mv {sample}_2_raw_fastqc.html {config.out_dir}/fastqc/{sample}_2_raw_fastqc.html
+    mv {sample}_1_raw_fastqc.zip {config.out_dir}/fastqc/zips/{sample}_1_raw_fastqc.zip
+    mv {sample}_2_raw_fastqc.zip {config.out_dir}/fastqc/zips/{sample}_2_raw_fastqc.zip
+    mv {sample}_1_val_1_fastqc.html {config.out_dir}/trimgalore/fastqc/{sample}_1_val_1_fastqc.html
+    mv {sample}_2_val_2_fastqc.html {config.out_dir}/trimgalore/fastqc/{sample}_2_val_2_fastqc.html
+    mv {sample}_1_val_1_fastqc.zip {config.out_dir}/trimgalore/fastqc/zips/{sample}_1_val_1_fastqc.zip
+    mv {sample}_2_val_2_fastqc.zip {config.out_dir}/trimgalore/fastqc/zips/{sample}_2_val_2_fastqc.zip
+fi
+"""
 
 # 4b. TrimGalore on the single-end read (same upstream TRIMGALORE module:
 #     the read is renamed to <sample>.fastq.gz, the R2-side clipping args
@@ -661,14 +859,23 @@ optional = "any"
 output = [
     "{config.out_dir}/trimgalore/{sample}_trimmed.fq.gz",
     "{config.out_dir}/trimgalore/logs/{sample}.fastq.gz_trimming_report.txt",
+    "{config.out_dir}/trimgalore/logs/{sample}.fastq.gz_trimming_report.json",
+    "{config.out_dir}/fastqc/{sample}_raw_fastqc.html",
+    "{config.out_dir}/fastqc/zips/{sample}_raw_fastqc.zip",
     "{config.out_dir}/trimgalore/fastqc/{sample}_trimmed_fastqc.html",
     "{config.out_dir}/trimgalore/fastqc/zips/{sample}_trimmed_fastqc.zip",
 ]
-description = "Trim adapters with TrimGalore (single-end, --fastqc)"
-when = "config.single_end_mode && {meta.endedness} == 'SE' && !config.skip_trimming"
+description = "Trim adapters with TrimGalore (single-end, raw + trimmed FastQC)"
+when = "config.single_end_mode && {meta.endedness} == 'SE' && !config.skip_trimming && !config.skip_fastqc"
 shell = """
-args="--fastqc"
+args=""
+fastqc_args=""
+if [ "{config.skip_fastqc}" != "true" ]; then
+    args="$args --fastqc_raw --fastqc"
+    fastqc_args="-t {threads}"
+fi
 [ "{config.rrbs}" = "true" ] && args="$args --rrbs"
+[ "{config.rrbs}" = "true" ] && [ "{config.non_directional}" = "true" ] && args="$args --non_directional"
 [ {config.nextseq_trim} -gt 0 ] && args="$args --nextseq {config.nextseq_trim}"
 [ {config.length_trim} -gt 0 ] && args="$args --length {config.length_trim}"
 # 5' clipping R1 (upstream: clip_r1 > 0, else library preset); the R2-side
@@ -708,48 +915,215 @@ r1="{input[0]}"
 ln -sf "$r1" {sample}.fastq.gz
 trim_galore \\
     $args \\
+    ${fastqc_args:+--fastqc_args "$fastqc_args"} \\
     --cores $cores \\
     --gzip \\
     {sample}.fastq.gz
-mv {sample}_trimmed.fq.gz {output[0]}
-mv {sample}.fastq.gz_trimming_report.txt {output[1]}
-mv {sample}_trimmed_fastqc.html {output[2]}
-mv {sample}_trimmed_fastqc.zip {output[3]}
+mv {sample}_trimmed.fq.gz {config.out_dir}/trimgalore/{sample}_trimmed.fq.gz
+mv {sample}.fastq.gz_trimming_report.txt {config.out_dir}/trimgalore/logs/{sample}.fastq.gz_trimming_report.txt
+mv {sample}.fastq.gz_trimming_report.json {config.out_dir}/trimgalore/logs/{sample}.fastq.gz_trimming_report.json
+if [ "{config.skip_fastqc}" != "true" ]; then
+    mv {sample}_raw_fastqc.html {config.out_dir}/fastqc/{sample}_raw_fastqc.html
+    mv {sample}_raw_fastqc.zip {config.out_dir}/fastqc/zips/{sample}_raw_fastqc.zip
+    mv {sample}_trimmed_fastqc.html {config.out_dir}/trimgalore/fastqc/{sample}_trimmed_fastqc.html
+    mv {sample}_trimmed_fastqc.zip {config.out_dir}/trimgalore/fastqc/zips/{sample}_trimmed_fastqc.zip
+fi
 """
 
 [rules.resources]
 threads = 12
-memory = "72G"
+memory = "4G"
 time_limit = "16h"
 
 [rules.environment]
 conda = "envs/trimgalore.yaml"
 
+# 4b2. Single-end Trim Galore without FastQC (--skip_fastqc); same shell and
+#      resources as 4b, only the read/report outputs.
+[[rules]]
+name = "trimgalore_se_nofastqc"
+extends = "trimgalore_se"
+input = [
+    # Concatenated R1 — exists only for multi-pair samples (see cat_fastq)
+    "{config.out_dir}/fastq/{sample}_R1.fastq.gz",
+    # Raw R1 — the single-pair pass-through
+    "{config.raw_dir}/{sample}_R1.fastq.gz",
+]
+optional = "any"
+output = [
+    "{config.out_dir}/trimgalore/{sample}_trimmed.fq.gz",
+    "{config.out_dir}/trimgalore/logs/{sample}.fastq.gz_trimming_report.txt",
+    "{config.out_dir}/trimgalore/logs/{sample}.fastq.gz_trimming_report.json",
+]
+description = "Trim adapters with TrimGalore (single-end, --skip_fastqc)"
+when = "config.single_end_mode && {meta.endedness} == 'SE' && !config.skip_trimming && config.skip_fastqc"
+shell = """
+args=""
+fastqc_args=""
+if [ "{config.skip_fastqc}" != "true" ]; then
+    args="$args --fastqc_raw --fastqc"
+    fastqc_args="-t {threads}"
+fi
+[ "{config.rrbs}" = "true" ] && args="$args --rrbs"
+[ "{config.rrbs}" = "true" ] && [ "{config.non_directional}" = "true" ] && args="$args --non_directional"
+[ {config.nextseq_trim} -gt 0 ] && args="$args --nextseq {config.nextseq_trim}"
+[ {config.length_trim} -gt 0 ] && args="$args --length {config.length_trim}"
+# 5' clipping R1 (upstream: clip_r1 > 0, else library preset); the R2-side
+# clipping args are paired-end only, exactly like the upstream module
+if [ {config.clip_r1} -gt 0 ]; then
+    args="$args --clip_r1 {config.clip_r1}"
+elif [ "{config.skip_trimming_presets}" != "true" ]; then
+    if [ "{config.pbat}" = "true" ]; then
+        args="$args --clip_r1 8"
+    elif [ "{config.single_cell}" = "true" ]; then
+        args="$args --clip_r1 6"
+    elif [ "{config.accel}" = "true" ] || [ "{config.zymo}" = "true" ] || [ "{config.em_seq}" = "true" ]; then
+        args="$args --clip_r1 10"
+    fi
+fi
+# 3' clipping R1
+if [ {config.three_prime_clip_r1} -gt 0 ]; then
+    args="$args --three_prime_clip_r1 {config.three_prime_clip_r1}"
+elif [ "{config.skip_trimming_presets}" != "true" ]; then
+    if [ "{config.pbat}" = "true" ]; then
+        args="$args --three_prime_clip_r1 8"
+    elif [ "{config.single_cell}" = "true" ]; then
+        args="$args --three_prime_clip_r1 6"
+    elif [ "{config.accel}" = "true" ] || [ "{config.zymo}" = "true" ] || [ "{config.em_seq}" = "true" ]; then
+        args="$args --three_prime_clip_r1 10"
+    fi
+fi
+# Upstream cores = cpus - 3 (single-end), clamped to [1, 8]; cpus = 12 -> 8
+cores=$(({threads} - 3))
+[ $cores -lt 1 ] && cores=1
+[ $cores -gt 8 ] && cores=8
+# Use the concatenated read when it exists (multi-pair sample), else the raw
+# read (the single-pair pass-through), like the paired-end rule.
+r1="{input[0]}"
+[ ! -f "$r1" ] && r1="{input[1]}"
+# Soft-link to the original fastq for consistent naming in MultiQC
+ln -sf "$r1" {sample}.fastq.gz
+trim_galore \\
+    $args \\
+    ${fastqc_args:+--fastqc_args "$fastqc_args"} \\
+    --cores $cores \\
+    --gzip \\
+    {sample}.fastq.gz
+mv {sample}_trimmed.fq.gz {config.out_dir}/trimgalore/{sample}_trimmed.fq.gz
+mv {sample}.fastq.gz_trimming_report.txt {config.out_dir}/trimgalore/logs/{sample}.fastq.gz_trimming_report.txt
+mv {sample}.fastq.gz_trimming_report.json {config.out_dir}/trimgalore/logs/{sample}.fastq.gz_trimming_report.json
+if [ "{config.skip_fastqc}" != "true" ]; then
+    mv {sample}_raw_fastqc.html {config.out_dir}/fastqc/{sample}_raw_fastqc.html
+    mv {sample}_raw_fastqc.zip {config.out_dir}/fastqc/zips/{sample}_raw_fastqc.zip
+    mv {sample}_trimmed_fastqc.html {config.out_dir}/trimgalore/fastqc/{sample}_trimmed_fastqc.html
+    mv {sample}_trimmed_fastqc.zip {config.out_dir}/trimgalore/fastqc/zips/{sample}_trimmed_fastqc.zip
+fi
+"""
+
 # ---------------------------------------------------------------------------
 # 5. Alignment (upstream: BISMARK_ALIGN / BWAMETH_ALIGN / BWA_MEM)
 # ---------------------------------------------------------------------------
 # 5a. Bismark alignment (upstream: BISMARK_ALIGN, label process_high,
-#     time override 8d). --bowtie2 by default, --hisat2 for bismark_hisat
-#     (with --known-splicesite-infile when known_splices is set, materialized
-#     to a temp file instead of a process substitution).
+#     time override 8d, memory override 32G). --bowtie2 by default, --hisat2
+#     for bismark_hisat (with --known-splicesite-infile when known_splices is
+#     set, materialized to a temp file instead of a process substitution).
+#     Upstream 5.0.0 threading: one Bowtie 2 instance with -p = cpus/2 per
+#     strand (combined index: one instance with all cpus) instead of the
+#     --multicore fork model; HISAT2 gets an explicit thread count (its
+#     output depends on -p). Combined-index alignment kicks in when
+#     config.combined_index allows it and the index carries the Combined set.
+#     Without trimming, the raw/concatenated pair is staged as the canonical
+#     trimmed name so Bismark's output names stay stable.
 [[rules]]
 name = "bismark_align"
 input = [
+    # Trimmed pair (skip_trimming = false)
     "{config.out_dir}/trimgalore/{sample}_1_val_1.fq.gz",
     "{config.out_dir}/trimgalore/{sample}_2_val_2.fq.gz",
+    # Raw pair — the skip_trimming fallback (single-pair pass-through)
+    "{config.raw_dir}/{sample}_R1.fastq.gz",
+    "{config.raw_dir}/{sample}_R2.fastq.gz",
+    # Concatenated pair — the skip_trimming fallback for multi-pair samples
+    "{config.out_dir}/fastq/{sample}_R1.fastq.gz",
+    "{config.out_dir}/fastq/{sample}_R2.fastq.gz",
     "refs/BismarkIndex",
 ]
+optional = "any"
 output = [
     "{config.out_dir}/bismark/alignments/{sample}_1_val_1_bismark_bt2_pe.bam",
     "{config.out_dir}/bismark/alignments/logs/{sample}_1_val_1_bismark_bt2_PE_report.txt",
 ]
-description = "Align trimmed reads with Bismark (bowtie2 by default, hisat2 for bismark_hisat, paired-end)"
+description = "Align reads with Bismark (bowtie2 by default, hisat2 for bismark_hisat, paired-end)"
 when = "(config.aligner == \"bismark\" || config.aligner == \"bismark_hisat\") && {meta.endedness} != 'SE'"
 depends_on = ["bismark_genomepreparation", "bismark_untar"]
 shell = """
+# ---------------------------------------------------------------- reads
+# Use the trimmed pair; otherwise the concatenated raw pair (multi-pair
+# sample); otherwise the raw pair. Stage non-trimmed reads as the canonical
+# trimmed names so Bismark's output names (and the downstream DAG) are
+# unchanged with skip_trimming.
+r1="{input[0]}"; r2="{input[1]}"
+if [ ! -f "$r1" ] || [ ! -f "$r2" ]; then
+    if [ -f "{input[4]}" ] && [ -f "{input[5]}" ]; then
+        r1="{input[4]}"; r2="{input[5]}"
+    else
+        r1="{input[2]}"; r2="{input[3]}"
+    fi
+    ln -sf "$r1" {sample}_1_val_1.fq.gz
+    ln -sf "$r2" {sample}_2_val_2.fq.gz
+    r1={sample}_1_val_1.fq.gz
+    r2={sample}_2_val_2.fq.gz
+fi
+# ------------------------------------------------- combined CT+GA index
+# Mirrors upstream combinedIndexFlag(): auto (default) uses the combined set
+# when present, true requires it, false never does; local_alignment disables.
+combined_mode=false
+if [ "{config.combined_index}" != "false" ] && [ "{config.local_alignment}" != "true" ]; then
+    have_combined=false
+    if [ -d refs/BismarkIndex/Bisulfite_Genome/Combined ]; then
+        if [ "{config.aligner}" = "bismark_hisat" ]; then
+            for ext in ht2 ht2l; do
+                have_one=true
+                for i in 1 2 3 4 5 6 7 8; do
+                    [ -f "refs/BismarkIndex/Bisulfite_Genome/Combined/BS_combined.$i.$ext" ] || have_one=false
+                done
+                [ "$have_one" = true ] && have_combined=true
+            done
+        else
+            for ext in bt2 bt2l; do
+                have_one=true
+                for i in 1 2 3 4 rev.1 rev.2; do
+                    [ -f "refs/BismarkIndex/Bisulfite_Genome/Combined/BS_combined.$i.$ext" ] || have_one=false
+                done
+                [ "$have_one" = true ] && have_combined=true
+            done
+        fi
+    fi
+    if [ "$have_combined" = true ]; then
+        combined_mode=true
+    elif [ "{config.combined_index}" = "true" ]; then
+        echo "error: config.combined_index = true but refs/BismarkIndex has no complete Bisulfite_Genome/Combined/ set; build it with bismark_genome_preparation --combined_genome or use combined_index = \\"auto\\"" >&2
+        exit 1
+    else
+        echo "warning: refs/BismarkIndex has no complete Bisulfite_Genome/Combined/ set; aligning per strand" >&2
+    fi
+fi
+# ---------------------------------------------------------------- args
 args=""
+non_directional=false
+if [ "{config.single_cell}" = "true" ] || [ "{config.non_directional}" = "true" ] || [ "{config.zymo}" = "true" ]; then
+    non_directional=true
+fi
 if [ "{config.aligner}" = "bismark_hisat" ]; then
-    args="--hisat2"
+    # HISAT2 output depends on -p (upstream: 12 combined, 3 non-directional,
+    # otherwise 6, across the strand instances)
+    hisat2_threads=6
+    if [ "$combined_mode" = true ]; then
+        hisat2_threads=12
+    elif [ "$non_directional" = true ]; then
+        hisat2_threads=3
+    fi
+    args="--hisat2 -p $hisat2_threads"
 else
     args="--bowtie2"
 fi
@@ -760,8 +1134,12 @@ if [ "{config.aligner}" = "bismark_hisat" ] && [ -n "{config.known_splices}" ]; 
     args="$args --known-splicesite-infile known_splices.txt"
 fi
 [ "{config.pbat}" = "true" ] && args="$args --pbat"
-if [ "{config.single_cell}" = "true" ] || [ "{config.non_directional}" = "true" ] || [ "{config.zymo}" = "true" ]; then
-    args="$args --non_directional"
+[ "$non_directional" = true ] && args="$args --non_directional"
+if [ "$combined_mode" = true ]; then
+    args="$args --combined_index"
+    # Combined index is one both-strands pass; non-directional runs it
+    # sequentially (upstream --combined_index_sequential)
+    [ "$non_directional" = true ] && args="$args --combined_index_sequential"
 fi
 [ "{config.unmapped}" = "true" ] && args="$args --unmapped"
 [ "{config.relax_mismatches}" = "true" ] && args="$args --score_min L,0,-{config.num_mismatches}"
@@ -772,20 +1150,25 @@ if [ -n "{config.maxins}" ]; then
 elif [ "{config.em_seq}" = "true" ]; then
     args="$args --maxins 1000"
 fi
-# Upstream --multicore: ccore = min(cpus/3, mem/13GB); rule memory = 72G -> 5
-ccore=$(({threads} / 3))
-[ $ccore -gt 5 ] && ccore=5
-if [ $ccore -gt 1 ]; then
-    args="$args --multicore $ccore"
+# Bowtie 2: per-strand alignment runs two instances (4 for non-directional),
+# combined index one; -p = cpus / n_instances, omitted below 2.
+if [ "{config.aligner}" != "bismark_hisat" ]; then
+    n_instances=2
+    if [ "$combined_mode" = true ]; then
+        n_instances=1
+    elif [ "$non_directional" = true ]; then
+        n_instances=4
+    fi
+    pthreads=$(({threads} / n_instances))
+    [ $pthreads -ge 2 ] && args="$args -p $pthreads"
 fi
 bismark \\
-    -1 {input[0]} \\
-    -2 {input[1]} \\
-    --genome {input[2]} \\
+    -1 "$r1" \\
+    -2 "$r2" \\
+    --genome {input[6]} \\
     --bam \\
     $args
-# bismark_hisat names its outputs with a _bismark_hisat2_ infix (live-verified
-# on bismark 0.24.x: S1_1_val_1_bismark_hisat2_pe.bam); the port
+# bismark_hisat names its outputs with a _bismark_hisat2_ infix; the port
 # renames them to the canonical bt2-style names so the shared downstream
 # chain works unchanged (cosmetic deviation).
 if [ "{config.aligner}" = "bismark_hisat" ]; then
@@ -799,7 +1182,7 @@ fi
 
 [rules.resources]
 threads = 12
-memory = "72G"
+memory = "32G"
 time_limit = "192h"
 
 [rules.environment]
@@ -808,24 +1191,86 @@ conda = "envs/bismark.yaml"
 # 5a2. Bismark alignment of the single-end read (same upstream BISMARK_ALIGN
 #      module: reads passed positionally, no --minins/--maxins — the
 #      upstream config gates them on !single_end — and the upstream
-#      _bismark_bt2_SE_report.txt naming)
+#      _bismark_bt2_SE_report.txt naming). Same combined-index and -p logic
+#      as the paired-end rule; the raw R1 is staged as the canonical trimmed
+#      name when trimming is skipped.
 [[rules]]
 name = "bismark_align_se"
 input = [
+    # Trimmed read (skip_trimming = false)
     "{config.out_dir}/trimgalore/{sample}_trimmed.fq.gz",
+    # Raw R1 — the skip_trimming fallback (single-pair pass-through)
+    "{config.raw_dir}/{sample}_R1.fastq.gz",
+    # Concatenated R1 — the skip_trimming fallback for multi-pair samples
+    "{config.out_dir}/fastq/{sample}_R1.fastq.gz",
     "refs/BismarkIndex",
 ]
+optional = "any"
 output = [
     "{config.out_dir}/bismark/alignments/{sample}_trimmed_bismark_bt2.bam",
     "{config.out_dir}/bismark/alignments/logs/{sample}_trimmed_bismark_bt2_SE_report.txt",
 ]
-description = "Align the trimmed single-end read with Bismark (bowtie2 by default, hisat2 for bismark_hisat)"
+description = "Align the single-end read with Bismark (bowtie2 by default, hisat2 for bismark_hisat)"
 when = "config.single_end_mode && {meta.endedness} == 'SE' && (config.aligner == \"bismark\" || config.aligner == \"bismark_hisat\")"
 depends_on = ["bismark_genomepreparation", "bismark_untar"]
 shell = """
+# ---------------------------------------------------------------- reads
+r1="{input[0]}"
+if [ ! -f "$r1" ]; then
+    if [ -f "{input[2]}" ]; then
+        r1="{input[2]}"
+    else
+        r1="{input[1]}"
+    fi
+    ln -sf "$r1" {sample}_trimmed.fq.gz
+    r1={sample}_trimmed.fq.gz
+fi
+# ------------------------------------------------- combined CT+GA index
+combined_mode=false
+if [ "{config.combined_index}" != "false" ] && [ "{config.local_alignment}" != "true" ]; then
+    have_combined=false
+    if [ -d refs/BismarkIndex/Bisulfite_Genome/Combined ]; then
+        if [ "{config.aligner}" = "bismark_hisat" ]; then
+            for ext in ht2 ht2l; do
+                have_one=true
+                for i in 1 2 3 4 5 6 7 8; do
+                    [ -f "refs/BismarkIndex/Bisulfite_Genome/Combined/BS_combined.$i.$ext" ] || have_one=false
+                done
+                [ "$have_one" = true ] && have_combined=true
+            done
+        else
+            for ext in bt2 bt2l; do
+                have_one=true
+                for i in 1 2 3 4 rev.1 rev.2; do
+                    [ -f "refs/BismarkIndex/Bisulfite_Genome/Combined/BS_combined.$i.$ext" ] || have_one=false
+                done
+                [ "$have_one" = true ] && have_combined=true
+            done
+        fi
+    fi
+    if [ "$have_combined" = true ]; then
+        combined_mode=true
+    elif [ "{config.combined_index}" = "true" ]; then
+        echo "error: config.combined_index = true but refs/BismarkIndex has no complete Bisulfite_Genome/Combined/ set; build it with bismark_genome_preparation --combined_genome or use combined_index = \\"auto\\"" >&2
+        exit 1
+    else
+        echo "warning: refs/BismarkIndex has no complete Bisulfite_Genome/Combined/ set; aligning per strand" >&2
+    fi
+fi
+# ---------------------------------------------------------------- args
 args=""
+non_directional=false
+if [ "{config.single_cell}" = "true" ] || [ "{config.non_directional}" = "true" ] || [ "{config.zymo}" = "true" ]; then
+    non_directional=true
+fi
 if [ "{config.aligner}" = "bismark_hisat" ]; then
-    args="--hisat2"
+    hisat2_threads=6
+    if [ "$combined_mode" = true ]; then
+        hisat2_threads=12
+    elif [ "$non_directional" = true ]; then
+        hisat2_threads=3
+    fi
+    args="--hisat2 -p $hisat2_threads"
 else
     args="--bowtie2"
 fi
@@ -836,22 +1281,28 @@ if [ "{config.aligner}" = "bismark_hisat" ] && [ -n "{config.known_splices}" ]; 
     args="$args --known-splicesite-infile known_splices.txt"
 fi
 [ "{config.pbat}" = "true" ] && args="$args --pbat"
-if [ "{config.single_cell}" = "true" ] || [ "{config.non_directional}" = "true" ] || [ "{config.zymo}" = "true" ]; then
-    args="$args --non_directional"
+[ "$non_directional" = true ] && args="$args --non_directional"
+if [ "$combined_mode" = true ]; then
+    args="$args --combined_index"
+    [ "$non_directional" = true ] && args="$args --combined_index_sequential"
 fi
 [ "{config.unmapped}" = "true" ] && args="$args --unmapped"
 [ "{config.relax_mismatches}" = "true" ] && args="$args --score_min L,0,-{config.num_mismatches}"
 [ "{config.local_alignment}" = "true" ] && args="$args --local"
 # No --minins/--maxins for single-end (upstream: !meta.single_end && params.*)
-# Upstream --multicore: ccore = min(cpus/3, mem/13GB); rule memory = 72G -> 5
-ccore=$(({threads} / 3))
-[ $ccore -gt 5 ] && ccore=5
-if [ $ccore -gt 1 ]; then
-    args="$args --multicore $ccore"
+if [ "{config.aligner}" != "bismark_hisat" ]; then
+    n_instances=2
+    if [ "$combined_mode" = true ]; then
+        n_instances=1
+    elif [ "$non_directional" = true ]; then
+        n_instances=4
+    fi
+    pthreads=$(({threads} / n_instances))
+    [ $pthreads -ge 2 ] && args="$args -p $pthreads"
 fi
 bismark \\
-    {input[0]} \\
-    --genome {input[1]} \\
+    "$r1" \\
+    --genome {input[3]} \\
     --bam \\
     $args
 # bismark_hisat names its outputs with a _bismark_hisat2_ infix; the port
@@ -868,27 +1319,35 @@ fi
 
 [rules.resources]
 threads = 12
-memory = "72G"
+memory = "32G"
 time_limit = "192h"
 
 [rules.environment]
 conda = "envs/bismark.yaml"
 
 # 5b. bwameth alignment (upstream: BWAMETH_ALIGN, label process_high,
-#     time override 6d; active on the bwameth branch).
+#     time override 6d; active on the bwameth branch). Upstream 5.0.0 builds
+#     a task-local directory of symlinks instead of writing the FASTA link
+#     into the shared index (which concurrent tasks may share/read-only).
+#     Reads fall back to the raw/concatenated pair with skip_trimming.
 [[rules]]
 name = "bwameth_align"
 input = [
-    # Paired-end trimmed pair (index 0/1) or the single-end trimmed read
-    # (index 2) — selected per sample by its metadata row
+    # Trimmed pair (0/1) or single-end trimmed read (2)
     "{config.out_dir}/trimgalore/{sample}_1_val_1.fq.gz",
     "{config.out_dir}/trimgalore/{sample}_2_val_2.fq.gz",
     "{config.out_dir}/trimgalore/{sample}_trimmed.fq.gz",
+    # Raw fallbacks (skip_trimming): pair 3/4, R1 5
+    "{config.raw_dir}/{sample}_R1.fastq.gz",
+    "{config.raw_dir}/{sample}_R2.fastq.gz",
+    # Concatenated fallbacks (skip_trimming, multi-pair): pair 6/7, R1 8
+    "{config.out_dir}/fastq/{sample}_R1.fastq.gz",
+    "{config.out_dir}/fastq/{sample}_R2.fastq.gz",
     "refs/BwamethIndex",
 ]
 optional = "any"
 output = ["{config.out_dir}/bwameth/alignments/{sample}.bam"]
-description = "Align trimmed reads with bwameth (bwa-meth, paired-end or single-end)"
+description = "Align reads with bwameth (bwa-meth, paired-end or single-end)"
 when = "config.aligner == \"bwameth\""
 depends_on = ["bwameth_index"]
 shell = """
@@ -897,14 +1356,41 @@ fa=$(basename {config.fasta})
 if [[ {config.fasta} == *.gz ]]; then
     fa=reference.fa
 fi
-# Upstream re-creates the fasta symlink inside the index dir before aligning
-ln -sf "$PWD"/{config.fasta} "refs/BwamethIndex/$fa"
-# Single-end samples (upstream meta.single_end) pass one read positionally
-reads="{input[0]} {input[1]}"
-[ "{meta.endedness}" = "SE" ] && reads="{input[2]}"
+# Task-local reference dir of symlinks (upstream 5.0.0): never write into the
+# shared index directory.
+mkdir -p bwameth_ref
+for f in refs/BwamethIndex/*; do
+    ln -s "../$f" "bwameth_ref/$(basename "$f")"
+done
+# The FASTA may be configured as a relative or an absolute path; make the
+# symlink absolute either way.
+case "{config.fasta}" in
+    /*) fasta_abs="{config.fasta}" ;;
+    *)  fasta_abs="$PWD/{config.fasta}" ;;
+esac
+ln -sf "$fasta_abs" "bwameth_ref/$fa"
+# Reads: trimmed, else concatenated (multi-pair), else raw. Single-end
+# samples (upstream meta.single_end) pass one read positionally.
+if [ "{meta.endedness}" = "SE" ]; then
+    r1="{input[2]}"
+    if [ ! -f "$r1" ]; then
+        if [ -f "{input[5]}" ]; then r1="{input[5]}"; else r1="{input[3]}"; fi
+    fi
+    reads="$r1"
+else
+    r1="{input[0]}"; r2="{input[1]}"
+    if [ ! -f "$r1" ] || [ ! -f "$r2" ]; then
+        if [ -f "{input[5]}" ] && [ -f "{input[6]}" ]; then
+            r1="{input[5]}"; r2="{input[6]}"
+        else
+            r1="{input[3]}"; r2="{input[4]}"
+        fi
+    fi
+    reads="$r1 $r2"
+fi
 bwameth.py \\
     -t {threads} \\
-    --reference "refs/BwamethIndex/$fa" \\
+    --reference "bwameth_ref/$fa" \\
     $reads \\
     | samtools view -@ {threads} -bhS -o {sample}.bam -
 mv {sample}.bam {output[0]}
@@ -921,26 +1407,46 @@ conda = "envs/bwameth.yaml"
 # 5c. BWA-MEM alignment + sort (upstream: BWA_MEM with sort_bam=true, label
 #     process_high; active on the bwamem branch). Upstream finds the index
 #     prefix by globbing *.amb; the port does the same inside refs/BwaMemIndex.
+#     Reads fall back to the raw/concatenated pair with skip_trimming.
 [[rules]]
 name = "bwa_mem"
 input = [
-    # Paired-end trimmed pair (index 0/1) or the single-end trimmed read
-    # (index 2) — selected per sample by its metadata row
+    # Trimmed pair (0/1) or single-end trimmed read (2)
     "{config.out_dir}/trimgalore/{sample}_1_val_1.fq.gz",
     "{config.out_dir}/trimgalore/{sample}_2_val_2.fq.gz",
     "{config.out_dir}/trimgalore/{sample}_trimmed.fq.gz",
+    # Raw fallbacks (skip_trimming): pair 3/4, R1 5
+    "{config.raw_dir}/{sample}_R1.fastq.gz",
+    "{config.raw_dir}/{sample}_R2.fastq.gz",
+    # Concatenated fallbacks (skip_trimming, multi-pair): pair 6/7, R1 8
+    "{config.out_dir}/fastq/{sample}_R1.fastq.gz",
+    "{config.out_dir}/fastq/{sample}_R2.fastq.gz",
     "refs/BwaMemIndex",
 ]
 optional = "any"
 output = ["{config.out_dir}/bwamem/alignments/{sample}.bam"]
-description = "Align trimmed reads with BWA-MEM and sort (upstream BWA_MEM, paired-end or single-end)"
+description = "Align reads with BWA-MEM and sort (upstream BWA_MEM, paired-end or single-end)"
 when = "config.aligner == \"bwamem\""
 depends_on = ["bwa_index"]
 shell = """
 INDEX=$(find -L refs/BwaMemIndex -name "*.amb" | sed 's/\\.amb$//')
-# Single-end samples (upstream meta.single_end) pass one read positionally
-reads="{input[0]} {input[1]}"
-[ "{meta.endedness}" = "SE" ] && reads="{input[2]}"
+if [ "{meta.endedness}" = "SE" ]; then
+    r1="{input[2]}"
+    if [ ! -f "$r1" ]; then
+        if [ -f "{input[5]}" ]; then r1="{input[5]}"; else r1="{input[3]}"; fi
+    fi
+    reads="$r1"
+else
+    r1="{input[0]}"; r2="{input[1]}"
+    if [ ! -f "$r1" ] || [ ! -f "$r2" ]; then
+        if [ -f "{input[5]}" ] && [ -f "{input[6]}" ]; then
+            r1="{input[5]}"; r2="{input[6]}"
+        else
+            r1="{input[3]}"; r2="{input[4]}"
+        fi
+    fi
+    reads="$r1 $r2"
+fi
 bwa mem \\
     -t {threads} \\
     "$INDEX" \\
@@ -1092,7 +1598,7 @@ mv {sample}.flagstat {output[0]}
 """
 
 [rules.resources]
-threads = 1
+threads = 4
 memory = "6G"
 time_limit = "4h"
 
@@ -1155,8 +1661,9 @@ conda = "envs/samtools.yaml"
 #    PICARD_ADDORREPLACEREADGROUPS)
 # ---------------------------------------------------------------------------
 # 7a. Deduplicate bismark alignments (upstream: BISMARK_DEDUPLICATE, label
-#     process_high, time override 2d). Skipped when --skip_deduplication or
-#     --rrbs, exactly like upstream.
+#     process_high, time override 2d; 5.0.0 runs --parallel min(cpus, 8) for
+#     the BGZF decode/encode). Skipped when --skip_deduplication or --rrbs,
+#     exactly like upstream.
 [[rules]]
 name = "bismark_deduplicate"
 input = ["{config.out_dir}/bismark/alignments/{sample}_1_val_1_bismark_bt2_pe.bam"]
@@ -1167,7 +1674,10 @@ output = [
 description = "Remove PCR duplicates with deduplicate_bismark (paired-end)"
 when = "!config.skip_deduplication && !config.rrbs && (config.aligner == \"bismark\" || config.aligner == \"bismark_hisat\") && {meta.endedness} != 'SE'"
 shell = """
+pthreads={threads}
+[ $pthreads -gt 8 ] && pthreads=8
 deduplicate_bismark \\
+    --parallel $pthreads \\
     -p \\
     --bam {input[0]}
 mv {sample}_1_val_1_bismark_bt2_pe.deduplicated.bam {output[0]}
@@ -1195,7 +1705,10 @@ output = [
 description = "Remove PCR duplicates with deduplicate_bismark (single-end)"
 when = "config.single_end_mode && {meta.endedness} == 'SE' && !config.skip_deduplication && !config.rrbs && (config.aligner == \"bismark\" || config.aligner == \"bismark_hisat\")"
 shell = """
+pthreads={threads}
+[ $pthreads -gt 8 ] && pthreads=8
 deduplicate_bismark \\
+    --parallel $pthreads \\
     -s \\
     --bam {input[0]}
 mv {sample}_trimmed_bismark_bt2.deduplicated.bam {output[0]}
@@ -1221,7 +1734,7 @@ input = [
 ]
 output = [
     "{config.out_dir}/bwameth/deduplicated/{sample}.markdup.sorted.bam",
-    "{config.out_dir}/bwameth/deduplicated/picard_metrics/{sample}.markdup.sorted.MarkDuplicates.metrics.txt",
+    "{config.out_dir}/bwameth/deduplicated/picard_metrics/{sample}.markdup.sorted.metrics.txt",
 ]
 description = "Mark duplicates in the bwameth alignments with Picard MarkDuplicates"
 when = "config.aligner == \"bwameth\" && !config.skip_deduplication && !config.rrbs"
@@ -1237,9 +1750,9 @@ picard \\
     --INPUT {input[0]} \\
     --OUTPUT {sample}.markdup.sorted.bam \\
     --REFERENCE_SEQUENCE refs/FastaRef/reference.fa \\
-    --METRICS_FILE {sample}.markdup.sorted.MarkDuplicates.metrics.txt
+    --METRICS_FILE {sample}.markdup.sorted.metrics.txt
 mv {sample}.markdup.sorted.bam {output[0]}
-mv {sample}.markdup.sorted.MarkDuplicates.metrics.txt {output[1]}
+mv {sample}.markdup.sorted.metrics.txt {output[1]}
 """
 
 [rules.resources]
@@ -1318,7 +1831,7 @@ input = [
 ]
 output = [
     "{config.out_dir}/bwamem/deduplicated/{sample}.markdup.sorted.bam",
-    "{config.out_dir}/bwamem/deduplicated/picard_metrics/{sample}.markdup.sorted.MarkDuplicates.metrics.txt",
+    "{config.out_dir}/bwamem/deduplicated/picard_metrics/{sample}.markdup.sorted.metrics.txt",
 ]
 description = "Mark duplicates in the bwamem alignments with Picard MarkDuplicates"
 when = "config.aligner == \"bwamem\" && !config.skip_deduplication"
@@ -1334,9 +1847,9 @@ picard \\
     --INPUT {input[0]} \\
     --OUTPUT {sample}.markdup.sorted.bam \\
     --REFERENCE_SEQUENCE refs/FastaRef/reference.fa \\
-    --METRICS_FILE {sample}.markdup.sorted.MarkDuplicates.metrics.txt
+    --METRICS_FILE {sample}.markdup.sorted.metrics.txt
 mv {sample}.markdup.sorted.bam {output[0]}
-mv {sample}.markdup.sorted.MarkDuplicates.metrics.txt {output[1]}
+mv {sample}.markdup.sorted.metrics.txt {output[1]}
 """
 
 [rules.resources]
@@ -1375,23 +1888,38 @@ conda = "envs/samtools.yaml"
 #    BAM_METHYLDACKEL)
 # ---------------------------------------------------------------------------
 # 8a. Bismark methylation extraction (upstream: BISMARK_METHYLATIONEXTRACTOR,
-#     label process_high, time override 1d; input = the deduplicated BAM,
-#     like upstream)
+#     label process_medium (6 CPUs / 36G / 8h) with a 1d time override;
+#     input = the deduplicated BAM, like upstream). Upstream 5.0.0 no longer
+#     passes --multicore/--buffer_size. The R2 ignore defaults are estimated
+#     like upstream: an R2 end Trim Galore already handles (clip_r2 /
+#     three_prime_clip_r2, a trimmed preset, --rrbs) gets no extra ignore.
+#     Split per-strand calls are the upstream default; the --comprehensive
+#     variant below produces the merged files instead.
 [[rules]]
 name = "bismark_methylationextractor"
 input = ["{config.out_dir}/bismark/deduplicated/{sample}_1_val_1_bismark_bt2_pe.deduplicated.bam"]
 output = [
     "{config.out_dir}/bismark/methylation_calls/bedGraph/{sample}_1_val_1_bismark_bt2_pe.deduplicated.bedGraph.gz",
-    "{config.out_dir}/bismark/methylation_calls/methylation_calls/{sample}_1_val_1_bismark_bt2_pe.deduplicated_CpG.txt.gz",
-    "{config.out_dir}/bismark/methylation_calls/methylation_calls/{sample}_1_val_1_bismark_bt2_pe.deduplicated_CHG.txt.gz",
-    "{config.out_dir}/bismark/methylation_calls/methylation_calls/{sample}_1_val_1_bismark_bt2_pe.deduplicated_CHH.txt.gz",
+    "{config.out_dir}/bismark/methylation_calls/methylation_calls/CpG_OT_{sample}_1_val_1_bismark_bt2_pe.deduplicated.txt.gz",
+    "{config.out_dir}/bismark/methylation_calls/methylation_calls/CpG_OB_{sample}_1_val_1_bismark_bt2_pe.deduplicated.txt.gz",
+    "{config.out_dir}/bismark/methylation_calls/methylation_calls/CpG_CTOT_{sample}_1_val_1_bismark_bt2_pe.deduplicated.txt.gz",
+    "{config.out_dir}/bismark/methylation_calls/methylation_calls/CpG_CTOB_{sample}_1_val_1_bismark_bt2_pe.deduplicated.txt.gz",
+    "{config.out_dir}/bismark/methylation_calls/methylation_calls/CHG_OT_{sample}_1_val_1_bismark_bt2_pe.deduplicated.txt.gz",
+    "{config.out_dir}/bismark/methylation_calls/methylation_calls/CHG_OB_{sample}_1_val_1_bismark_bt2_pe.deduplicated.txt.gz",
+    "{config.out_dir}/bismark/methylation_calls/methylation_calls/CHG_CTOT_{sample}_1_val_1_bismark_bt2_pe.deduplicated.txt.gz",
+    "{config.out_dir}/bismark/methylation_calls/methylation_calls/CHG_CTOB_{sample}_1_val_1_bismark_bt2_pe.deduplicated.txt.gz",
+    "{config.out_dir}/bismark/methylation_calls/methylation_calls/CHH_OT_{sample}_1_val_1_bismark_bt2_pe.deduplicated.txt.gz",
+    "{config.out_dir}/bismark/methylation_calls/methylation_calls/CHH_OB_{sample}_1_val_1_bismark_bt2_pe.deduplicated.txt.gz",
+    "{config.out_dir}/bismark/methylation_calls/methylation_calls/CHH_CTOT_{sample}_1_val_1_bismark_bt2_pe.deduplicated.txt.gz",
+    "{config.out_dir}/bismark/methylation_calls/methylation_calls/CHH_CTOB_{sample}_1_val_1_bismark_bt2_pe.deduplicated.txt.gz",
     "{config.out_dir}/bismark/methylation_calls/methylation_coverage/{sample}_1_val_1_bismark_bt2_pe.deduplicated.bismark.cov.gz",
     "{config.out_dir}/bismark/methylation_calls/splitting_report/{sample}_1_val_1_bismark_bt2_pe.deduplicated_splitting_report.txt",
     "{config.out_dir}/bismark/methylation_calls/mbias/{sample}_1_val_1_bismark_bt2_pe.deduplicated.M-bias.txt",
 ]
 description = "Extract per-context methylation calls, bedGraph and coverage with bismark_methylation_extractor (paired-end)"
-when = "(config.aligner == \"bismark\" || config.aligner == \"bismark_hisat\") && {meta.endedness} != 'SE'"
+when = "(config.aligner == \"bismark\" || config.aligner == \"bismark_hisat\") && {meta.endedness} != 'SE' && !config.comprehensive"
 shell = """
+prefix={sample}_1_val_1_bismark_bt2_pe.deduplicated
 args=""
 [ "{config.comprehensive}" = "true" ] && args="$args --comprehensive"
 [ -n "{config.meth_cutoff}" ] && args="$args --cutoff {config.meth_cutoff}"
@@ -1403,13 +1931,33 @@ if [ "{config.no_overlap}" = "true" ]; then
 else
     args="$args --include_overlap"
 fi
-[ {config.ignore_r2} -gt 0 ] && args="$args --ignore_r2 {config.ignore_r2}"
-[ {config.ignore_3prime_r2} -gt 0 ] && args="$args --ignore_3prime_r2 {config.ignore_3prime_r2}"
-# Upstream: --multicore when cpus >= 6 (here 12 -> 4); --buffer_size = mem - 2G (72G -> 70G)
-if [ {threads} -ge 6 ]; then
-    args="$args --multicore $(({threads} / 3))"
+# R2 ignore defaults (upstream 5.0.0)
+presets=false
+if [ "{config.skip_trimming_presets}" != "true" ]; then
+    if [ "{config.pbat}" = "true" ] || [ "{config.single_cell}" = "true" ] || [ "{config.zymo}" = "true" ] || [ "{config.em_seq}" = "true" ] || [ "{config.accel}" = "true" ]; then
+        presets=true
+    fi
 fi
-args="$args --buffer_size 70G"
+r2_5p_handled=false
+r2_3p_handled=false
+if [ "{config.skip_trimming}" != "true" ]; then
+    if [ {config.clip_r2} -gt 0 ] || [ "$presets" = true ] || [ "{config.rrbs}" = "true" ]; then
+        r2_5p_handled=true
+    fi
+    if [ {config.three_prime_clip_r2} -gt 0 ] || [ "$presets" = true ] || [ "{config.rrbs}" = "true" ]; then
+        r2_3p_handled=true
+    fi
+fi
+ignore_r2="{config.ignore_r2}"
+if [ -z "$ignore_r2" ]; then
+    if [ "$r2_5p_handled" = true ]; then ignore_r2=0; else ignore_r2=2; fi
+fi
+ignore_3prime_r2="{config.ignore_3prime_r2}"
+if [ -z "$ignore_3prime_r2" ]; then
+    if [ "$r2_3p_handled" = true ]; then ignore_3prime_r2=0; else ignore_3prime_r2=2; fi
+fi
+[ "$ignore_r2" -gt 0 ] && args="$args --ignore_r2 $ignore_r2"
+[ "$ignore_3prime_r2" -gt 0 ] && args="$args --ignore_3prime_r2 $ignore_3prime_r2"
 bismark_methylation_extractor \\
     {input[0]} \\
     --bedGraph \\
@@ -1418,78 +1966,269 @@ bismark_methylation_extractor \\
     --report \\
     -p \\
     $args
-mv {sample}_1_val_1_bismark_bt2_pe.deduplicated.bedGraph.gz {output[0]}
-mv CpG_context_{sample}_1_val_1_bismark_bt2_pe.deduplicated.txt.gz {output[1]}
-mv CHG_context_{sample}_1_val_1_bismark_bt2_pe.deduplicated.txt.gz {output[2]}
-mv CHH_context_{sample}_1_val_1_bismark_bt2_pe.deduplicated.txt.gz {output[3]}
-mv {sample}_1_val_1_bismark_bt2_pe.deduplicated.bismark.cov.gz {output[4]}
-mv {sample}_1_val_1_bismark_bt2_pe.deduplicated_splitting_report.txt {output[5]}
-mv {sample}_1_val_1_bismark_bt2_pe.deduplicated.M-bias.txt {output[6]}
+mv "$prefix".bedGraph.gz {config.out_dir}/bismark/methylation_calls/bedGraph/"$prefix".bedGraph.gz
+mv "$prefix".bismark.cov.gz {config.out_dir}/bismark/methylation_calls/methylation_coverage/"$prefix".bismark.cov.gz
+mv "$prefix"_splitting_report.txt {config.out_dir}/bismark/methylation_calls/splitting_report/"$prefix"_splitting_report.txt
+mv "$prefix".M-bias.txt {config.out_dir}/bismark/methylation_calls/mbias/"$prefix".M-bias.txt
+# Bismark 3.6.0 deletes empty per-context call files. Upstream's *.txt.gz
+# glob simply omits them; oxo-flow validates every declared output, so a
+# missing file becomes an empty gzip placeholder instead.
+move_calls() {
+    if [ -f "$1" ]; then
+        mv "$1" "$2"
+    else
+        printf '' | gzip -c > "$2"
+    fi
+}
+if [ "{config.comprehensive}" = "true" ]; then
+    move_calls "CpG_context_"$prefix".txt.gz" {config.out_dir}/bismark/methylation_calls/methylation_calls/CpG_context_"$prefix".txt.gz
+    move_calls "CHG_context_"$prefix".txt.gz" {config.out_dir}/bismark/methylation_calls/methylation_calls/CHG_context_"$prefix".txt.gz
+    move_calls "CHH_context_"$prefix".txt.gz" {config.out_dir}/bismark/methylation_calls/methylation_calls/CHH_context_"$prefix".txt.gz
+else
+    for ctx in CpG CHG CHH; do
+        for strand in OT OB CTOT CTOB; do
+            move_calls "$ctx"_"$strand"_"$prefix".txt.gz {config.out_dir}/bismark/methylation_calls/methylation_calls/"$ctx"_"$strand"_"$prefix".txt.gz
+        done
+    done
+fi
 """
 
 [rules.resources]
-threads = 12
+threads = 6
 memory = "72G"
 time_limit = "24h"
 
 [rules.environment]
 conda = "envs/bismark.yaml"
 
-# 8a2. Bismark methylation extraction of the single-end deduplicated BAM
-#      (same upstream BISMARK_METHYLATIONEXTRACTOR module: -s instead of -p;
-#      the paired-end-only flags --no_overlap/--include_overlap, --ignore_r2
-#      and --ignore_3prime_r2 are skipped, exactly like the upstream config's
-#      meta.single_end gating)
+# 8a1. Merged (--comprehensive) methylation calls: same run, merged CpG/CHG/CHH
+#      files instead of the per-strand split files.
 [[rules]]
-name = "bismark_methylationextractor_se"
-input = ["{config.out_dir}/bismark/deduplicated/{sample}_trimmed_bismark_bt2.deduplicated.bam"]
+name = "bismark_methylationextractor_comprehensive"
+extends = "bismark_methylationextractor"
+input = ["{config.out_dir}/bismark/deduplicated/{sample}_1_val_1_bismark_bt2_pe.deduplicated.bam"]
 output = [
-    "{config.out_dir}/bismark/methylation_calls/bedGraph/{sample}_trimmed_bismark_bt2.deduplicated.bedGraph.gz",
-    "{config.out_dir}/bismark/methylation_calls/methylation_calls/{sample}_trimmed_bismark_bt2.deduplicated_CpG.txt.gz",
-    "{config.out_dir}/bismark/methylation_calls/methylation_calls/{sample}_trimmed_bismark_bt2.deduplicated_CHG.txt.gz",
-    "{config.out_dir}/bismark/methylation_calls/methylation_calls/{sample}_trimmed_bismark_bt2.deduplicated_CHH.txt.gz",
-    "{config.out_dir}/bismark/methylation_calls/methylation_coverage/{sample}_trimmed_bismark_bt2.deduplicated.bismark.cov.gz",
-    "{config.out_dir}/bismark/methylation_calls/splitting_report/{sample}_trimmed_bismark_bt2.deduplicated_splitting_report.txt",
-    "{config.out_dir}/bismark/methylation_calls/mbias/{sample}_trimmed_bismark_bt2.deduplicated.M-bias.txt",
+    "{config.out_dir}/bismark/methylation_calls/bedGraph/{sample}_1_val_1_bismark_bt2_pe.deduplicated.bedGraph.gz",
+    "{config.out_dir}/bismark/methylation_calls/methylation_calls/CpG_context_{sample}_1_val_1_bismark_bt2_pe.deduplicated.txt.gz",
+    "{config.out_dir}/bismark/methylation_calls/methylation_calls/CHG_context_{sample}_1_val_1_bismark_bt2_pe.deduplicated.txt.gz",
+    "{config.out_dir}/bismark/methylation_calls/methylation_calls/CHH_context_{sample}_1_val_1_bismark_bt2_pe.deduplicated.txt.gz",
+    "{config.out_dir}/bismark/methylation_calls/methylation_coverage/{sample}_1_val_1_bismark_bt2_pe.deduplicated.bismark.cov.gz",
+    "{config.out_dir}/bismark/methylation_calls/splitting_report/{sample}_1_val_1_bismark_bt2_pe.deduplicated_splitting_report.txt",
+    "{config.out_dir}/bismark/methylation_calls/mbias/{sample}_1_val_1_bismark_bt2_pe.deduplicated.M-bias.txt",
 ]
-description = "Extract per-context methylation calls, bedGraph and coverage with bismark_methylation_extractor (single-end)"
-when = "config.single_end_mode && {meta.endedness} == 'SE' && (config.aligner == \"bismark\" || config.aligner == \"bismark_hisat\")"
+description = "Extract merged methylation calls with bismark_methylation_extractor --comprehensive (paired-end)"
+when = "(config.aligner == \"bismark\" || config.aligner == \"bismark_hisat\") && {meta.endedness} != 'SE' && config.comprehensive"
 shell = """
+prefix={sample}_1_val_1_bismark_bt2_pe.deduplicated
 args=""
 [ "{config.comprehensive}" = "true" ] && args="$args --comprehensive"
 [ -n "{config.meth_cutoff}" ] && args="$args --cutoff {config.meth_cutoff}"
 [ "{config.nomeseq}" = "true" ] && args="$args --CX"
 [ {config.ignore_r1} -gt 0 ] && args="$args --ignore {config.ignore_r1}"
 [ {config.ignore_3prime_r1} -gt 0 ] && args="$args --ignore_3prime {config.ignore_3prime_r1}"
-# Upstream: --multicore when cpus >= 6 (here 12 -> 4); --buffer_size = mem - 2G (72G -> 70G)
-if [ {threads} -ge 6 ]; then
-    args="$args --multicore $(({threads} / 3))"
+if [ "{config.no_overlap}" = "true" ]; then
+    args="$args --no_overlap"
+else
+    args="$args --include_overlap"
 fi
-args="$args --buffer_size 70G"
+# R2 ignore defaults (upstream 5.0.0)
+presets=false
+if [ "{config.skip_trimming_presets}" != "true" ]; then
+    if [ "{config.pbat}" = "true" ] || [ "{config.single_cell}" = "true" ] || [ "{config.zymo}" = "true" ] || [ "{config.em_seq}" = "true" ] || [ "{config.accel}" = "true" ]; then
+        presets=true
+    fi
+fi
+r2_5p_handled=false
+r2_3p_handled=false
+if [ "{config.skip_trimming}" != "true" ]; then
+    if [ {config.clip_r2} -gt 0 ] || [ "$presets" = true ] || [ "{config.rrbs}" = "true" ]; then
+        r2_5p_handled=true
+    fi
+    if [ {config.three_prime_clip_r2} -gt 0 ] || [ "$presets" = true ] || [ "{config.rrbs}" = "true" ]; then
+        r2_3p_handled=true
+    fi
+fi
+ignore_r2="{config.ignore_r2}"
+if [ -z "$ignore_r2" ]; then
+    if [ "$r2_5p_handled" = true ]; then ignore_r2=0; else ignore_r2=2; fi
+fi
+ignore_3prime_r2="{config.ignore_3prime_r2}"
+if [ -z "$ignore_3prime_r2" ]; then
+    if [ "$r2_3p_handled" = true ]; then ignore_3prime_r2=0; else ignore_3prime_r2=2; fi
+fi
+[ "$ignore_r2" -gt 0 ] && args="$args --ignore_r2 $ignore_r2"
+[ "$ignore_3prime_r2" -gt 0 ] && args="$args --ignore_3prime_r2 $ignore_3prime_r2"
 bismark_methylation_extractor \\
     {input[0]} \\
     --bedGraph \\
     --counts \\
     --gzip \\
     --report \\
-    -s \\
+    -p \\
     $args
-mv {sample}_trimmed_bismark_bt2.deduplicated.bedGraph.gz {output[0]}
-mv CpG_context_{sample}_trimmed_bismark_bt2.deduplicated.txt.gz {output[1]}
-mv CHG_context_{sample}_trimmed_bismark_bt2.deduplicated.txt.gz {output[2]}
-mv CHH_context_{sample}_trimmed_bismark_bt2.deduplicated.txt.gz {output[3]}
-mv {sample}_trimmed_bismark_bt2.deduplicated.bismark.cov.gz {output[4]}
-mv {sample}_trimmed_bismark_bt2.deduplicated_splitting_report.txt {output[5]}
-mv {sample}_trimmed_bismark_bt2.deduplicated.M-bias.txt {output[6]}
+mv "$prefix".bedGraph.gz {config.out_dir}/bismark/methylation_calls/bedGraph/"$prefix".bedGraph.gz
+mv "$prefix".bismark.cov.gz {config.out_dir}/bismark/methylation_calls/methylation_coverage/"$prefix".bismark.cov.gz
+mv "$prefix"_splitting_report.txt {config.out_dir}/bismark/methylation_calls/splitting_report/"$prefix"_splitting_report.txt
+mv "$prefix".M-bias.txt {config.out_dir}/bismark/methylation_calls/mbias/"$prefix".M-bias.txt
+# Bismark 3.6.0 deletes empty per-context call files. Upstream's *.txt.gz
+# glob simply omits them; oxo-flow validates every declared output, so a
+# missing file becomes an empty gzip placeholder instead.
+move_calls() {
+    if [ -f "$1" ]; then
+        mv "$1" "$2"
+    else
+        printf '' | gzip -c > "$2"
+    fi
+}
+if [ "{config.comprehensive}" = "true" ]; then
+    move_calls "CpG_context_"$prefix".txt.gz" {config.out_dir}/bismark/methylation_calls/methylation_calls/CpG_context_"$prefix".txt.gz
+    move_calls "CHG_context_"$prefix".txt.gz" {config.out_dir}/bismark/methylation_calls/methylation_calls/CHG_context_"$prefix".txt.gz
+    move_calls "CHH_context_"$prefix".txt.gz" {config.out_dir}/bismark/methylation_calls/methylation_calls/CHH_context_"$prefix".txt.gz
+else
+    for ctx in CpG CHG CHH; do
+        for strand in OT OB CTOT CTOB; do
+            move_calls "$ctx"_"$strand"_"$prefix".txt.gz {config.out_dir}/bismark/methylation_calls/methylation_calls/"$ctx"_"$strand"_"$prefix".txt.gz
+        done
+    done
+fi
+"""
+
+# 8a2. Bismark methylation extraction of the single-end deduplicated BAM
+#      (same upstream BISMARK_METHYLATIONEXTRACTOR module: -s instead of -p;
+#      the paired-end-only flags --no_overlap/--include_overlap, --ignore_r2
+#      and --ignore_3prime_r2 are skipped, exactly like the upstream config's
+#      meta.single_end gating). Split per-strand calls by default; the
+#      --comprehensive variant below produces the merged files.
+[[rules]]
+name = "bismark_methylationextractor_se"
+input = ["{config.out_dir}/bismark/deduplicated/{sample}_trimmed_bismark_bt2.deduplicated.bam"]
+output = [
+    "{config.out_dir}/bismark/methylation_calls/bedGraph/{sample}_trimmed_bismark_bt2.deduplicated.bedGraph.gz",
+    "{config.out_dir}/bismark/methylation_calls/methylation_calls/CpG_OT_{sample}_trimmed_bismark_bt2.deduplicated.txt.gz",
+    "{config.out_dir}/bismark/methylation_calls/methylation_calls/CpG_OB_{sample}_trimmed_bismark_bt2.deduplicated.txt.gz",
+    "{config.out_dir}/bismark/methylation_calls/methylation_calls/CpG_CTOT_{sample}_trimmed_bismark_bt2.deduplicated.txt.gz",
+    "{config.out_dir}/bismark/methylation_calls/methylation_calls/CpG_CTOB_{sample}_trimmed_bismark_bt2.deduplicated.txt.gz",
+    "{config.out_dir}/bismark/methylation_calls/methylation_calls/CHG_OT_{sample}_trimmed_bismark_bt2.deduplicated.txt.gz",
+    "{config.out_dir}/bismark/methylation_calls/methylation_calls/CHG_OB_{sample}_trimmed_bismark_bt2.deduplicated.txt.gz",
+    "{config.out_dir}/bismark/methylation_calls/methylation_calls/CHG_CTOT_{sample}_trimmed_bismark_bt2.deduplicated.txt.gz",
+    "{config.out_dir}/bismark/methylation_calls/methylation_calls/CHG_CTOB_{sample}_trimmed_bismark_bt2.deduplicated.txt.gz",
+    "{config.out_dir}/bismark/methylation_calls/methylation_calls/CHH_OT_{sample}_trimmed_bismark_bt2.deduplicated.txt.gz",
+    "{config.out_dir}/bismark/methylation_calls/methylation_calls/CHH_OB_{sample}_trimmed_bismark_bt2.deduplicated.txt.gz",
+    "{config.out_dir}/bismark/methylation_calls/methylation_calls/CHH_CTOT_{sample}_trimmed_bismark_bt2.deduplicated.txt.gz",
+    "{config.out_dir}/bismark/methylation_calls/methylation_calls/CHH_CTOB_{sample}_trimmed_bismark_bt2.deduplicated.txt.gz",
+    "{config.out_dir}/bismark/methylation_calls/methylation_coverage/{sample}_trimmed_bismark_bt2.deduplicated.bismark.cov.gz",
+    "{config.out_dir}/bismark/methylation_calls/splitting_report/{sample}_trimmed_bismark_bt2.deduplicated_splitting_report.txt",
+    "{config.out_dir}/bismark/methylation_calls/mbias/{sample}_trimmed_bismark_bt2.deduplicated.M-bias.txt",
+]
+description = "Extract per-context methylation calls, bedGraph and coverage with bismark_methylation_extractor (single-end)"
+when = "config.single_end_mode && {meta.endedness} == 'SE' && (config.aligner == \"bismark\" || config.aligner == \"bismark_hisat\") && !config.comprehensive"
+shell = """prefix={sample}_trimmed_bismark_bt2.deduplicated
+args=""
+[ "{config.comprehensive}" = "true" ] && args="$args --comprehensive"
+[ -n "{config.meth_cutoff}" ] && args="$args --cutoff {config.meth_cutoff}"
+[ "{config.nomeseq}" = "true" ] && args="$args --CX"
+[ {config.ignore_r1} -gt 0 ] && args="$args --ignore {config.ignore_r1}"
+[ {config.ignore_3prime_r1} -gt 0 ] && args="$args --ignore_3prime {config.ignore_3prime_r1}"
+bismark_methylation_extractor \
+    {input[0]} \
+    --bedGraph \
+    --counts \
+    --gzip \
+    --report \
+    -s \
+    $args
+mv "$prefix".bedGraph.gz {config.out_dir}/bismark/methylation_calls/bedGraph/"$prefix".bedGraph.gz
+mv "$prefix".bismark.cov.gz {config.out_dir}/bismark/methylation_calls/methylation_coverage/"$prefix".bismark.cov.gz
+mv "$prefix"_splitting_report.txt {config.out_dir}/bismark/methylation_calls/splitting_report/"$prefix"_splitting_report.txt
+mv "$prefix".M-bias.txt {config.out_dir}/bismark/methylation_calls/mbias/"$prefix".M-bias.txt
+# Bismark 3.6.0 deletes empty per-context call files. Upstream's *.txt.gz
+# glob simply omits them; oxo-flow validates every declared output, so a
+# missing file becomes an empty gzip placeholder instead.
+move_calls() {
+    if [ -f "$1" ]; then
+        mv "$1" "$2"
+    else
+        printf '' | gzip -c > "$2"
+    fi
+}
+if [ "{config.comprehensive}" = "true" ]; then
+    move_calls "CpG_context_"$prefix".txt.gz" {config.out_dir}/bismark/methylation_calls/methylation_calls/CpG_context_"$prefix".txt.gz
+    move_calls "CHG_context_"$prefix".txt.gz" {config.out_dir}/bismark/methylation_calls/methylation_calls/CHG_context_"$prefix".txt.gz
+    move_calls "CHH_context_"$prefix".txt.gz" {config.out_dir}/bismark/methylation_calls/methylation_calls/CHH_context_"$prefix".txt.gz
+else
+    for ctx in CpG CHG CHH; do
+        for strand in OT OB CTOT CTOB; do
+            move_calls "$ctx"_"$strand"_"$prefix".txt.gz {config.out_dir}/bismark/methylation_calls/methylation_calls/"$ctx"_"$strand"_"$prefix".txt.gz
+        done
+    done
+fi
 """
 
 [rules.resources]
-threads = 12
+threads = 6
 memory = "72G"
 time_limit = "24h"
 
 [rules.environment]
 conda = "envs/bismark.yaml"
+
+# 8a3. Merged (--comprehensive) single-end methylation calls.
+[[rules]]
+name = "bismark_methylationextractor_se_comprehensive"
+extends = "bismark_methylationextractor_se"
+input = ["{config.out_dir}/bismark/deduplicated/{sample}_trimmed_bismark_bt2.deduplicated.bam"]
+output = [
+    "{config.out_dir}/bismark/methylation_calls/bedGraph/{sample}_trimmed_bismark_bt2.deduplicated.bedGraph.gz",
+    "{config.out_dir}/bismark/methylation_calls/methylation_calls/CpG_context_{sample}_trimmed_bismark_bt2.deduplicated.txt.gz",
+    "{config.out_dir}/bismark/methylation_calls/methylation_calls/CHG_context_{sample}_trimmed_bismark_bt2.deduplicated.txt.gz",
+    "{config.out_dir}/bismark/methylation_calls/methylation_calls/CHH_context_{sample}_trimmed_bismark_bt2.deduplicated.txt.gz",
+    "{config.out_dir}/bismark/methylation_calls/methylation_coverage/{sample}_trimmed_bismark_bt2.deduplicated.bismark.cov.gz",
+    "{config.out_dir}/bismark/methylation_calls/splitting_report/{sample}_trimmed_bismark_bt2.deduplicated_splitting_report.txt",
+    "{config.out_dir}/bismark/methylation_calls/mbias/{sample}_trimmed_bismark_bt2.deduplicated.M-bias.txt",
+]
+description = "Extract merged methylation calls with bismark_methylation_extractor --comprehensive (single-end)"
+when = "config.single_end_mode && {meta.endedness} == 'SE' && (config.aligner == \"bismark\" || config.aligner == \"bismark_hisat\") && config.comprehensive"
+shell = """prefix={sample}_trimmed_bismark_bt2.deduplicated
+args=""
+[ "{config.comprehensive}" = "true" ] && args="$args --comprehensive"
+[ -n "{config.meth_cutoff}" ] && args="$args --cutoff {config.meth_cutoff}"
+[ "{config.nomeseq}" = "true" ] && args="$args --CX"
+[ {config.ignore_r1} -gt 0 ] && args="$args --ignore {config.ignore_r1}"
+[ {config.ignore_3prime_r1} -gt 0 ] && args="$args --ignore_3prime {config.ignore_3prime_r1}"
+bismark_methylation_extractor \
+    {input[0]} \
+    --bedGraph \
+    --counts \
+    --gzip \
+    --report \
+    -s \
+    $args
+mv "$prefix".bedGraph.gz {config.out_dir}/bismark/methylation_calls/bedGraph/"$prefix".bedGraph.gz
+mv "$prefix".bismark.cov.gz {config.out_dir}/bismark/methylation_calls/methylation_coverage/"$prefix".bismark.cov.gz
+mv "$prefix"_splitting_report.txt {config.out_dir}/bismark/methylation_calls/splitting_report/"$prefix"_splitting_report.txt
+mv "$prefix".M-bias.txt {config.out_dir}/bismark/methylation_calls/mbias/"$prefix".M-bias.txt
+# Bismark 3.6.0 deletes empty per-context call files. Upstream's *.txt.gz
+# glob simply omits them; oxo-flow validates every declared output, so a
+# missing file becomes an empty gzip placeholder instead.
+move_calls() {
+    if [ -f "$1" ]; then
+        mv "$1" "$2"
+    else
+        printf '' | gzip -c > "$2"
+    fi
+}
+if [ "{config.comprehensive}" = "true" ]; then
+    move_calls "CpG_context_"$prefix".txt.gz" {config.out_dir}/bismark/methylation_calls/methylation_calls/CpG_context_"$prefix".txt.gz
+    move_calls "CHG_context_"$prefix".txt.gz" {config.out_dir}/bismark/methylation_calls/methylation_calls/CHG_context_"$prefix".txt.gz
+    move_calls "CHH_context_"$prefix".txt.gz" {config.out_dir}/bismark/methylation_calls/methylation_calls/CHH_context_"$prefix".txt.gz
+else
+    for ctx in CpG CHG CHH; do
+        for strand in OT OB CTOT CTOB; do
+            move_calls "$ctx"_"$strand"_"$prefix".txt.gz {config.out_dir}/bismark/methylation_calls/methylation_calls/"$ctx"_"$strand"_"$prefix".txt.gz
+        done
+    done
+fi
+"""
 
 # 8b. MethylDackel extract on the bwameth BAM, CpG contexts (upstream:
 #     METHYLDACKEL_EXTRACT, label process_medium; active on the bwameth
@@ -2424,54 +3163,53 @@ cat > {config.out_dir}/pipeline_info/nf_core_methylseq_software_mqc_versions.yml
 FASTQC:
   fastqc: 0.12.1
 TRIMGALORE:
-  trimgalore: 0.6.10
-  cutadapt: 4.9
-  pigz: 2.8
+  trimgalore: 2.7.0
 BISMARK_GENOMEPREPARATION:
-  bismark: 0.25.1
+  bismark: 3.6.0
 BISMARK_ALIGN:
-  bismark: 0.25.1
+  bismark: 3.6.0
 BISMARK_DEDUPLICATE:
-  bismark: 0.25.1
+  bismark: 3.6.0
 SAMTOOLS_SORT:
-  samtools: 1.22.1
+  samtools: 1.25
 SAMTOOLS_INDEX:
-  samtools: 1.22.1
+  samtools: 1.25
 BISMARK_METHYLATIONEXTRACTOR:
-  bismark: 0.25.1
+  bismark: 3.6.0
 BISMARK_COVERAGE2CYTOSINE:
-  bismark: 0.25.1
+  bismark: 3.6.0
 BISMARK_REPORT:
-  bismark: 0.25.1
+  bismark: 3.6.0
 BISMARK_SUMMARY:
-  bismark: 0.25.1
+  bismark: 3.6.0
 BWAMETH_INDEX:
-  bwameth: 0.2.9
+  bwameth: 0.2.10
 BWAMETH_ALIGN:
-  bwameth: 0.2.9
+  bwameth: 0.2.10
+  samtools: 1.25
 BWA_INDEX:
   bwa: 0.7.19
 BWA_MEM:
   bwa: 0.7.19
   samtools: 1.22.1
 SAMTOOLS_FAIDX:
-  samtools: 1.22.1
+  samtools: 1.25
 SAMTOOLS_FLAGSTAT:
-  samtools: 1.22.1
+  samtools: 1.25
 SAMTOOLS_STATS:
-  samtools: 1.22.1
+  samtools: 1.25
 SAMTOOLS_IDXSTATS:
-  samtools: 1.22.1
+  samtools: 1.25
 PICARD_ADDORREPLACEREADGROUPS:
-  picard: 3.4.0
+  picard: 3.5.0
 PICARD_MARKDUPLICATES:
-  picard: 3.4.0
+  picard: 3.5.0
 PICARD_CREATESEQUENCEDICTIONARY:
-  picard: 3.4.0
+  picard: 3.5.0
 PICARD_BEDTOINTERVALLIST:
-  picard: 3.4.0
+  picard: 3.5.0
 PICARD_COLLECTHSMETRICS:
-  picard: 3.4.0
+  picard: 3.5.0
 METHYLDACKEL_EXTRACT:
   methyldackel: 0.6.1
 METHYLDACKEL_MBIAS:
@@ -2493,7 +3231,7 @@ BEDTOOLS_INTERSECT:
 UNTAR:
   tar: 1.34
 MULTIQC:
-  multiqc: 1.32
+  multiqc: 1.35
 VERSIONS_EOF
 """
 
@@ -2513,12 +3251,22 @@ time_limit = "1h"
 name = "multiqc"
 input = []
 expand_inputs = [
+    # FastQC: raw (--fastqc_raw) and trimmed (--fastqc) reports from Trim
+    # Galore 2.7.0, plus the standalone FASTQC outputs with skip_trimming.
+    { pattern = "{config.out_dir}/fastqc/zips/{sample}_1_raw_fastqc.zip", variables = { sample = "config.samples_list" } },
+    { pattern = "{config.out_dir}/fastqc/zips/{sample}_2_raw_fastqc.zip", variables = { sample = "config.samples_list" } },
+    { pattern = "{config.out_dir}/fastqc/zips/{sample}_raw_fastqc.zip", variables = { sample = "config.samples_list" } },
+    { pattern = "{config.out_dir}/trimgalore/fastqc/zips/{sample}_1_val_1_fastqc.zip", variables = { sample = "config.samples_list" } },
+    { pattern = "{config.out_dir}/trimgalore/fastqc/zips/{sample}_2_val_2_fastqc.zip", variables = { sample = "config.samples_list" } },
+    { pattern = "{config.out_dir}/trimgalore/fastqc/zips/{sample}_trimmed_fastqc.zip", variables = { sample = "config.samples_list" } },
     { pattern = "{config.out_dir}/fastqc/zips/{sample}_1_fastqc.zip", variables = { sample = "config.samples_list" } },
     { pattern = "{config.out_dir}/fastqc/zips/{sample}_2_fastqc.zip", variables = { sample = "config.samples_list" } },
     { pattern = "{config.out_dir}/fastqc/zips/{sample}_fastqc.zip", variables = { sample = "config.samples_list" } },
-    { pattern = "{config.out_dir}/trimgalore/logs/{sample}_1.fastq.gz_trimming_report.txt", variables = { sample = "config.samples_list" } },
-    { pattern = "{config.out_dir}/trimgalore/logs/{sample}_2.fastq.gz_trimming_report.txt", variables = { sample = "config.samples_list" } },
-    { pattern = "{config.out_dir}/trimgalore/logs/{sample}.fastq.gz_trimming_report.txt", variables = { sample = "config.samples_list" } },
+    # Trim Galore JSON reports (MultiQC 1.35 reads them; upstream 5.0.0
+    # feeds the JSON reports, not the txt logs)
+    { pattern = "{config.out_dir}/trimgalore/logs/{sample}_1.fastq.gz_trimming_report.json", variables = { sample = "config.samples_list" } },
+    { pattern = "{config.out_dir}/trimgalore/logs/{sample}_2.fastq.gz_trimming_report.json", variables = { sample = "config.samples_list" } },
+    { pattern = "{config.out_dir}/trimgalore/logs/{sample}.fastq.gz_trimming_report.json", variables = { sample = "config.samples_list" } },
     { pattern = "{config.out_dir}/bismark/alignments/logs/{sample}_1_val_1_bismark_bt2_PE_report.txt", variables = { sample = "config.samples_list" } },
     { pattern = "{config.out_dir}/bismark/alignments/logs/{sample}_trimmed_bismark_bt2_SE_report.txt", variables = { sample = "config.samples_list" } },
     { pattern = "{config.out_dir}/bismark/deduplicated/logs/{sample}_1_val_1_bismark_bt2_pe.deduplication_report.txt", variables = { sample = "config.samples_list" } },
@@ -2568,10 +3316,16 @@ if [ "{config.run_targeted_sequencing}" = "true" ] && [ "{config.collecthsmetric
 fi
 args=""
 [ -n "{config.multiqc_title}" ] && args="--title \"{config.multiqc_title}\""
+# Upstream 5.0.0: with Trim Galore writing both FastQC sets, a second config
+# splits them into "FastQC (raw)" and "FastQC (trimmed)" modules.
+cfg="--config config/multiqc_config.yml"
+if [ "{config.skip_trimming}" != "true" ] && [ "{config.skip_fastqc}" != "true" ]; then
+    cfg="$cfg --config config/multiqc_config_trimgalore_fastqc.yml"
+fi
 multiqc \\
     --force \\
     $args \\
-    --config config/multiqc_config.yml \\
+    $cfg \\
     multiqc_work/
 rm -rf {output[1]}
 mv multiqc_report.html {output[0]}
@@ -2592,12 +3346,22 @@ conda = "envs/multiqc.yaml"
 name = "multiqc_bwameth"
 input = []
 expand_inputs = [
+    # FastQC: raw (--fastqc_raw) and trimmed (--fastqc) reports from Trim
+    # Galore 2.7.0, plus the standalone FASTQC outputs with skip_trimming.
+    { pattern = "{config.out_dir}/fastqc/zips/{sample}_1_raw_fastqc.zip", variables = { sample = "config.samples_list" } },
+    { pattern = "{config.out_dir}/fastqc/zips/{sample}_2_raw_fastqc.zip", variables = { sample = "config.samples_list" } },
+    { pattern = "{config.out_dir}/fastqc/zips/{sample}_raw_fastqc.zip", variables = { sample = "config.samples_list" } },
+    { pattern = "{config.out_dir}/trimgalore/fastqc/zips/{sample}_1_val_1_fastqc.zip", variables = { sample = "config.samples_list" } },
+    { pattern = "{config.out_dir}/trimgalore/fastqc/zips/{sample}_2_val_2_fastqc.zip", variables = { sample = "config.samples_list" } },
+    { pattern = "{config.out_dir}/trimgalore/fastqc/zips/{sample}_trimmed_fastqc.zip", variables = { sample = "config.samples_list" } },
     { pattern = "{config.out_dir}/fastqc/zips/{sample}_1_fastqc.zip", variables = { sample = "config.samples_list" } },
     { pattern = "{config.out_dir}/fastqc/zips/{sample}_2_fastqc.zip", variables = { sample = "config.samples_list" } },
     { pattern = "{config.out_dir}/fastqc/zips/{sample}_fastqc.zip", variables = { sample = "config.samples_list" } },
-    { pattern = "{config.out_dir}/trimgalore/logs/{sample}_1.fastq.gz_trimming_report.txt", variables = { sample = "config.samples_list" } },
-    { pattern = "{config.out_dir}/trimgalore/logs/{sample}_2.fastq.gz_trimming_report.txt", variables = { sample = "config.samples_list" } },
-    { pattern = "{config.out_dir}/trimgalore/logs/{sample}.fastq.gz_trimming_report.txt", variables = { sample = "config.samples_list" } },
+    # Trim Galore JSON reports (MultiQC 1.35 reads them; upstream 5.0.0
+    # feeds the JSON reports, not the txt logs)
+    { pattern = "{config.out_dir}/trimgalore/logs/{sample}_1.fastq.gz_trimming_report.json", variables = { sample = "config.samples_list" } },
+    { pattern = "{config.out_dir}/trimgalore/logs/{sample}_2.fastq.gz_trimming_report.json", variables = { sample = "config.samples_list" } },
+    { pattern = "{config.out_dir}/trimgalore/logs/{sample}.fastq.gz_trimming_report.json", variables = { sample = "config.samples_list" } },
     { pattern = "{config.out_dir}/bwameth/alignments/samtools_stats/{sample}.flagstat", variables = { sample = "config.samples_list" } },
     { pattern = "{config.out_dir}/bwameth/alignments/samtools_stats/{sample}.stats", variables = { sample = "config.samples_list" } },
     { pattern = "{config.out_dir}/pipeline_info/nf_core_methylseq_software_mqc_versions.yml", variables = {} },
@@ -2623,7 +3387,7 @@ done
 # the methyldackel outputs are not fed to MultiQC, exactly like upstream)
 if [ "{config.skip_deduplication}" != "true" ] && [ "{config.rrbs}" != "true" ]; then
     for s in $(echo {config.samples_list} | tr ',' ' '); do
-        [ -f "{config.out_dir}/bwameth/deduplicated/picard_metrics/$s.markdup.sorted.MarkDuplicates.metrics.txt" ] && ln -sf "$PWD/{config.out_dir}/bwameth/deduplicated/picard_metrics/$s.markdup.sorted.MarkDuplicates.metrics.txt" multiqc_work/
+        [ -f "{config.out_dir}/bwameth/deduplicated/picard_metrics/$s.markdup.sorted.metrics.txt" ] && ln -sf "$PWD/{config.out_dir}/bwameth/deduplicated/picard_metrics/$s.markdup.sorted.metrics.txt" multiqc_work/
     done
 fi
 if [ "{config.run_qualimap}" = "true" ]; then
@@ -2643,10 +3407,16 @@ if [ "{config.run_targeted_sequencing}" = "true" ] && [ "{config.collecthsmetric
 fi
 args=""
 [ -n "{config.multiqc_title}" ] && args="--title \"{config.multiqc_title}\""
+# Upstream 5.0.0: with Trim Galore writing both FastQC sets, a second config
+# splits them into "FastQC (raw)" and "FastQC (trimmed)" modules.
+cfg="--config config/multiqc_config.yml"
+if [ "{config.skip_trimming}" != "true" ] && [ "{config.skip_fastqc}" != "true" ]; then
+    cfg="$cfg --config config/multiqc_config_trimgalore_fastqc.yml"
+fi
 multiqc \\
     --force \\
     $args \\
-    --config config/multiqc_config.yml \\
+    $cfg \\
     multiqc_work/
 rm -rf {output[1]}
 mv multiqc_report.html {output[0]}
@@ -2667,12 +3437,22 @@ conda = "envs/multiqc.yaml"
 name = "multiqc_bwamem"
 input = []
 expand_inputs = [
+    # FastQC: raw (--fastqc_raw) and trimmed (--fastqc) reports from Trim
+    # Galore 2.7.0, plus the standalone FASTQC outputs with skip_trimming.
+    { pattern = "{config.out_dir}/fastqc/zips/{sample}_1_raw_fastqc.zip", variables = { sample = "config.samples_list" } },
+    { pattern = "{config.out_dir}/fastqc/zips/{sample}_2_raw_fastqc.zip", variables = { sample = "config.samples_list" } },
+    { pattern = "{config.out_dir}/fastqc/zips/{sample}_raw_fastqc.zip", variables = { sample = "config.samples_list" } },
+    { pattern = "{config.out_dir}/trimgalore/fastqc/zips/{sample}_1_val_1_fastqc.zip", variables = { sample = "config.samples_list" } },
+    { pattern = "{config.out_dir}/trimgalore/fastqc/zips/{sample}_2_val_2_fastqc.zip", variables = { sample = "config.samples_list" } },
+    { pattern = "{config.out_dir}/trimgalore/fastqc/zips/{sample}_trimmed_fastqc.zip", variables = { sample = "config.samples_list" } },
     { pattern = "{config.out_dir}/fastqc/zips/{sample}_1_fastqc.zip", variables = { sample = "config.samples_list" } },
     { pattern = "{config.out_dir}/fastqc/zips/{sample}_2_fastqc.zip", variables = { sample = "config.samples_list" } },
     { pattern = "{config.out_dir}/fastqc/zips/{sample}_fastqc.zip", variables = { sample = "config.samples_list" } },
-    { pattern = "{config.out_dir}/trimgalore/logs/{sample}_1.fastq.gz_trimming_report.txt", variables = { sample = "config.samples_list" } },
-    { pattern = "{config.out_dir}/trimgalore/logs/{sample}_2.fastq.gz_trimming_report.txt", variables = { sample = "config.samples_list" } },
-    { pattern = "{config.out_dir}/trimgalore/logs/{sample}.fastq.gz_trimming_report.txt", variables = { sample = "config.samples_list" } },
+    # Trim Galore JSON reports (MultiQC 1.35 reads them; upstream 5.0.0
+    # feeds the JSON reports, not the txt logs)
+    { pattern = "{config.out_dir}/trimgalore/logs/{sample}_1.fastq.gz_trimming_report.json", variables = { sample = "config.samples_list" } },
+    { pattern = "{config.out_dir}/trimgalore/logs/{sample}_2.fastq.gz_trimming_report.json", variables = { sample = "config.samples_list" } },
+    { pattern = "{config.out_dir}/trimgalore/logs/{sample}.fastq.gz_trimming_report.json", variables = { sample = "config.samples_list" } },
     { pattern = "{config.out_dir}/bwamem/alignments/samtools_stats/{sample}.flagstat", variables = { sample = "config.samples_list" } },
     { pattern = "{config.out_dir}/bwamem/alignments/samtools_stats/{sample}.stats", variables = { sample = "config.samples_list" } },
     { pattern = "{config.out_dir}/bwamem/alignments/samtools_stats/{sample}.idxstats", variables = { sample = "config.samples_list" } },
@@ -2699,7 +3479,7 @@ done
 # rastair outputs are not fed to MultiQC, exactly like upstream)
 if [ "{config.skip_deduplication}" != "true" ]; then
     for s in $(echo {config.samples_list} | tr ',' ' '); do
-        [ -f "{config.out_dir}/bwamem/deduplicated/picard_metrics/$s.markdup.sorted.MarkDuplicates.metrics.txt" ] && ln -sf "$PWD/{config.out_dir}/bwamem/deduplicated/picard_metrics/$s.markdup.sorted.MarkDuplicates.metrics.txt" multiqc_work/
+        [ -f "{config.out_dir}/bwamem/deduplicated/picard_metrics/$s.markdup.sorted.metrics.txt" ] && ln -sf "$PWD/{config.out_dir}/bwamem/deduplicated/picard_metrics/$s.markdup.sorted.metrics.txt" multiqc_work/
     done
 fi
 if [ "{config.run_qualimap}" = "true" ]; then
@@ -2714,10 +3494,16 @@ if [ "{config.run_preseq}" = "true" ]; then
 fi
 args=""
 [ -n "{config.multiqc_title}" ] && args="--title \"{config.multiqc_title}\""
+# Upstream 5.0.0: with Trim Galore writing both FastQC sets, a second config
+# splits them into "FastQC (raw)" and "FastQC (trimmed)" modules.
+cfg="--config config/multiqc_config.yml"
+if [ "{config.skip_trimming}" != "true" ] && [ "{config.skip_fastqc}" != "true" ]; then
+    cfg="$cfg --config config/multiqc_config_trimgalore_fastqc.yml"
+fi
 multiqc \\
     --force \\
     $args \\
-    --config config/multiqc_config.yml \\
+    $cfg \\
     multiqc_work/
 rm -rf {output[1]}
 mv multiqc_report.html {output[0]}
