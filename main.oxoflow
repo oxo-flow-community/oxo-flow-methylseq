@@ -6050,8 +6050,8 @@ depends_on = ["config_guard", "control_bismark_genomepreparation"]
 shell = """
 set -euo pipefail
 # ---------------------------------------------------------------- reads
-se=false
-[ "{meta.endedness}" = "SE" ] && se=true
+se=true
+if [ -f "{input[1]}" ] || [ -f "{input[4]}" ] || [ -f "{input[6]}" ]; then se=false; fi
 if [ "$se" = true ]; then
     r1="{input[2]}"
     if [ ! -f "$r1" ]; then
@@ -6599,8 +6599,10 @@ when = "config.with_umi"
 depends_on = ["config_guard"]
 shell = """
 set -euo pipefail
-se=false
-[ "{meta.endedness}" = "SE" ] && se=true
+# A sample is single-end when neither R2 input exists (the engine's
+# metadata binding is only used in `when` gates, not in executed shells).
+se=true
+if [ -f "{input[1]}" ] || [ -f "{input[3]}" ]; then se=false; fi
 if [ "$se" = true ]; then
     fastqs="{input[0]}"
     [ ! -f "$fastqs" ] && fastqs="{input[2]}"
@@ -6686,8 +6688,8 @@ when = "config.with_umi && config.aligner != \"bwamem3\""
 depends_on = ["config_guard", "umi_check"]
 shell = """
 set -euo pipefail
-se=false
-[ "{meta.endedness}" = "SE" ] && se=true
+se=true
+if [ -f "{input[1]}" ] || [ -f "{input[3]}" ]; then se=false; fi
 if [ "$se" = true ]; then
     reads="{input[0]}"
     [ ! -f "$reads" ] && reads="{input[2]}"
@@ -6973,8 +6975,8 @@ when = "config.with_umi && config.aligner == \"bwamem3\""
 depends_on = ["config_guard", "umi_check", "samtools_dict", "bwamem3_index", "bwamem3_untar"]
 shell = """
 set -euo pipefail
-se=false
-[ "{meta.endedness}" = "SE" ] && se=true
+se=true
+if [ -f "{input[1]}" ] || [ -f "{input[4]}" ] || [ -f "{input[6]}" ]; then se=false; fi
 # reads: trimmed pair/read, else concatenated raw pair, else raw pair
 if [ "$se" = true ]; then
     reads="{input[2]}"

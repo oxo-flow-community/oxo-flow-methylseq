@@ -312,7 +312,7 @@ guard_run() {
         fail "config_guard did not reject: $name"
     fi
     grep -q "$expected" "$TMPDIR_TEST/guard-$name.txt" \
-        || fail "config_guard rejection for $name does not explain: $expected"
+        || { cat "$TMPDIR_TEST/guard-$name.txt" >&2; fail "config_guard rejection for $name does not explain: $expected"; }
 }
 guard_run taps5base 'taps and --illumina_5base' taps=true illumina_5base=true
 guard_run hisat5base 'not supported with aligner = bismark_hisat' aligner=bismark_hisat taps=true
@@ -694,7 +694,7 @@ umi_check_run() {
         fail "umi_check did not reject: $name"
     fi
     grep -q "$expected" "$TMPDIR_TEST/umi-$name.txt" \
-        || fail "umi_check rejection for $name does not explain: $expected"
+        || { cat "$TMPDIR_TEST/umi-$name.txt" >&2; fail "umi_check rejection for $name does not explain: $expected"; }
 }
 umi_check_run rrbs 'would remove the start of an inline read 2 UMI' aligner=bwamem3 rrbs=true umi_read_structure='8M+T 8M+T'
 umi_check_run m 'gives sample S1 no UMI' umi_read_structure='8T 8T'
