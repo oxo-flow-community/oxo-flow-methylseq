@@ -6664,9 +6664,6 @@ threads = 1
 memory = "1G"
 time_limit = "1h"
 
-[rules.environment]
-conda = "envs/coreutils.yaml"
-
 # 15j. Move UMIs out of the reads before trimming (upstream
 #      FASTQ_EXTRACT_UMI_FGUMI, all aligners except bwa-mem3, which does this
 #      inside fgumi runall after trimming): fgumi extract writes an unmapped
