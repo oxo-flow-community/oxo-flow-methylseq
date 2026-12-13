@@ -14,7 +14,7 @@
 > **Refresh status: Phase 1 of the 4.2.0 → 5.0.0 port.** The default
 > Bismark path is migrated to the 5.0.0 tools and semantics (Bismark 3.6.0
 > with the combined CT+GA index, Trim Galore 2.7.0 with raw + trimmed
-> FastQC, 5.0.0 R2 ignore defaults, samtools/htslib 1.25, Picard 3.5.0,
+> FastQC, 5.0.0 R2 ignore defaults, samtools/htslib 1.25, Picard 3.5.0/3.4.0,
 > MultiQC 1.35, split methylation calls, 5.0.0 Picard metrics naming).
 > The 5.0.0-only bwa-mem3, rastair2, methylsieve, riker, methurator,
 > UMI/fgumi, 5-Base, spike-in-control and multi-panel targeted features are
@@ -500,10 +500,11 @@ the reason; it is not a claim that the feature is unavailable upstream.
 | `--rrbs --non_directional` reaches Trim Galore | `conf/modules/trimgalore.config`; CHANGELOG #647/#654 | ported |
 | Split methylation calls by default (`comprehensive = false`) | `workflows/methylseq/main.nf` / module outputs; upstream default `nextflow.config` | ported (merged variant also ported) |
 | samtools/htslib 1.25 | `modules/nf-core/samtools/*/environment.yml` | ported |
-| Picard 3.5.0 and `*.metrics.txt` naming | `modules/nf-core/picard/*/environment.yml`, `markduplicates/main.nf` | ported |
+| Picard 3.5.0 for MarkDuplicates/AddOrReplaceReadGroups and 3.4.0 for CreateSequenceDictionary/BedToIntervalList/CollectHsMetrics, with `*.metrics.txt` naming | `modules/nf-core/picard/*/environment.yml`, `markduplicates/main.nf` | ported (split envs: `envs/picard.yaml`, `envs/picard_targeted.yaml`) |
 | MultiQC 1.35 | `modules/nf-core/multiqc/environment.yml` | ported |
 | bwameth 0.2.10 + task-local reference dir | `modules/nf-core/bwameth/{index,align}/environment.yml`, align `main.nf`; CHANGELOG #637 | ported |
 | FastQC 2 CPUs / 8 GB; SAMTOOLS_FLAGSTAT 4 CPUs; TRIMGALORE 12 CPUs / 4 GB | `conf/base.config`; CHANGELOG #704/#709 | ported |
+| `--relax_mismatches` + `--local_alignment` launch-time error | `subworkflows/local/utils_nfcore_methylseq_pipeline/main.nf`; CHANGELOG #472/#646 | ported via `config_guard` (fails fast for `aligner = bismark`) |
 
 ### Excluded (with reason and evidence)
 
@@ -520,7 +521,6 @@ the reason; it is not a claim that the feature is unavailable upstream.
 | Methylation summary and spike-in controls (`--run_methylation_summary`, `--control_contigs`, `--control_fasta`, `--control_reads`) | `bin/methylation_summary.sh`, `subworkflows/local/fastq_controls_bismark`, `workflows/methylseq/main.nf`; CHANGELOG #394/#601/#673 | New summary/control branch and MultiQC sections; not ported. |
 | Multi-panel targeted sequencing (comma-separated `--target_regions_file`, per-panel HsMetrics/MultiQC/methylation summary, targeted TAPS, `*.targeted.cov`, CpG-boundary fixes) | `workflows/methylseq/main.nf`, `subworkflows/local/targeted_sequencing`, `bin/widen_targets_cpg.sh`; CHANGELOG #573/#604/#653/#666/#669/#675 | The port keeps one BED, the bismark/bwameth-only target branch and a plain bedtools intersect. |
 | `--slamseq` | CHANGELOG v5.0.0 breaking entry (#679); Bismark 3.x has no `--slam` | Removed; `config_guard` rejects the tombstone key when set true. |
-| `--relax_mismatches` + `--local_alignment` launch-time error | CHANGELOG #472/#646 | The port still lets Bowtie 2 reject the combination instead of failing at launch. |
 | `-profile test_taps` (mouse TAPS + methylated/unmodified spike-ins) | `conf/test_taps.config`; CHANGELOG #638 | Not ported: the port's bundled fixtures are synthetic WGBS reads. No TAPS live comparison with upstream is claimed in this phase. |
 | MultiQC custom content for the unported features (rastair2, methylsieve, fgumi, dupblaster, bismark alignment mode, methylation summary) | `assets/multiqc_config.yml` custom_content; `workflows/methylseq/main.nf` | Not generated because the source features are not ported. |
 | Parabricks 4.8.0-1 updates | `conf/modules/parabricks_*`; CHANGELOG #638/#641 | Not applicable: commercial GPU accelerator with no conda pin (see metadata `not_applicable`). |

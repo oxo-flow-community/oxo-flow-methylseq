@@ -225,8 +225,8 @@ samples = ["S1", "S2"]
 # removed keys other than the slamseq tombstone are ignored and must be
 # removed by the user. This rule validates the combinations upstream 5.0.0
 # rejects in its launch checks: slamseq (removed), combined_index = true with
-# a non-Bismark aligner, local_alignment or the unported Bismark 5-Base/TAPS
-# mode, and relax_mismatches + local_alignment on the bismark aligner.
+# a non-Bismark aligner, local_alignment or taps on the bismark aligner (the
+# port has no bismark TAPS mode), and relax_mismatches + local_alignment.
 [[rules]]
 name = "config_guard"
 description = "Fail fast on removed keys and invalid 5.0.0 configuration combinations"
@@ -249,7 +249,7 @@ if [ "{config.combined_index}" = "true" ]; then
         failed=true
     fi
     if [ "{config.taps}" = "true" ] && [ "{config.aligner}" = "bismark" ]; then
-        echo "error: combined_index = true cannot be combined with taps on the bismark aligner (the 5-Base/TAPS mode is not ported)" >&2
+        echo "error: combined_index = true cannot be combined with taps on the bismark aligner (the port has no bismark TAPS mode)" >&2
         failed=true
     fi
 fi
