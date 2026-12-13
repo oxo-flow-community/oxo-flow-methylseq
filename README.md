@@ -454,6 +454,12 @@ limitation — never a silent claim of parity:
     The off-by-default NOMe-seq path is otherwise reproduced (`--CX` in the
     extractor, `--nome-seq` in coverage2cytosine), but the extra GpC files
     are not published in this phase.
+19. **`--unmapped` outputs** — the flag is passed to Bismark, but the
+    unmapped read FASTQ files are not declared/published by the port
+    (pre-existing limitation).
+20. **rastair 0.8 single-end warning** — upstream 5.0.0 warns that rastair
+    0.8 cannot call single-end TAPS samples; the port does not emit that
+    warning (single-end TAPS is not live-verified).
 
 ## Upstream 5.0.0 feature inventory
 

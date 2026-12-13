@@ -106,7 +106,9 @@
     "MultiQC 5.0.0 custom content for unported features (rastair2, methylsieve, fgumi, dupblaster, bismark alignment mode, methylation summary): not generated because the underlying features are not ported",
     "skip_deduplication/rrbs on the bismark and bwa branches: the port's downstream rules consume the deduplicated BAM, while upstream passes the alignment BAM downstream when deduplication is skipped; documented in README deviations #9 (pre-existing limitation, not a 5.0.0 feature)",
     "NOMe-seq GpC outputs (--nomeseq): coverage2cytosine --nome-seq also emits GpC report/coverage files; the port declares only the CpG report/coverage (off-by-default path, not expanded in Phase 1)",
-    "The upstream 5.0.0 -profile test_taps dataset (mouse TAPS reads + methylated/unmodified spike-ins): not ported; the port's bundled fixtures are synthetic WGBS reads, so no TAPS live comparison with upstream is claimed in this phase"
+    "The upstream 5.0.0 -profile test_taps dataset (mouse TAPS reads + methylated/unmodified spike-ins): not ported; the port's bundled fixtures are synthetic WGBS reads, so no TAPS live comparison with upstream is claimed in this phase",
+    "--unmapped FASTQ publication: the flag is passed to Bismark, but the unmapped read files are not declared/published by the port (pre-existing limitation)",
+    "rastair 0.8 single-end warning: upstream 5.0.0 warns that rastair 0.8 cannot call single-end TAPS samples; the port does not emit that warning"
   ],
   "not_applicable": [
     "Parabricks fq2bammeth/fq2bam GPU alignment path (gpu profile; PARABRICKS_FQ2BAMMETH/PARABRICKS_FQ2BAM, updated to 4.8.0-1 upstream): not portable \u2014 NVIDIA Parabricks is a commercial GPU-licensed accelerator binary with no conda pin, outside the port's conda-portable tooling model; the conda-portable bwameth CPU path is ported and is the default"
