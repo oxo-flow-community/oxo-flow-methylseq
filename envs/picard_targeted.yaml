@@ -1,0 +1,10 @@
+# Environment for the targeted-sequencing Picard rules (createsequencedictionary,
+# bedtointervallist, collecthsmetrics) — pinned exactly to the upstream
+# nf-core/methylseq 5.0.0 module environments, which still use picard=3.4.0
+# for these three modules (markduplicates/addorreplacereadgroups are 3.5.0).
+name: picard_targeted
+channels:
+  - conda-forge
+  - bioconda
+dependencies:
+  - bioconda::picard=3.4.0

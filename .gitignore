@@ -4,6 +4,13 @@
 # test/run.sh materializes the single-end variant from main.oxoflow
 .se-tmp.oxoflow
 
+# Rule workdir staging symlinks (Trim Galore/FastQC naming, raw-read fallback)
+*_1.fastq.gz
+*_2.fastq.gz
+*_1_val_1.fq.gz
+*_2_val_2.fq.gz
+*_trimmed.fq.gz
+
 # Live-run artifacts (results/, workdirs, built indexes)
 results/
 refs/

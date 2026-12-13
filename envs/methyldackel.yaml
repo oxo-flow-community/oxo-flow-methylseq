@@ -1,5 +1,5 @@
 # Environment for the MethylDackel rules (extract + mbias) — pinned exactly
-# to the upstream nf-core/methylseq 4.2.0 module environment
+# to the upstream nf-core/methylseq 5.0.0 module environment
 # (modules/nf-core/methyldackel/extract/environment.yml and
 # modules/nf-core/methyldackel/mbias/environment.yml).
 name: methyldackel

@@ -1,5 +1,5 @@
 # Environment for untarring a prebuilt Bismark index archive — pinned
-# exactly to the upstream nf-core/methylseq 4.2.0 module environment
+# exactly to the upstream nf-core/methylseq 5.0.0 module environment
 # (modules/nf-core/untar/environment.yml).
 name: coreutils
 channels:

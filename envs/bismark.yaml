@@ -1,10 +1,13 @@
 # Environment for Bismark (genome preparation, alignment, deduplication,
 # methylation extraction, coverage2cytosine, report, summary) — pinned exactly
-# to the upstream nf-core/methylseq 4.2.0 module environment
-# (modules/nf-core/bismark/*/environment.yml).
+# to the upstream nf-core/methylseq 5.0.0 module environment
+# (modules/nf-core/bismark/*/environment.yml, bioconda::bismark=3.6.0).
+# Alignment in the upstream module image also carries bwa-mem3=0.18.0 for
+# Bismark's 5-Base/TAPS mode; that mode is not ported (see README), so this
+# env keeps the default Bowtie 2/HISAT2 path only.
 name: bismark
 channels:
   - conda-forge
   - bioconda
 dependencies:
-  - bioconda::bismark=0.25.1
+  - bioconda::bismark=3.6.0

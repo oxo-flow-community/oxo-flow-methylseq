@@ -2,7 +2,7 @@ oxo-flow-methylseq
 Copyright (c) 2026 oxo-flow-community
 
 This pipeline is a port of nf-core/methylseq
-(https://github.com/nf-core/methylseq), version 4.2.0, authored by
+(https://github.com/nf-core/methylseq), version 5.0.0, authored by
 The nf-core/methylseq team.
 
 Licensed under the Apache License, Version 2.0 (the "License");
@@ -23,7 +23,7 @@ Upstream license
 This port is derived from nf-core/methylseq under the MIT license.
 The upstream LICENSE is included verbatim in this repository at
 LICENSE.upstream (fetched from the upstream repository at the ported
-commit 5aa56467a85a5e2d6795ea72dfa5a5f0c9babc23, tag 4.2.0).
+commit 46c8b0a474ec379d4bd6b20d7f496c7d32455cc5, tag 5.0.0).
 (Apache-2.0 §4(d): attribution notices from the Source form must be
 retained.)
 ---------------------------------------------------------------------
