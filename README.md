@@ -52,7 +52,10 @@ raw (`*_raw_fastqc`) and trimmed FastQC reports, exactly as upstream 5.0.0.
   `--combined_genome` and aligns with `--combined_index` when the
   `Bisulfite_Genome/Combined/` set is complete; a prebuilt index without it
   falls back to per-strand alignment with a warning, and `true` makes that a
-  hard error, like upstream. `local_alignment` disables the combined index.
+  hard error, like upstream. `local_alignment` disables combined-index
+  alignment; `combined_index = true` with `local_alignment` (or a
+  non-Bismark aligner) fails fast in `config_guard`, while `"auto"` falls
+  back.
   Bismark documents combined-index alignment as experimental and
   concordance-gated (**not byte-identical** to the faithful per-strand path);
   `combined_index = "false"` restores the 4.2.0 per-strand behavior.
@@ -222,8 +225,10 @@ Defaults that differ from or are newly explicit in 5.0.0:
 
 - `combined_index = "auto"` — build with `--combined_genome`, align with
   `--combined_index` when the index carries the combined set; `"true"`
-  requires it; `"false"` is the 4.2.0 per-strand behavior. Ignored with
-  `local_alignment = true`, like upstream.
+  requires it; `"false"` is the 4.2.0 per-strand behavior. `local_alignment`
+  disables combined-index alignment; `"true"` with `local_alignment` or a
+  non-Bismark aligner fails fast in `config_guard`, while `"auto"` falls
+  back.
 - `ignore_r2 = ""` / `ignore_3prime_r2 = ""` — auto (0 when Trim Galore
   handles that R2 end via `clip_r2`/`three_prime_clip_r2`, a trimming preset
   or `rrbs`; otherwise 2). A number overrides; 0 disables the flag.
