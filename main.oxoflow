@@ -44,8 +44,10 @@
 # - MultiQC content for all of them, --unmapped FASTQ publication, the
 #   rastair 0.8 single-end warning and the skip_deduplication/rrbs canonical
 #   staging fix.
-# The upstream mouse test_taps dataset and the riker PDF/RNA/BigWig extras
-# remain excluded and are recorded in the README inventory and metadata.json.
+# Three upstream behaviours remain excluded and are recorded in the README
+# inventory/deviations and metadata.json: the upstream mouse test_taps
+# dataset, the riker PDF/RNA/BigWig extras, and the upstream methurator
+# error-ignore policy (the port's methurator rules fail loudly instead).
 #
 # Fidelity notes:
 # - Commands mirror the upstream modules under the same param defaults
@@ -123,9 +125,11 @@
 # - Bismark methylation extraction reserves 72G (upstream: process_medium 36G,
 #   raised to 72G only with --nomeseq) so one rule covers both modes; the
 #   default path's command and outputs are unchanged.
-# - skip_deduplication / rrbs on the bismark branch: the port's downstream
-#   rules consume the deduplicated BAM, so those branches remain unavailable
-#   (documented exclusion, not a silent fallback).
+# - skip_deduplication / rrbs: the alignment BAM is published under the
+#   canonical deduplicated name by `bismark_stage_skipdedup`/`_se` (Bismark)
+#   or `bwa_stage_skipdedup` (bwameth/bwamem), so downstream rules consume
+#   the sorted alignment without a dedup step. `rrbs` with UMIs keeps
+#   deduplication, like upstream; see README deviation 9.
 
 [workflow]
 name = "oxo-flow-methylseq"
@@ -149,6 +153,9 @@ fasta = "test/fixtures/refs/genome.fa"
 # Input reads directory: raw/<sample>_R1.fastq.gz + _R2.fastq.gz (paired-end).
 # The repo default ships the tiny test fixtures; point this at your data.
 raw_dir = "test/fixtures/raw"
+# Output directory where the results are saved (upstream: --outdir, default
+# "results"). Absolute paths are supported; relative paths resolve against
+# the project working directory.
 out_dir = "results"
 # Aligner (upstream: --aligner, default 'bismark'). One of:
 #   'bismark'       - bowtie2, the default main path; with taps/illumina_5base
@@ -259,6 +266,9 @@ em_seq = false
 # config_guard can fail fast when it is set true; engine 0.35 otherwise
 # ignores undeclared keys with a warning. Must stay false.
 slamseq = false
+# Align against all four possible strands (upstream --non_directional).
+# single_cell and zymo set it automatically; only rrbs + non_directional also
+# passes it to Trim Galore.
 non_directional = false
 # Bismark options
 cytosine_report = false
@@ -267,7 +277,12 @@ nomeseq = false
 # split files (upstream default false; both variants are ported as separate
 # gated rules because oxo-flow validates every declared output).
 comprehensive = false
+# Minimum read coverage (in fold coverage) required to report a methylation
+# call in Bismark's methylation extractor (upstream --meth_cutoff; empty =
+# no flag).
 meth_cutoff = ""
+# Ignore read-2 methylation where it overlaps read 1, so overlapping calls
+# are not scored twice (upstream --no_overlap, default true; paired-end only).
 no_overlap = true
 # Ignore methylation in the first n bases of the 5' end of R1 (also used for
 # single-end reads; upstream --ignore_r1, default 0).
@@ -321,6 +336,9 @@ use_mem2 = false
 # Optional QC branches (upstream params, all off by default)
 run_qualimap = false
 run_preseq = false
+# Run the targeted-sequencing branch (upstream --run_targeted_sequencing,
+# default false): filter calls to a target BED or panel manifest, with
+# optional CollectHsMetrics and per-panel methylation summaries.
 run_targeted_sequencing = false
 # riker multi alignment/insert-size/coverage/GC-bias metrics on the final BAM
 # of every aligner (upstream: --run_riker, default false)
