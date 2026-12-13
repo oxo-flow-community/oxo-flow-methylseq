@@ -6,28 +6,41 @@
 [![upstream](https://img.shields.io/endpoint?url=https://raw.githubusercontent.com/oxo-flow-community/oxo-flow-community.github.io/status/badges/oxo-flow-methylseq-upstream.json&cacheSeconds=300)](https://oxo-flow-community.github.io/status/)
 <!-- oxo-flow-badges:end -->
 
-> ⇄ Official port of [`nf-core/methylseq`](https://github.com/nf-core/methylseq) @ `5.0.0` — Phase 2 adds bwa-mem3, Bismark 5-Base/TAPS, rastair 2 and the 5.0.0 targeted filters on top of the Phase 1 default Bismark path; remaining exclusions are listed below. Part of the [oxo-flow-community catalog](https://oxo-flow-community.github.io/).
+> ⇄ Official port of [`nf-core/methylseq`](https://github.com/nf-core/methylseq) @ `5.0.0` — Phase 3 completes the 5.0.0 surface: riker, methurator, methylsieve, the general methylation summary and spike-in controls, UMI/fgumi, and multi-panel targeted sequencing on top of the Phase 1 default Bismark path and the Phase 2 bwa-mem3 / 5-Base/TAPS / rastair 2 additions. Remaining exclusions are listed below. Part of the [oxo-flow-community catalog](https://oxo-flow-community.github.io/).
 
 [![CI](https://github.com/oxo-flow-community/oxo-flow-methylseq/actions/workflows/ci.yml/badge.svg)](https://github.com/oxo-flow-community/oxo-flow-methylseq/actions/workflows/ci.yml)
 [![License](https://img.shields.io/badge/license-Apache%202.0-blue.svg)](LICENSE)
 
-> **Refresh status: Phase 2 of the 4.2.0 → 5.0.0 port.** Phase 1 migrated
-> the default Bismark path to the 5.0.0 tools and semantics (Bismark 3.6.0
-> with the combined CT+GA index, Trim Galore 2.7.0 with raw + trimmed
-> FastQC, 5.0.0 R2 ignore defaults, samtools/htslib 1.25, Picard 3.5.0/3.4.0,
-> MultiQC 1.35, split methylation calls, 5.0.0 Picard metrics naming).
-> Phase 2 adds the **bwa-mem3 0.18.0 aligner** (`--meth` index, dupblaster
-> 0.3.1 + mako 0.1.8 or Picard dedup), **Bismark's 5-Base/TAPS mode**
-> (`--taps`/`--illumina_5base` with `--aligner bismark`, which aligns with
-> bwa-mem3), **rastair 2.2.0** behind its non-commercial license gate
-> (rastair 0.8 stays the default), explicit **`--trim_OT`/`--trim_OB`**
-> TAPS trims, and the 5.0.0 **targeted CpG-boundary filters** (`*.targeted.cov`,
-> targeted rastair/rastair2 calls). Methylsieve, riker, methurator,
-> UMI/fgumi, the methylation summary/spike-in controls and multi-panel
-> targeted sequencing are **not ported**; they are listed one by one under
+> **Refresh status: Phase 3 of the 4.2.0 → 5.0.0 port (complete 5.0.0
+> feature inventory).** Phase 1 migrated the default Bismark path to the
+> 5.0.0 tools and semantics (Bismark 3.6.0 with the combined CT+GA index,
+> Trim Galore 2.7.0 with raw + trimmed FastQC, 5.0.0 R2 ignore defaults,
+> samtools/htslib 1.25, Picard 3.5.0/3.4.0, MultiQC 1.35, split methylation
+> calls, 5.0.0 Picard metrics naming). Phase 2 added the **bwa-mem3 0.18.0
+> aligner** (`--meth` index, dupblaster 0.3.1 + mako 0.1.8 or Picard dedup),
+> **Bismark's 5-Base/TAPS mode** (`--taps`/`--illumina_5base` with
+> `--aligner bismark`, which aligns with bwa-mem3), **rastair 2.2.0** behind
+> its non-commercial license gate (rastair 0.8 stays the default), explicit
+> **`--trim_OT`/`--trim_OB`** TAPS trims, and the 5.0.0 **targeted
+> CpG-boundary filters**. Phase 3 adds **riker 0.5.0**
+> (`--run_riker`: alignment/quality/insert-size/WGS/GC-bias/hybcap metrics),
+> **methurator 2.2.0** (`--run_methurator` + coverage/t-max/CI options),
+> **methylsieve 0.3.0** (`--run_methylsieve`: whole-BAM and per-panel/
+> control-contig conversion/M-bias metrics), the **general methylation
+> summary and spike-in controls** (`--run_methylation_summary`,
+> `--control_contigs`, `--control_fasta`, `--control_reads`), **UMI/fgumi
+> 0.9.0** (`--with_umi`, `--umi_read_structure`, `--umi_dedup_strategy` on
+> every aligner route, including `deduplicate_bismark --barcode`),
+> **multi-panel targeted sequencing** through an explicit
+> `target_panels_manifest` (per-panel filters, CollectHsMetrics and
+> methylation summaries), the MultiQC sections for all of them,
+> **`--unmapped` FASTQ publication**, the **rastair 0.8 single-end
+> warning**, and the **skip_deduplication/rrbs canonical staging** fix.
+> Only the upstream mouse chr19 `test_taps` dataset, the upstream Methurator
+> error-ignore policy and the riker PDF/RNA/BigWig extras remain excluded —
+> each is listed one by one under
 > [Upstream 5.0.0 feature inventory](#upstream-500-feature-inventory) with
-> the reason and the upstream evidence. Do not read this release as 5.0.0
-> feature parity.
+> the reason and the upstream evidence.
 
 Run end-to-end bisulfite/TAPS methylation analysis (WGBS, RRBS-compatible,
 EM-seq, Illumina 5-Base and TAPS) of paired-end reads (default) and
@@ -44,10 +57,14 @@ and project-wide Bismark HTML reports, and a final MultiQC 1.35 report.
 Optional upstream branches (off by default, same gates as the upstream
 params): QualiMap BamQC, preseq complexity estimates, targeted sequencing
 (5.0.0 CpG-boundary widening/filtering, `*.targeted.cov`, targeted TAPS
-calls, Picard HS metrics), MethylKit output and all-context (CHG/CHH) calls.
-The standalone FastQC process runs only with `skip_trimming`; in the default
-path Trim Galore writes both the raw (`*_raw_fastqc`) and trimmed FastQC
-reports, exactly as upstream 5.0.0.
+calls, Picard HS metrics, single BED or a multi-panel manifest), MethylKit
+output, all-context (CHG/CHH) calls, riker alignment/QC metrics, methurator
+methylation saturation, methylsieve conversion/M-bias metrics, the general
+methylation summary with spike-in controls, and UMI-aware duplicate marking
+(fgumi, or `deduplicate_bismark --barcode`). The standalone FastQC process
+runs only with `skip_trimming`; in the default path Trim Galore writes both
+the raw (`*_raw_fastqc`) and trimmed FastQC reports, exactly as upstream
+5.0.0.
 
 ## Changes in this refresh (4.2.0 → 5.0.0)
 
@@ -156,6 +173,90 @@ reports, exactly as upstream 5.0.0.
   directional-only libraries, dedup_tool validity, trim format, targeted
   requirements, multi-panel rejection and the rastair 2 license gate.
 
+### Phase 3 additions
+
+- **riker 0.5.0** (`run_riker = true`): `riker multi` on the final BAM of
+  every aligner with `--tools alignment basic [isize] wgs gcbias [hybcap]`,
+  `--wgs::include-unpaired-reads` for single-end samples and
+  `--hybcap::near-distance 500` with the targets applied as both baits and
+  targets (the union of the panels for a multi-panel run). Publishes the ten
+  upstream txt tables under `results/riker/`; the hybcap tables are extra
+  files in the same directory, and the PDF/RNA/BigWig outputs stay out
+  (documented deviation 29). MultiQC 1.35 parses the txt tables natively.
+- **methurator 2.2.0** (`run_methurator = true` plus
+  `methurator_minimum_coverage`, `methurator_t_max`,
+  `methurator_compute_ci`): `methurator gt-estimator` on the final BAM
+  (`--compute_ci`, `--rrbs`, `--minimum-coverage`, `--t-max`), the summary
+  YAML renamed to `<sample>.yml`, then `methurator plot`. The plots are
+  published as a per-sample directory (methurator names them after the
+  coverage file); a compact `methurator` MultiQC table is generated from the
+  summary even though upstream does not feed MultiQC.
+- **methylsieve 0.3.0** (`run_methylsieve = true`, rastair route only):
+  `samtools collate --input-fmt-option 'filter=!(flag & 0xD00)'`, then
+  `methylsieve --chemistry taps|illumina-5base --sample <sample>
+  --mbias-mask --compression-level 1` with one `--control-contig` per
+  configured control. The masked BAM is discarded. Regions: one run per
+  target panel and per control contig, using the upstream
+  `SELECT_REGION_PAIRS` filters (`samtools view -F 0xD04 -M -L` names, then
+  `samtools view -P -L -F 0xD00 -N` collated); a region with zero templates
+  warns and is skipped. The vendored `methylsieve_summary.sh` turns each run
+  into the MultiQC conversion table and CpG M-bias line graph.
+- **General methylation summary** (`run_methylation_summary = true`, or
+  implied by `control_contigs`/`control_fasta`): the vendored
+  `methylation_summary.sh` produces the General Statistics columns, beta
+  distribution and per-contig tables from Bismark coverage files,
+  MethylDackel bedGraphs or rastair 0.8 calls, with `-c` control-contig
+  exclusion. Skipped on the rastair 2 route (it has `rastair2_summary`) and
+  for Bismark NOMe `--CX` coverage, exactly like upstream.
+- **Spike-in controls** (`control_fasta`, `control_reads`): Bismark builds a
+  separate control index once, aligns each sample's first `control_reads`
+  reads (`--upto`; 0 = all) on the plain bismark/bismark_hisat routes,
+  extracts with `--CX` and calls every context; `*.controls.CX_report.txt.gz`
+  and the control alignment report join the methylation summary. Fewer than
+  100 uniquely aligned reads emits the upstream warning.
+- **`control_contigs`**: validated against the FASTA index before alignment
+  whenever the route builds one (bwa routes, targeted, riker, methurator);
+  a missing name fails fast. Routes without an index keep the upstream
+  warning and the summary reports the missing control.
+- **UMI/fgumi 0.9.0** (`with_umi`, `umi_read_structure`,
+  `umi_dedup_strategy`): per-sample read-structure and read-name validation
+  before trimming (`umi_check`); on bismark/bismark_hisat/bwameth/bwamem,
+  `fgumi extract` + `fgumi fastq` before Trim Galore (read names annotated
+  for Bismarck, which then runs `deduplicate_bismark --barcode
+  --umi_mismatches`); on bwameth/bwamem, `fgumi zipper` + template sort +
+  `fgumi dedup` + coordinate sort; on bwa-mem3, `fgumi runall
+  extract|sort` (bwa-mem3 `--meth` or `--meth=taps`) + dedup + sort. With
+  UMIs, `--rrbs` keeps deduplication on every route, like upstream.
+- **Multi-panel targeted sequencing** (`target_panels_manifest`): an
+  explicit TSV with a `panel<TAB>bed` header (a `panel,bed` CSV header is
+  also accepted). Panel names are unique and restricted to
+  `[A-Za-z0-9._-]`; duplicate/colliding names, missing or empty BEDs and an
+  empty manifest fail in `config_guard`. Each panel is widened
+  (`<panel>.widened.bed`), its bedGraphs/rastair calls and Bismark coverage
+  filtered (`<source>.<panel>.targeted.*`), CollectHsMetrics run with the
+  upstream `<sample>.<panel>.CollectHsMetrics.coverage_metrics` name, a
+  per-panel methylation summary produced (`-l <panel>`), and a generated
+  MultiQC config creates one "HsMetrics: <panel>" section per panel. Because
+  oxo-flow's rule outputs are static, each stage publishes a declared
+  directory (plus an aggregate `panels.tsv`), not one declared output per
+  panel — see deviation 30.
+- **MultiQC content**: fgumi dedup, methylsieve, the general methylation
+  summary, the Bismark alignment-mode table (combined index vs per strand),
+  riker, methurator and the per-panel HsMetrics sections are generated only
+  when their rule produced files, in the upstream custom-content order.
+- **`unmapped = true`** publishes the Bismark
+  `*.fq.gz_unmapped_reads_1.fq.gz` / `_2.fq.gz` (SE:
+  `*_unmapped_reads.fq.gz`) under
+  `results/bismark/alignments/unmapped/<sample>/` (deviation 34).
+- **rastair 0.8 single-end warning**: the rastair 0.8 call rules log the
+  upstream warning (properly paired reads only; use rastair2 for SE TAPS)
+  without failing.
+- **skip_deduplication/rrbs fixed**: the skipped-dedup Bismark and
+  bwameth/bwamem branches now stage canonical deduplicated-name symlinks to
+  the alignment BAM, so every downstream rule (extraction, coverage2cytosine,
+  reports, MethylDackel, qualimap, preseq, riker, methurator) consumes a real
+  BAM; the `bwamem` rrbs gate was also corrected. No silent partial path.
+
 ## Installation
 
 ### 1. Install oxo-flow
@@ -230,10 +331,14 @@ cd oxo-flow-methylseq
   `methyldackel=0.6.1`, `rastair=0.8.2` (R helper scripts included),
   `rastair=2.2.0` (htslib 1.24), `bcftools=1.25`, `qualimap=2.3`,
   `preseq=3.2.0`, `bedtools=2.31.1` (targeted filters; gawk/gzip added),
-  `gawk=5.3.1` (rastair 2 MultiQC summary), `multiqc=1.35`,
-  `coreutils=9.5`, `tar=1.34`, `gzip=1.13`, `r-base=4.4.0` (rastair 0.8
-  helper scripts) / `r-base=4.4.3` (rastair 2 report packages), created on
-  demand from conda-forge/bioconda. Install conda or mamba to run them.
+  `gawk=5.3.1` (rastair 2 and methylation/ methylsieve summaries),
+  `riker=0.5.0`, `methurator=2.2.0`, `methylsieve=0.3.0`,
+  `fgumi=0.9.0` (with bwa-mem3 0.18.0 and bwa-mem3/fgumi/coreutils/
+  findutils for `fgumi runall`), `multiqc=1.35`,
+  `coreutils=9.5`, `tar=1.34`, `gzip=1.13` (fgumi fastq: 1.14),
+  `r-base=4.4.0` (rastair 0.8 helper scripts) / `r-base=4.4.3`
+  (rastair 2 report packages), created on demand from
+  conda-forge/bioconda. Install conda or mamba to run them.
 - **Disk** — allow space in `config.out_dir` (default `results/`) for aligned
   BAMs, methylation calls, and reports.
 
@@ -266,6 +371,25 @@ oxo-flow run main.oxoflow aligner=bismark taps=true
 # 11. targeted sequencing (one BED; 5.0.0 CpG-boundary filters)
 oxo-flow run main.oxoflow run_targeted_sequencing=true \
     target_regions_file=regions.bed collecthsmetrics=true
+# 12. riker alignment/quality/insert-size/WGS/GC-bias metrics
+oxo-flow run main.oxoflow run_riker=true
+# 13. methurator methylation saturation (coverage list, t-max, bootstrap CI)
+oxo-flow run main.oxoflow run_methurator=true \
+    methurator_minimum_coverage=1,10,15 methurator_t_max=10
+# 14. methylsieve conversion/M-bias metrics on TAPS/5-Base (rastair route)
+oxo-flow run main.oxoflow aligner=bwamem3 taps=true run_methylsieve=true
+# 15. general methylation summary + spike-in controls
+oxo-flow run main.oxoflow run_methylation_summary=true \
+    control_fasta=controls.fa control_reads=2000000 control_contigs=lambda,pUC19
+# 16. UMI-aware dedup (inline structures; fgumi on the bwa routes,
+#     deduplicate_bismark --barcode on the Bismark routes)
+oxo-flow run main.oxoflow with_umi=true umi_read_structure='8M+T 8M+T'
+# 17. multi-panel targeted sequencing (explicit manifest, panel<TAB>bed)
+oxo-flow run main.oxoflow run_targeted_sequencing=true \
+    target_panels_manifest=panels.tsv collecthsmetrics=true \
+    run_methylation_summary=true run_riker=true
+# 18. publish the Bismark unmapped FASTQs
+oxo-flow run main.oxoflow unmapped=true
 ```
 
 Configuration lives in the `[config]` table at the top of `main.oxoflow`.
@@ -478,9 +602,24 @@ upstream attribution in [NOTICE.md](NOTICE.md).
 | WIDEN_TARGETS_CPG | `widen_targets_cpg` | bedtools 2.31.1, gawk 5.3.1 | vendored upstream `widen_targets_cpg.sh`: widens target edges that cut a CpG, reports skipped/clipped targets |
 | FILTER_BEDGRAPH_TARGETS | `bedtools_intersect` (+ `_bwameth`, `_chg`, `_chh`, `_rastair`, `_rastair2`) | bedtools 2.31.1 | 5.0.0 header-preserving `bedtools intersect -wa -u`; rastair/rastair2 calls are padded to their CpG per strand and restored; outputs `*.targeted.bedGraph` / `*.targeted.bed` |
 | FILTER_COV_TARGETS | `filter_cov_targets` | bedtools 2.31.1 | 5.0.0 Bismark coverage filter, output `*.targeted.cov` |
-| PICARD_COLLECTHSMETRICS | `picard_collecthsmetrics` / `_alt` / `_bwamem3` | picard 3.4.0 | same intervals for bait and target; now runs on the final BAM of every aligner, including TAPS/5-Base, like upstream 5.0.0 |
+| PICARD_COLLECTHSMETRICS | `picard_collecthsmetrics` / `_alt` / `_bwamem3` / `_panels` | picard 3.4.0 | same intervals for bait and target; runs on the final BAM of every aligner, including TAPS/5-Base, like upstream 5.0.0; `_panels` loops over the multi-panel manifest and writes `<sample>.<panel>.CollectHsMetrics.coverage_metrics` |
+| RIKER_MULTI | `riker_multi` / `riker_multi_se` | riker 0.5.0, bedtools 2.31.1 | `riker multi -i <final BAM> --reference <fasta> -o <sample> --threads cpus --tools alignment basic [isize] wgs gcbias [hybcap]`, `--wgs::include-unpaired-reads` for SE, `--hybcap::near-distance 500` with the targets as baits+targets (panel union for a multi-panel run); ten txt tables published, hybcap tables extra, PDF/RNA/BigWig out (deviation 29) |
+| METHURATOR_GTESTIMATOR / PLOT | `methurator_gtestimator` / `methurator_plot` | methurator 2.2.0 | `gt-estimator <bam> --fasta <fasta> -@ cpus --outdir . [--compute_ci --rrbs --minimum-coverage --t-max]`, `mv methurator_summary.yml <sample>.yml`, then `plot --summary <sample>.yml`; plots published per sample (upstream's error-ignore policy is a deviation 31) |
+| METHYLSIEVE (whole BAM) | `methylsieve_collate` + `methylsieve` | methylsieve 0.3.0, samtools 1.25 | `samtools collate --input-fmt-option 'filter=!(flag & 0xD00)'`, then `methylsieve --chemistry taps|illumina-5base --sample <id> --mbias-mask --compression-level 1 --control-contig <contig>...`; masked BAM discarded; `*.tsv`/`*.pdf` published per sample |
+| METHYLSIEVE_REGIONS + SELECT_REGION_PAIRS | `methylsieve_regions` | methylsieve 0.3.0, samtools 1.25 | one run per panel BED and control contig: `samtools view -F 0xD04 -M -L <bed>` names, `samtools view -P -L <bed> -F 0xD00 -N names` collated; zero templates warns and skips; no `--control-contig` for regions |
+| METHYLSIEVE_SUMMARY | folded into `methylsieve` / `methylsieve_regions` | gawk 5.3.1, gzip 1.15 | vendored `methylsieve_summary.sh` (`-r region -k panel|control`) writes the conversion table and CpG M-bias line graph per run |
+| METHYLATION_SUMMARY | `methylation_summary` / `targeted_panels_methylation_summary` | gawk 5.3.1, gzip 1.15 | vendored `methylation_summary.sh` with `-f bedgraph|rastair|rastair2`, `-n bismark|methyldackel|rastair[2]`, `-c control_contigs`, `-l panel -H` for panels; outputs `*_generalstats/_beta_hist/_contigs/_controls_generalstats_mqc.tsv` |
+| FASTQ_CONTROLS_BISMARK | `control_bismark_genomepreparation` + `control_bismark_calls` | bismark 3.6.0 | one control index, then per sample Bismark `--upto control_reads`, `--CX` extraction and `coverage2cytosine --CX`; `*.controls.CX_report.txt.gz` + alignment report feed the summary; low-read warning |
+| CONTROL CONTIG CHECK | `control_contigs_check` | coreutils 9.5 | fails before work when a name is absent from a generated FASTA index; upstream warns when no index exists |
+| FGUMI_EXTRACT / FGUMI_FASTQ | `fgumi_extract` / `fgumi_fastq` / `fgumi_fastq_se` | fgumi 0.9.0, gzip 1.14 | read structures or read-name UMIs, UMI-stripped FASTQs fed to Trim Galore; `--annotate-read-names` for Bismark |
+| FGUMI_ZIPPER / SORT / DEDUP | `fgumi_zipper` / `fgumi_sort_template` / `fgumi_dedup` / `fgumi_sort_coordinate` | fgumi 0.9.0 | zipper copies UMIs onto bwameth/bwamem alignments, template sort, `dedup --strategy --include-unmapped --include-non-pf-reads`, coordinate sort + index |
+| FGUMI_RUNALL / DEDUP / SORT | `fgumi_runall` / `fgumi_dedup_bwamem3` / `fgumi_sort_bwamem3` / `_nodedup` | fgumi 0.9.0, bwa-mem3 0.18.0 | runall extract|sort with bwa-mem3 `--meth`/`--meth=taps`, dedup unless `skip_deduplication`, coordinate sort + index |
+| UMI_CHECK | `umi_check` | coreutils 9.5 | per-sample structure count/M-segment/RRBS-R2/read-name checks before trimming (upstream `checkUmiInput`/`checkUmiReadNames`) |
+| BISMARK_DEDUPLICATE (UMI) | `bismark_deduplicate` / `_se` | bismark 3.6.0 | `--barcode --umi_mismatches 0|1` with `with_umi` (`identity` vs `adjacency`) |
+| MULTI-PANEL TARGETED | `widen_targets_cpg_panels` / `filter_bedgraph_panels` / `filter_cov_panels` / `picard_collecthsmetrics_panels` / `target_panels_multiqc_config` | bedtools 2.31.1, picard 3.4.0 | explicit `target_panels_manifest`; per-panel widened BEDs, filtered `*.targeted.*`, HsMetrics and generated MultiQC sections; declared directory/TSV aggregates (deviation 30) |
+| UNMAPPED | `bismark_unmapped` / `bismark_unmapped_se` | coreutils 9.5 | publishes `*.fq.gz_unmapped_reads_1.fq.gz` / `_2` (SE `*_unmapped_reads.fq.gz`) in `results/bismark/alignments/unmapped/<sample>/` (deviation 34) |
+| MULTIQC | `multiqc` / `multiqc_bwameth` / `multiqc_bwamem` / `multiqc_bwamem3` | multiqc 1.35 | one rule per aligner branch; feeds the 5.0.0 inputs: Trim Galore JSON reports, raw + trimmed FastQC zips (plus standalone zips with `skip_trimming`), bismark/samtools/picard/qualimap/preseq files, rastair 2 bcftools stats + summaries, the dupblaster/fgumi custom-content tables, methylsieve/general-summary/riker/methurator content, the Bismark alignment-mode table and the per-panel HsMetrics sections; the `multiqc_config_trimgalore_fastqc.yml` split gives separate "FastQC (raw)" and "FastQC (trimmed)" sections |
 | SAMTOOLS_FAIDX | `samtools_faidx` | samtools 1.25, htslib 1.25, gzip 1.13 | stages the reference at `refs/FastaRef/reference.fa`; upstream gate (bwameth/bwamem/collecthsmetrics) reproduced |
-| MULTIQC | `multiqc` / `multiqc_bwameth` / `multiqc_bwamem` / `multiqc_bwamem3` | multiqc 1.35 | one rule per aligner branch; feeds the 5.0.0 inputs: Trim Galore JSON reports, raw + trimmed FastQC zips (plus standalone zips with `skip_trimming`), bismark/samtools/picard/qualimap/preseq files, rastair 2 bcftools stats + summaries, and the dupblaster custom-content table; the `multiqc_config_trimgalore_fastqc.yml` split gives separate "FastQC (raw)" and "FastQC (trimmed)" sections; the fgumi/methylsieve/general-summary sections remain out |
 | softwareVersionsToYAML + collectFile | `multiqc_versions` | — | upstream extracts versions at runtime; port pins the module versions statically (updated to the 5.0.0 pins) |
 | CAT_FASTQ | `cat_fastq_r1` / `cat_fastq_r2` | coreutils 9.5 | ported via the engine's `input_groups` primitive: one instance per sample with >1 fastq pair, R1s and R2s concatenated into `results/fastq/<sample>_R{1,2}.fastq.gz`; single-pair samples pass through unchanged |
 
@@ -607,6 +746,64 @@ limitation — never a silent claim of parity:
     `zcat`; macOS `/usr/bin/zcat` is BSD and refuses `.gz` files. The rule
     prepends a GNU-compatible `zcat` shim (`gzip -cd`) to PATH for that call,
     matching the Linux containers upstream uses. No change on Linux.
+27. **Consolidated Phase 3 environments** — upstream gives riker, methylsieve,
+    its region selector, methylsieve_summary, the four fgumi processes and
+    the control/coverage helpers separate envs. The port merges them into
+    `envs/riker.yaml` (riker + bedtools for the union BED),
+    `envs/methylsieve.yaml` (methylsieve + samtools/htslib for region
+    selection + gawk/gzip for the summary), `envs/fgumi.yaml` (fgumi + gzip)
+    and `envs/fgumi_runall.yaml` (upstream's exact bwa-mem3/fgumi/coreutils/
+    findutils pins). Versions are unchanged.
+28. **Skipped-deduplication BAM names** — upstream passes the alignment BAM
+    downstream and publishes it as `<sample>.sorted.bam` (Bismark) or the
+    sorted alignment (bwameth/bwamem). The port stages a canonical
+    `<sample>...deduplicated.bam` / `<sample>.markdup.sorted.bam` symlink to
+    the alignment BAM (the Phase 2 bwamem3 pattern), so call, HTML and
+    MultiQC names stay identical across dedup modes; the final BAM itself
+    carries the canonical deduplicated name.
+29. **riker outputs** — the port declares the ten upstream-published txt
+    tables. `--hybcap` also writes `*.hybcap-metrics.txt` /
+    `*.hybcap-per-target.txt` into `results/riker/` (extra, undeclared files
+    that MultiQC still reads); the PDF, RNA and BigWig outputs (upstream
+    optional emits, only written when requested) are not declared.
+30. **Multi-panel layout** — oxo-flow rule outputs are static, so the panel
+    list comes from `target_panels_manifest` instead of upstream's
+    comma-separated `--target_regions_file`. Per-panel files keep the
+    upstream names (`<source>.<panel>.targeted.*`,
+    `<sample>.<panel>.CollectHsMetrics.coverage_metrics`) but are published
+    in `results/targeted/panels/{widened,bedgraph,coverage,enrichment_metrics,
+    methylation_summary}/<...>/` with an aggregate `panels.tsv`; extraction
+    and HsMetrics loop over the panels within one per-sample task instead of
+    one Nextflow task per panel. Panel sections in MultiQC are generated from
+    the manifest, matching upstream's anchors.
+31. **methurator error policy** — upstream sets `errorStrategy = ignore` for
+    `METHURATOR_GTESTIMATOR`/`METHURATOR_PLOT`. The port's rules fail loudly
+    (a missing summary is not silently accepted), at the cost of not
+    matching upstream's ignore-on-error behavior.
+32. **Spike-in control implementation** — upstream runs
+    `FASTQ_CONTROLS_BISMARK` as a subworkflow with separate Bismark
+    align/extract/coverage2cytosine tasks; the port consolidates them into
+    `control_bismark_genomepreparation` + `control_bismark_calls` so the
+    intermediate BAM/coverage stay out of the published tree. The
+    `read-name` routing is simplified to the canonical
+    `<sample>.controls_align_report.txt` name (upstream's control reports all
+    use the `controls` prefix). `control_contigs` is checked against the
+    FASTA index whenever one is built; upstream only checks when an index
+    channel exists and otherwise warns.
+33. **methylsieve file layout** — the masked BAM is discarded in both, but
+    the port publishes the metrics as `results/methylsieve/<sample>/` and
+    `results/methylsieve/regions/<sample>/` (upstream's flat
+    `results/methylsieve/<sample>.*` and panel/control subdirectories).
+    The conversion-matrix TSV/PDF is kept when methylsieve writes it, so no
+    optional output is lost. `METHYLSIEVE_SUMMARY` is folded into the same
+    rules (upstream runs it as a separate process).
+34. **`--unmapped` file layout** — upstream publishes
+    `<input>_unmapped_reads_1/2.fq.gz` flat in
+    `results/<aligner>/alignments/unmapped/`. Because rule outputs are
+    static, the port publishes them in
+    `results/bismark/alignments/unmapped/<sample>/` (same file names inside,
+    per-sample directory); with zero unmapped reads the directory is empty,
+    matching upstream's glob that publishes nothing.
 
 ## Upstream 5.0.0 feature inventory
 
@@ -643,30 +840,39 @@ the reason; it is not a claim that the feature is unavailable upstream.
 | Bismark 5-Base/TAPS mode (`--illumina_5base`, `--taps`/`--five_base_baseq` with `--aligner bismark`) | `modules/nf-core/bismark/align/main.nf`, `conf/modules/bismark_align.config`, `bismarkBwamem3()`; CHANGELOG #619/#672/#683 | ported: bwa-mem3 --meth index, `--bwamem3 --five_base_index`, FASTA genome, normal dedup/extraction/report chain, FASTA-genome coverage2cytosine |
 | rastair 2.2.0 (`--taps_caller rastair2`, `--accept_rastair2_license`, `--rastair2_mbias_region`, `--rastair2_no_ml`, `--rastair2_ml_threshold`, `--rastair2_all_sites`) | `modules/nf-core/rastair2/*`, `modules/local/rastair2_summary`, `conf/modules/rastair2_*`, license gate in `utils_nfcore_methylseq_pipeline`; CHANGELOG #638/#700/#704 | ported behind the license gate: per-read M-bias, call (VCF/BED), bcftools stats, MultiQC summary |
 | `--trim_OT`/`--trim_OB` explicit TAPS trims for both callers | `workflows/methylseq/main.nf`, `subworkflows/nf-core/bam_taps_conversion`; CHANGELOG #638 | ported: overrides skip the M-bias steps; an unset one means `0,0,0,0` |
-| 5.0.0 targeted CpG-boundary filters (`widen_targets_cpg`, `filter_bedgraph_targets`, `filter_cov_targets`) and `*.targeted.cov` | `modules/local/{widen_targets_cpg,filter_bedgraph_targets,filter_cov_targets}`, `bin/widen_targets_cpg.sh`; CHANGELOG #573/#604/#653/#666/#669 | ported for one target BED, including the rastair/rastair2 `*.targeted.bed` paths |
-| Targeted TAPS / CollectHsMetrics on the final BAM of every aligner | `workflows/methylseq/main.nf` (`TARGETED_SEQUENCING` call), `subworkflows/local/targeted_sequencing` | ported: targeted rastair 0.8/2 calls, HsMetrics for bismark/bwameth/bwamem/bwamem3 |
+| 5.0.0 targeted CpG-boundary filters (`widen_targets_cpg`, `filter_bedgraph_targets`, `filter_cov_targets`) and `*.targeted.cov` | `modules/local/{widen_targets_cpg,filter_bedgraph_targets,filter_cov_targets}`, `bin/widen_targets_cpg.sh`; CHANGELOG #573/#604/#653/#666/#669 | ported for one target BED and, in Phase 3, per panel from `target_panels_manifest`, including the rastair/rastair2 `*.targeted.bed` paths |
+| Targeted TAPS / CollectHsMetrics on the final BAM of every aligner | `workflows/methylseq/main.nf` (`TARGETED_SEQUENCING` call), `subworkflows/local/targeted_sequencing` | ported: targeted rastair 0.8/2 calls, HsMetrics for bismark/bwameth/bwamem/bwamem3; Phase 3 adds the per-panel variants |
 | rastair2/dupblaster MultiQC custom content | `assets/multiqc_config.yml`, `dupblasterMqcHeader/Row`, `rastair2_summary` | ported: custom-content order + generated tables |
+
+### Ported in Phase 3
+
+| 5.0.0 feature | Evidence (upstream) | Port status |
+|---|---|---|
+| riker (`--run_riker`) | `modules/nf-core/riker/multi`, `conf/modules/riker_multi.config`, `workflows/methylseq/main.nf` (RIKER_MULTI call); CHANGELOG #645 | ported: final-BAM run on every aligner, PE/SE tool sets, hybcap with targets, ten txt tables + riker MultiQC module; PDF/RNA/BigWig extras excluded (deviation 29) |
+| methurator (`--run_methurator`, `methurator_minimum_coverage`, `methurator_t_max`, `methurator_compute_ci`) | `modules/nf-core/methurator/{gtestimator,plot}`, `conf/modules/methurator_*`; CHANGELOG #609/#697 | ported: gt-estimator + plot, upstream flags, per-sample YAML/plots; error-ignore policy intentionally not copied (deviation 31) |
+| methylsieve (`--run_methylsieve`, whole BAM + panel/control regions) | `modules/nf-core/methylsieve`, `modules/local/select_region_pairs`, `modules/local/methylsieve_summary`, `conf/modules/methylsieve.config`, `workflows/methylseq/main.nf` (isTaps branch); CHANGELOG #674/#698/#707 | ported on the rastair route: collate, whole-BAM and per-panel/control-contig runs, zero-template warning, conversion/M-bias MultiQC content; per-sample directories (deviation 33) |
+| Methylation summary (`--run_methylation_summary`) | `modules/local/methylation_summary`, `bin/methylation_summary.sh`, `workflows/methylseq/main.nf`; CHANGELOG #394/#601/#673 | ported: generalstats/beta/contigs tables for bedgraph (MethylDackel), Bismark coverage and rastair 0.8, `-c` control contigs; skipped for rastair 2 and Bismark NOMe like upstream |
+| Spike-in controls (`--control_contigs`, `--control_fasta`, `--control_reads`) | `subworkflows/local/fastq_controls_bismark`, `conf/subworkflows/fastq_controls_bismark.config`, `checkControlContigs`; CHANGELOG #394/#601/#673 | ported: separate control index, first-N control alignment, `--CX` calls, CX report + alignment report in the summary, low-read warning; index-name validation before work when an index exists |
+| UMI/fgumi (`--with_umi`, `--umi_read_structure`, `--umi_dedup_strategy`, `deduplicate_bismark --barcode`) | `modules/nf-core/fgumi/{extract,fastq,runall,zipper,dedup,sort}`, `subworkflows/local/{fastq_extract_umi_fgumi,bam_dedup_umi_fgumi,fastq_align_dedup_umi_bwamem3}`, `checkUmiInput`/`checkUmiReadNames`; CHANGELOG #650/#651/#689/#692/#694/#695 | ported on all aligners: per-sample validation, fgumi extract/fastq before trimming, zipper/sort/dedup on bwameth/bwamem, runall/dedup/sort on bwamem3, `--barcode` on Bismark, RRBS keeps dedup, fgumi MultiQC table |
+| Multi-panel targeted sequencing (`targetPanels()`, per-panel HsMetrics/MultiQC/methylation summary) | `workflows/methylseq/main.nf` (`targetPanels()`, `targetPanelsMultiqcConfig`), `subworkflows/local/targeted_sequencing`, `conf/modules/{bedtools_intersect,filter_cov_targets,picard_collecthsmetrics,methylation_summary}.config`; CHANGELOG #573/#604/#653/#666/#669 | ported through an explicit `target_panels_manifest`: per-panel widening/filtering/HsMetrics/summary, generated per-panel MultiQC sections, merged union for riker; declared directory/TSV aggregates (deviation 30) |
+| MultiQC custom content for the new features (fgumi, methylsieve, general summary, Bismark alignment mode) | `assets/multiqc_config.yml` custom_content; `workflows/methylseq/main.nf` (`ch_aligner_mqc`, `fgumiDedupRow`, `ch_methylsieve_mqc`, `ch_methylation_summary_mqc`) | ported: generated only when the producing rule ran, in the upstream custom-content order, plus a generated methurator table |
+| `--unmapped` FASTQ publication | `conf/modules/bismark_align.config` (`alignments/unmapped/*.fq.gz`), `docs/output.md`; upstream test assertions | ported: PE `*.fq.gz_unmapped_reads_1/2.fq.gz` and SE `*_unmapped_reads.fq.gz` declared and published |
+| rastair 0.8 single-end warning | `workflows/methylseq/main.nf` (isTaps + taps_caller rastair warning) | ported: the rastair 0.8 call rules log the warning, do not fail |
+| `skip_deduplication`/`rrbs` downstream BAM | `subworkflows/nf-core/fastq_align_dedup_bismark`, `fastq_align_dedup_bwameth`, `fastq_align_dedup_bwamem` (alignment BAM passed when dedup is skipped) | ported: canonical deduplicated-name symlinks to the alignment BAM on the bismark and bwameth/bwamem branches; the bwamem rrbs gate was corrected; no silent partial path |
 
 ### Excluded (with reason and evidence)
 
 | 5.0.0 feature | Evidence (upstream) | Why not ported |
 |---|---|---|
-| methylsieve (`--run_methylsieve`, per-panel/control regions) | `modules/nf-core/methylsieve`, `subworkflows/local/targeted_sequencing`; CHANGELOG #674/#698/#707 | Phase 3: a new optional conversion/M-bias branch with its own region selection, not coupled to the Phase 2 aligner/caller work. |
-| riker (`--run_riker`) | `modules/nf-core/riker/multi`; CHANGELOG #645 | Phase 3: a new optional alignment/insert-size/coverage/GC-bias branch. |
-| methurator (`--run_methurator`, min coverage/t_max/CI) | `modules/nf-core/methurator/*`; CHANGELOG #609/#697 | Phase 3: a new optional QC branch. |
-| UMI/fgumi (`--with_umi`, `--umi_read_structure`, `--umi_dedup_strategy`; fgumi extract/fastq/runall/zipper/dedup/sort; `deduplicate_bismark --barcode`) | `modules/nf-core/fgumi/*`, `subworkflows/local/{fastq_extract_umi_fgumi,bam_dedup_umi_fgumi,fastq_align_dedup_umi_bwamem3}`; CHANGELOG #650/#651/#689/#692/#694/#695 | Phase 3: a parallel UMI path across all aligners. |
-| Methylation summary and spike-in controls (`--run_methylation_summary`, `--control_contigs`, `--control_fasta`, `--control_reads`) | `bin/methylation_summary.sh`, `subworkflows/local/fastq_controls_bismark`; CHANGELOG #394/#601/#673 | Phase 3. Only the rastair 2 mode of the vendored script is wired, for the rastair2 MultiQC section. |
-| Multi-panel targeted sequencing (comma-separated `--target_regions_file`, per-panel HsMetrics/MultiQC/methylation-summary sections) | `workflows/methylseq/main.nf` (`targetPanels()`), `subworkflows/local/targeted_sequencing`; CHANGELOG #573/#604/#653/#666/#669 | Phase 3: oxo-flow's static rule outputs cannot express a variable number of panels without a panels manifest design. `config_guard` rejects a comma list instead of mis-reading it as one path. |
-| MultiQC custom content for unported features (fgumi, methylsieve, general methylation summary, bismark alignment mode) | `assets/multiqc_config.yml` custom_content; `workflows/methylseq/main.nf` | Not generated because the source features are not ported. The rastair2 and dupblaster sections are generated in Phase 2. |
-| `-profile test_taps` (mouse TAPS + methylated/unmodified spike-ins) | `conf/test_taps.config`; CHANGELOG #638 | Not ported as an upstream-equivalent dataset: the bundled fixtures are synthetic WGBS reads; the port does not claim an upstream TAPS live comparison. Phase 2 live runs use the bundled fixtures and report what they exercise. |
-| `--unmapped` FASTQ publication | `conf/modules/bismark_align.config`; upstream test assertions | The flag is passed, but the unmapped read files are not declared/published by the port (pre-existing limitation). |
+| riker PDF/RNA/BigWig outputs | `modules/nf-core/riker/multi/main.nf` optional emits (`*.pdf`, `*.rna-*`, `*.wgs-per-base.bw`), `conf/modules/riker_multi.config` | Not requested by the upstream ext.args used here (no `--pdf`, no RNA collectors, no BigWig interval); the port declares the ten txt tables and keeps the hybcap tables as extra files. The optional formats remain out (deviation 29). |
+| upstream `-profile test_taps` dataset (mouse chr19 TAPS + methylated/unmodified spike-ins) | `conf/test_taps.config`, `assets/samplesheet_taps.csv`; CHANGELOG #638 | Not committed: the reads are ~1.4 MB but the reference (`genome_taps.fa.gz`) is 19.5 MB and is fetched from nf-core/test-datasets; the port instead ships a small synthetic TAPS fixture (`test/fixtures/raw_taps`, C→T-converted reads generated from the bundled genome) and a control FASTA, and live-tests the taps + rastair2 + 5-Base paths on it. It does not claim an upstream mouse-data comparison. |
 | Parabricks 4.8.0-1 updates | `conf/modules/parabricks_*`; CHANGELOG #638/#641 | Not applicable: commercial GPU accelerator with no conda pin (see metadata `not_applicable`). |
 
 Nothing in this table is silently dropped from the workflow: an excluded
 feature is gated off and recorded here and in `metadata.json`. `config_guard`
-fails fast for removed/invalid combinations and the rastair 2 license gate.
-Engine 0.35 only warns about undeclared keys; remove them rather than
-expecting a rejection.
+fails fast for removed/invalid combinations, the rastair 2 license gate and
+an invalid panel manifest. Engine 0.35 only warns about undeclared keys;
+remove them rather than expecting a rejection.
 
 ## Test
 
@@ -676,11 +882,16 @@ and JSON, R2 auto defaults, split/comprehensive call variants, `skip_fastqc`,
 `skip_trimming`, bwameth task-local reference, Picard metrics naming and the
 split 3.4.0/3.5.0 pins, `config_guard` fail-fast behavior, the
 `coverage2cytosine` 3.6.0 report names (including NOMe), absolute
-`fasta`/`out_dir` paths, tool pins, the single-end routing dry-run, and the
-Phase 2 branches: bwa-mem3 index/align/dupblaster/mako/Picard selection,
+`fasta`/`out_dir` paths, tool pins, the single-end routing dry-run, the
+Phase 2 branches (bwa-mem3 index/align/dupblaster/mako/Picard selection,
 Bismark 5-Base/TAPS alignment and coverage2cytosine, the rastair 2 license
 gate and calling options, `trim_OT`/`trim_OB`, and the targeted CpG-boundary
-filters plus targeted TAPS):
+filters plus targeted TAPS), and the Phase 3 branches (riker/methurator/
+methylsieve flags and outputs, the methylation summary plus control
+alignment, the UMI structures/barcode/dedup routes, the multi-panel manifest
+validation and per-panel outputs, `--unmapped` publication, skip-dedup
+staging, the rastair 0.8 single-end warning, the NOMe `--CX`/`--nome-seq`
+audit, and a bash syntax check of every expanded rule shell):
 
 ```bash
 bash test/run.sh
@@ -734,6 +945,96 @@ byte-comparison with the upstream container runs:
   The fixture is WGBS, not TAPS, so these runs exercise the code paths and
   produce calls where the data supports them; they are not a claim of
   upstream-equivalent TAPS biology.
+
+### Phase 3 live verification
+
+Phase 3 was exercised with oxo-flow 0.35.0 and engine-managed conda
+environments on the same macOS arm64 development machine, against the
+bundled 2 kb fixture (and the synthetic TAPS/control fixtures). Each variant
+started from a clean `results/` + `.oxo-flow`, `-j 1`, and is an execution
+check, not a byte-comparison with the upstream container runs:
+
+- `run_riker=true` (default Bismark path) completed end to end and wrote the
+  ten declared txt tables (`S1.alignment-metrics.txt`,
+  `base-distribution-by-cycle`, `mean-quality-by-cycle`,
+  `quality-score-distribution`, `gcbias-detail`, `gcbias-summary`,
+  `isize-histogram`, `isize-metrics`, `wgs-metrics`, `wgs-coverage`) with
+  non-zero content; the run reported 0 failed rules.
+- `run_methurator=true` completed; `methurator_summary.yml` was renamed to
+  `S1.yml` (24 KB) and `methurator plot` wrote three HTML plots (one per
+  `1,10,15` minimum coverage) under `results/methurator/plots/S1/`.
+- `run_methylation_summary=true control_fasta=test/fixtures/refs/controls.fa`
+  completed: the control index/alignment/`--CX` call wrote
+  `S1.controls_align_report.txt` and `S1.controls.CX_report.txt.gz`, and the
+  summary wrote `generalstats`, `beta_hist`, `contigs` and
+  `controls_generalstats` tables for S1.
+- `aligner=bwamem3 taps=true run_methylsieve=true` with a target BED and
+  `control_contigs=chr1` completed the collate + whole-BAM + region runs:
+  `results/methylsieve/S1/` holds `S1.summary.tsv`, the conversion-matrix
+  PDF and the methylsieve MultiQC table; `regions/S1/panel/targets/` and
+  `regions/S1/control/chr1/` hold their TSV/PDF/MultiQC files and
+  `regions.tsv` lists both regions. MultiQC contains the
+  `methylsieve`, `methylsieve (panel targets)` and
+  `methylsieve (control chr1)` sections. The methylsieve rules succeeded;
+  the same run's Phase 2 `rastair_mbiasparser` task failed on this machine
+  because the cached rastair 0.8 R environment has a ggplot2 built for
+  R 4.4.3 against an r-base 4.4.0 env — an environment problem unrelated to
+  the Phase 3 code, not a methylsieve failure.
+- UMI/fgumi: `with_umi=true umi_read_structure='8M+T 8M+T'` on the default
+  Bismark route completed end to end with 0 failed rules; `fgumi extract`
+  wrote the unmapped BAM, `fgumi fastq --annotate-read-names` wrote the
+  UMI-stripped pair, `deduplicate_bismark --barcode` produced the
+  deduplicated BAM/report, and the rest of the chain (sort, extraction,
+  report, summary, MultiQC) ran on it.
+- Multi-panel targeted sequencing with `target_panels_manifest` (panel_a,
+  panel_b) + `collecthsmetrics=true` + `run_methylation_summary=true`
+  completed: both widened BEDs, both per-panel bedGraphs and coverage files,
+  both `<sample>.<panel>.CollectHsMetrics.coverage_metrics` files (with
+  interval lists), and the per-panel methylation summaries were produced.
+  The final MultiQC run contains `HsMetrics: panel_a`,
+  `HsMetrics: panel_b` (11 mentions each) and the Bismark alignment-mode
+  section, generated from the manifest.
+- UMI on bwa-mem3 (`aligner=bwamem3 taps=true with_umi=true
+  umi_read_structure='8M+T 8M+T'`, explicit `trim_OT`/`trim_OB` to skip the
+  Phase 2 M-bias step) completed: `fgumi runall` wrote the template BAM,
+  `fgumi dedup` the metrics/histogram, `fgumi sort` the final
+  `S1.markdup.sorted.bam` + BAI, the samtools stats and MultiQC fgumi table
+  (`S1: 300 templates, 299 unique, 1 duplicate, 0.33%`) were produced.
+- UMI on bwameth (`aligner=bwameth with_umi=true`, fgumi zipper route)
+  completed: `fgumi extract`/`fastq`, Trim Galore, bwameth alignment,
+  `fgumi zipper` (with the `refs/FastaRef/reference.dict` dictionary),
+  template sort, `fgumi dedup` and coordinate sort produced the final
+  `S1.markdup.sorted.bam` + BAI, MethylDackel calls and MultiQC fgumi table.
+- `riker + methurator` together completed; the MultiQC report contains the
+  native riker tables (alignment, base distribution, mean quality, quality
+  distribution, GC bias, insert size, WGS) and the generated methurator
+  table (`S1: min coverage 1/10/15, 594 reads, asymptote 125`).
+- A single-end rastair 0.8 TAPS run (`-t rastair_call_bwamem3`, S3 with
+  `single_end_mode`) completed and executed the warning branch (the engine
+  logs successful-rule stderr only on failure; the message is asserted from
+  the expanded shell in `test/run.sh`).
+- `--unmapped` on reads that do not map with Bismark (`aligner=bismark`,
+  `raw_dir=test/fixtures/raw_emseq`) published
+  `results/bismark/alignments/unmapped/S1/S1_1_val_1.fq.gz_unmapped_reads_1.fq.gz`
+  and `_2` (1 KB each); a fully mapping fixture leaves the per-sample
+  directory empty, like upstream publishing nothing.
+- `skip_deduplication=true` (Bismark) completed: the alignment BAM was
+  staged under the canonical deduplicated name, extraction/reports/coverage
+  consumed it, and no `deduplicate_bismark` ran. `aligner=bwameth rrbs=true`
+  completed with the same canonical staging and no Picard MarkDuplicates.
+- `--nomeseq=true cytosine_report=true` completed and wrote the NOMe CpG and
+  GpC reports/coverage (`S1.NOMe.CpG_report.txt.gz`,
+  `S1.NOMe.GpC_report.txt.gz`, `S1.NOMe.CpG.cov.gz`, `S1.NOMe.GpC.cov.gz`)
+  plus the context summary, confirming the `--CX` + `--nome-seq` audit.
+- `aligner=bwamem3 taps=true taps_caller=rastair2
+  accept_rastair2_license=true` on the synthetic TAPS fixture completed with
+  0 failed rules; `aligner=bismark taps=true` on the same fixture also
+  completed, exercising the 5-Base alignment/extraction paths.
+- The synthetic TAPS fixture (`test/fixtures/raw_taps`, C→T-converted reads
+  generated from the bundled genome, not the upstream mouse chr19 dataset)
+  exercises the taps + rastair 2 + 5-Base paths; the upstream mouse dataset
+  is not committed (19.5 MB reference) and no upstream-data comparison is
+  claimed.
 
 ## License
 

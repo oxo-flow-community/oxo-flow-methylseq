@@ -32,3 +32,19 @@
 /intersected.bedGraph
 /*_OT.svg
 /*_OB.svg
+
+# Phase 3 per-rule scratch files (rules run in the project cwd)
+/.methylsieve-*/
+/.methylsieve-region-*/
+/.targeted-panel-*/
+/.targeted-panels-*/
+/panel_beds.txt
+/panels.tsv
+/panels.txt
+/contigs.txt
+/merged_targets.bed
+/summary_calls/
+/reference/
+/plots/
+/collate_tmp*
+/bwameth_ref/

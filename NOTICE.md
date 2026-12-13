@@ -27,9 +27,17 @@ commit 46c8b0a474ec379d4bd6b20d7f496c7d32455cc5, tag 5.0.0).
 (Apache-2.0 §4(d): attribution notices from the Source form must be
 retained.)
 
-bin/widen_targets_cpg.sh and bin/methylation_summary.sh are vendored
-verbatim from nf-core/methylseq 5.0.0 (MIT) so the 5.0.0 targeted filters
-and the rastair 2 MultiQC summary stay byte-identical to upstream.
+bin/widen_targets_cpg.sh, bin/methylation_summary.sh and
+bin/methylsieve_summary.sh are vendored verbatim from nf-core/methylseq
+5.0.0 (MIT) so the 5.0.0 targeted filters, the rastair 2/general
+methylation summaries and the methylsieve MultiQC content stay
+byte-identical to upstream.
+
+The port also pins these upstream tools; their conda packages are
+installed, not vendored: riker 0.5.0, methurator 2.2.0,
+methylsieve 0.3.0 and fgumi 0.9.0 are MIT-licensed bioconda packages
+(per their bioconda metadata). No code from them is copied into this
+repository.
 
 rastair version 2 (used behind the accept_rastair2_license gate) is free
 for non-commercial research use only. Commercial use requires a license
