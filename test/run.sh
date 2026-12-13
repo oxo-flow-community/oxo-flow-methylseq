@@ -48,7 +48,13 @@ grep -q 'bioconda::samtools=1.25' envs/samtools.yaml envs/samtools_faidx.yaml \
 grep -q 'bioconda::samtools=1.22.1' envs/bwa.yaml \
     || fail "the BWA-MEM env must keep the upstream 1.22.1 samtools pin"
 grep -q 'bioconda::picard=3.5.0' envs/picard.yaml \
-    || fail "Picard is not pinned to 3.5.0"
+    || fail "markduplicates/addorreplacereadgroups Picard is not pinned to 3.5.0"
+grep -q 'bioconda::picard=3.4.0' envs/picard_targeted.yaml \
+    || fail "targeted Picard rules are not pinned to the upstream 3.4.0"
+grep -A1 'PICARD_MARKDUPLICATES:' main.oxoflow | grep -q 'picard: 3.5.0' \
+    || fail "software-versions file does not report Picard 3.5.0 for MarkDuplicates"
+grep -A1 'PICARD_COLLECTHSMETRICS:' main.oxoflow | grep -q 'picard: 3.4.0' \
+    || fail "software-versions file does not report Picard 3.4.0 for CollectHsMetrics"
 grep -q 'bioconda::multiqc=1.35' envs/multiqc.yaml \
     || fail "MultiQC is not pinned to 1.35"
 grep -q 'bioconda::bwameth=0.2.10' envs/bwameth.yaml \
@@ -182,6 +188,68 @@ grep -q 'markdup.sorted.metrics.txt' "$TMPDIR_TEST/bwameth.txt" \
 if grep -q 'MarkDuplicates.metrics.txt' "$TMPDIR_TEST/bwameth.txt"; then
     fail "Picard MarkDuplicates still uses the 4.x metrics file name"
 fi
+
+echo "==> config_guard: removed and incompatible keys fail fast"
+# undeclared keys are ignored by the engine (with a warning) — document that
+"$OXO" dry-run main.oxoflow --samples first:1 definitely_not_a_key=1 > "$TMPDIR_TEST/unknown-key.txt" 2>&1
+grep -q 'not a declared \[config\] key' "$TMPDIR_TEST/unknown-key.txt" \
+    || fail "engine no longer warns about undeclared config keys"
+grep -q 'Plan:' "$TMPDIR_TEST/unknown-key.txt" \
+    || fail "an undeclared key unexpectedly stopped the plan"
+# the slamseq tombstone and invalid 5.0.0 combinations are rejected
+for bad in "slamseq=true" "combined_index=true local_alignment=true" "combined_index=true aligner=bwameth" "local_alignment=true relax_mismatches=true"; do
+    # shellcheck disable=SC2086
+    "$OXO" dry-run main.oxoflow --samples first:1 $bad > "$TMPDIR_TEST/guard-dry.txt" 2>&1
+    grep -qE 'config_guard +\[run:' "$TMPDIR_TEST/guard-dry.txt" \
+        || fail "config_guard was not selected for: $bad"
+done
+# and a real run fails before doing any work
+rm -rf .oxo-flow
+if "$OXO" run main.oxoflow --samples first:1 -t config_guard slamseq=true > "$TMPDIR_TEST/guard-run.txt" 2>&1; then
+    fail "slamseq=true did not fail fast"
+fi
+grep -q 'slamseq was removed' "$TMPDIR_TEST/guard-run.txt" \
+    || fail "slamseq guard did not explain the removal"
+rm -rf .oxo-flow
+if "$OXO" run main.oxoflow --samples first:1 -t config_guard combined_index=true local_alignment=true > "$TMPDIR_TEST/guard-run2.txt" 2>&1; then
+    fail "combined_index=true + local_alignment did not fail fast"
+fi
+grep -q 'combined_index = true cannot be combined with local_alignment' "$TMPDIR_TEST/guard-run2.txt" \
+    || fail "combined_index guard did not explain the conflict"
+rm -rf .oxo-flow
+
+echo "==> coverage2cytosine: Bismark 3.6.0 report names"
+"$OXO" dry-run main.oxoflow --samples first:1 cytosine_report=true > "$TMPDIR_TEST/cyt.txt" 2>&1
+grep -A 8 'bismark_coverage2cytosine_cohort_S1 .*\[run:' "$TMPDIR_TEST/cyt.txt" \
+    > "$TMPDIR_TEST/cyt.section" || true
+grep -q 'CpG_report.txt.gz' "$TMPDIR_TEST/cyt.section" \
+    || fail "cytosine_report does not declare the 3.6.0 CpG_report.txt.gz output"
+if grep -q 'coverage/{sample}.cov.gz\|/S1.cov.gz' "$TMPDIR_TEST/cyt.section"; then
+    fail "cytosine_report still declares a CpG .cov.gz that Bismark 3.6.0 does not write"
+fi
+"$OXO" dry-run main.oxoflow --samples first:1 nomeseq=true > "$TMPDIR_TEST/nome.txt" 2>&1
+grep -A 10 'bismark_coverage2cytosine_nomeseq_cohort_S1 .*\[run:' "$TMPDIR_TEST/nome.txt" \
+    > "$TMPDIR_TEST/nome.section" || true
+grep -q 'NOMe.CpG_report.txt.gz' "$TMPDIR_TEST/nome.section" \
+    || fail "nomeseq does not declare the NOMe.CpG report"
+grep -q 'NOMe.GpC.cov.gz' "$TMPDIR_TEST/nome.section" \
+    || fail "nomeseq does not declare the NOMe.GpC coverage"
+
+echo "==> absolute fasta and out_dir paths"
+FASTA_ABS="$PWD/test/fixtures/refs/genome.fa"
+OUT_ABS="$PWD/abs-results"
+"$OXO" dry-run main.oxoflow --samples first:1 "fasta=$FASTA_ABS" "out_dir=$OUT_ABS" > "$TMPDIR_TEST/abs.txt" 2>&1
+grep -q 'case "'"$FASTA_ABS"'" in' "$TMPDIR_TEST/abs.txt" \
+    || fail "genome preparation has no absolute-path case for fasta"
+grep -q 'fasta_abs="'"$FASTA_ABS"'"' "$TMPDIR_TEST/abs.txt" \
+    || fail "genome preparation does not use the absolute fasta path"
+if grep -qF 'ln -sf "$PWD"/'"$FASTA_ABS" "$TMPDIR_TEST/abs.txt"; then
+    fail "genome preparation still prefixes an absolute fasta with \$PWD"
+fi
+grep -q 'out_dir_abs="'"$OUT_ABS"'"' "$TMPDIR_TEST/abs.txt" \
+    || fail "MultiQC has no absolute out_dir case"
+grep -q 'case "\$f" in' "$TMPDIR_TEST/abs.txt" \
+    || fail "report/MultiQC staging has no absolute input-path case"
 
 echo "==> single-end mode: engine metadata capability probe"
 # Metadata binding ({meta.*} + [workflow] metadata_file) landed in the engine
