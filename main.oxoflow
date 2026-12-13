@@ -2202,7 +2202,7 @@ input = [
     # Concatenated fallbacks (skip_trimming, multi-pair): pair 6/7
     "{config.out_dir}/fastq/{sample}_R1.fastq.gz",
     "{config.out_dir}/fastq/{sample}_R2.fastq.gz",
-    # UMI-stripped fallbacks (skip_trimming): pair 8/9, R1 10
+    # UMI-stripped fallbacks (skip_trimming): pair 7/8, R1 9
     "{config.out_dir}/fgumi/{sample}.umi_extract_1.fastq.gz",
     "{config.out_dir}/fgumi/{sample}.umi_extract_2.fastq.gz",
     "{config.out_dir}/fgumi/{sample}.umi_extract.fastq.gz",
@@ -2237,16 +2237,16 @@ ln -sf "$fasta_abs" "bwameth_ref/$fa"
 if [ "{meta.endedness}" = "SE" ]; then
     r1="{input[2]}"
     if [ ! -f "$r1" ]; then
-        if [ "{config.with_umi}" = "true" ] && [ -f "{input[10]}" ]; then
-            r1="{input[10]}"
+        if [ "{config.with_umi}" = "true" ] && [ -f "{input[9]}" ]; then
+            r1="{input[9]}"
         elif [ -f "{input[5]}" ]; then r1="{input[5]}"; else r1="{input[3]}"; fi
     fi
     reads="$r1"
 else
     r1="{input[0]}"; r2="{input[1]}"
     if [ ! -f "$r1" ] || [ ! -f "$r2" ]; then
-        if [ "{config.with_umi}" = "true" ] && [ -f "{input[8]}" ] && [ -f "{input[9]}" ]; then
-            r1="{input[8]}"; r2="{input[9]}"
+        if [ "{config.with_umi}" = "true" ] && [ -f "{input[7]}" ] && [ -f "{input[8]}" ]; then
+            r1="{input[7]}"; r2="{input[8]}"
         elif [ -f "{input[5]}" ] && [ -f "{input[6]}" ]; then
             r1="{input[5]}"; r2="{input[6]}"
         else
@@ -2288,7 +2288,7 @@ input = [
     # Concatenated fallbacks (skip_trimming, multi-pair): pair 6/7
     "{config.out_dir}/fastq/{sample}_R1.fastq.gz",
     "{config.out_dir}/fastq/{sample}_R2.fastq.gz",
-    # UMI-stripped fallbacks (skip_trimming): pair 8/9, R1 10
+    # UMI-stripped fallbacks (skip_trimming): pair 7/8, R1 9
     "{config.out_dir}/fgumi/{sample}.umi_extract_1.fastq.gz",
     "{config.out_dir}/fgumi/{sample}.umi_extract_2.fastq.gz",
     "{config.out_dir}/fgumi/{sample}.umi_extract.fastq.gz",
@@ -2304,16 +2304,16 @@ INDEX=$(find -L refs/BwaMemIndex -name "*.amb" | sed 's/\\.amb$//')
 if [ "{meta.endedness}" = "SE" ]; then
     r1="{input[2]}"
     if [ ! -f "$r1" ]; then
-        if [ "{config.with_umi}" = "true" ] && [ -f "{input[10]}" ]; then
-            r1="{input[10]}"
+        if [ "{config.with_umi}" = "true" ] && [ -f "{input[9]}" ]; then
+            r1="{input[9]}"
         elif [ -f "{input[5]}" ]; then r1="{input[5]}"; else r1="{input[3]}"; fi
     fi
     reads="$r1"
 else
     r1="{input[0]}"; r2="{input[1]}"
     if [ ! -f "$r1" ] || [ ! -f "$r2" ]; then
-        if [ "{config.with_umi}" = "true" ] && [ -f "{input[8]}" ] && [ -f "{input[9]}" ]; then
-            r1="{input[8]}"; r2="{input[9]}"
+        if [ "{config.with_umi}" = "true" ] && [ -f "{input[7]}" ] && [ -f "{input[8]}" ]; then
+            r1="{input[7]}"; r2="{input[8]}"
         elif [ -f "{input[5]}" ] && [ -f "{input[6]}" ]; then
             r1="{input[5]}"; r2="{input[6]}"
         else
@@ -2326,7 +2326,9 @@ fi
 # BWA_MEM with sort_bam=false on the UMI route. skip_deduplication keeps the
 # normal sorted alignment (the canonical staging rule consumes it).
 if [ "{config.with_umi}" = "true" ] && [ "{config.skip_deduplication}" != "true" ]; then
-    bwa mem -t {threads} "$INDEX" $reads > {sample}.bam
+    # Input order for fgumi zipper, but a real BAM (bwa emits SAM text).
+    bwa mem -t {threads} "$INDEX" $reads \
+        | samtools view -@ {threads} -b -o {sample}.bam -
 else
     bwa mem \\
         -t {threads} \\
@@ -5993,9 +5995,13 @@ root=$PWD
 scratch=".methurator-plot-{sample}"
 rm -rf "$scratch"
 mkdir -p "$scratch" {config.out_dir}/methurator/plots/{sample}
+case "{input[0]}" in
+    /*) summary_abs="{input[0]}" ;;
+    *)  summary_abs="$root/{input[0]}" ;;
+esac
 ( cd "$scratch" && methurator \
     plot \
-    --summary "$root/{input[0]}" \
+    --summary "$summary_abs" \
     --outdir . )
 if [ ! -d "$scratch/plots" ] || [ -z "$(find "$scratch/plots" -type f -name '*.html' -print -quit)" ]; then
     echo "error: methurator plot wrote no HTML report for sample {sample}" >&2
@@ -6238,6 +6244,7 @@ if [ -z "$report" ]; then
     exit 1
 fi
 bam=$(find "$scratch" -maxdepth 1 -name '*.bam' -print -quit)
+bam_name=$(basename "$bam")
 # ------------------------------------------------- controlReadsWarning
 awk -F '\t' '
     $1 == "Sequences analysed in total:" { analysed += $2; pairs = 0 }
@@ -6283,7 +6290,7 @@ se_flag=""
     --gzip \
     $se_flag \
     $ignore \
-    "$bam" )
+    "$bam_name" )
 prefix={sample}.controls
 cov=$(find "$scratch" -maxdepth 1 -name '*.bismark.cov.gz' -print -quit)
 if [ -z "$cov" ]; then
@@ -6522,9 +6529,13 @@ printf '%s\n' "{config.control_contigs}" | tr ',' '\n' | awk 'NF && !seen[$0]++'
 while IFS= read -r contig; do
     contig_args+=(--control-contig "$contig")
 done < "$scratch/contigs.txt"
+case "{input[0]}" in
+    /*) sieve_input_abs="{input[0]}" ;;
+    *)  sieve_input_abs="$root/{input[0]}" ;;
+esac
 ( cd "$scratch" && methylsieve \
     --reference "$root/refs/FastaRef/reference.fa" \
-    --input "$root/{input[0]}" \
+    --input "$sieve_input_abs" \
     --output "{sample}.masked.bam" \
     --metrics-prefix {sample} \
     --chemistry "$chem" \
@@ -7616,9 +7627,11 @@ if [ "$header" = "panel,bed" ]; then sep=','; fi
 {
     printf '%s\n' 'module_order:'
     printf '%s\n' '  - bismark'
+    printf '%s\n' '  - riker'
     printf '%s\n' '  - custom_content'
     printf '%s\n' '  - qualimap'
     printf '%s\n' '  - preseq'
+    printf '%s\n' '  - bcftools'
     printf '%s\n' '  - picard:'
     printf '%s\n' '      path_filters_exclude:'
     printf '%s\n' '        - "*.CollectHsMetrics.coverage_metrics"'
@@ -7632,13 +7645,13 @@ if [ "$header" = "panel,bed" ]; then sep=','; fi
         printf "        - \\"*.%s.CollectHsMetrics.coverage_metrics\\"\\n", $1
     }' "$manifest"
     printf '%s\n' '  - samtools'
-    printf '%s\n' '  - trim_galore'
     printf '%s\n' '  - fastqc:'
     printf '%s\n' '      name: "FastQC (raw)"'
     printf '%s\n' '      anchor: "fastqc_raw"'
     printf '%s\n' '      info: "FastQC on the input reads, run by Trim Galore before trimming."'
     printf '%s\n' '      path_filters:'
     printf '%s\n' '        - "*_raw_fastqc.zip"'
+    printf '%s\n' '  - trim_galore'
     printf '%s\n' '  - fastqc:'
     printf '%s\n' '      name: "FastQC (trimmed)"'
     printf '%s\n' '      anchor: "fastqc_trimmed"'

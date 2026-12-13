@@ -256,23 +256,29 @@ the raw (`*_raw_fastqc`) and trimmed FastQC reports, exactly as upstream
   the alignment BAM, so every downstream rule (extraction, coverage2cytosine,
   reports, MethylDackel, qualimap, preseq, riker, methurator) consumes a real
   BAM; the `bwamem` rrbs gate was also corrected. No silent partial path.
-- **Review hardening** (independent review of PR #17): the aligners prefer the
-  `fgumi fastq` reads when `skip_trimming = true`, so UMIs are stripped before
-  alignment on every route; the bwa-mem UMI route leaves its BAM in input
-  order for `fgumi zipper`; UMI + `skip_deduplication` stages the sorted
+- **Review hardening** (independent review of PR #17 and its re-review): the
+  aligners prefer the `fgumi fastq` reads when `skip_trimming = true`, so
+  UMIs are stripped before alignment on every route (including the
+  bwameth/bwa-mem UMI fallbacks, which use input indices 7/8/9); the bwa-mem
+  UMI route keeps input order for `fgumi zipper` but emits a real BAM
+  (`samtools view -b`); UMI + `skip_deduplication` stages the sorted
   alignment under the canonical markdup name (MethylDackel calls are no
   longer pruned); riker treats both `hybcap` txt tables as optional (riker
   0.5.0 writes no per-target table for BED3 targets); multi-panel
   MethylDackel files use the upstream `<base>.<panel>.targeted.bedGraph`
-  names, so CHG/CHH calls keep their context in the summary; every per-sample
-  rule uses a literal per-sample scratch directory and removes only that
-  directory; case-insensitive methylsieve region table collection; control
-  FASTA validation (empty/invalid/duplicate names fail, >10 MB warns);
-  single-panel labels are sanitised; the single-end control alignment omits
-  `--minins`/`--maxins`; the generated per-panel MultiQC config carries the
-  upstream `module_order` and `table_columns_visible`; and the methurator
-  MultiQC table keeps one row per minimum coverage instead of collapsing to
-  the last row.
+  names, so CHG/CHH calls keep their context in the summary; the per-sample
+  rules that run tools in the project cwd use a literal per-sample scratch
+  directory and remove only that directory; the control extractor receives
+  the BAM name relative to its scratch cwd; case-insensitive methylsieve
+  region table collection; control FASTA validation (empty/invalid/duplicate
+  names fail, >10 MB warns); single-panel labels are sanitised; the
+  single-end control alignment omits `--minins`/`--maxins`; methurator plot
+  and methylsieve stage absolute `out_dir` inputs without a doubled
+  `$PWD//` prefix; the generated per-panel MultiQC config carries the
+  upstream `module_order` (bismark, riker, custom_content, qualimap, preseq,
+  bcftools, picard, samtools, fastqc raw, trim_galore, fastqc trimmed) and
+  `table_columns_visible`; and the methurator MultiQC table keeps one row
+  per minimum coverage instead of collapsing to the last row.
 
 ## Installation
 
@@ -1142,6 +1148,34 @@ expanded shell was not valid bash), single-backslash `\n`/`\"` escapes in
 embedded awk programs (TOML decoded them into real newlines/quotes), an
 empty-array expansion in `methylsieve` that fails under `set -u` on bash
 3.2, and `methurator` treating the reference FASTA as a candidate BAM.
+
+### Re-review verification (PR #17 review, second round)
+
+The second-round findings were re-tested live with oxo-flow 0.35.0 and the
+same conda environments:
+
+- **UMI + skip_trimming on bwameth/bwa-mem**: the corrected fallback indices
+  (7/8 for the pair, 9 for the single-end read) feed the fgumi FASTQs to
+  both aligners. On the 100 bp WGBS fixture the final
+  `results/{bwameth,bwamem}/deduplicated/S1.markdup.sorted.bam` is a
+  `samtools quickcheck`-valid BAM with 92 bp reads (100 - 8 bp UMI); on the
+  150 bp EM-seq fixture the same runs give 142 bp. `fgumi fastq` (bwameth)
+  and `fgumi zipper` (bwa-mem) succeeded, and the raw bwa-mem alignment
+  (`samtools view -b`) is a valid BAM in input order.
+- **Control extractor path**: `run_methylation_summary=true
+  control_fasta=test/fixtures/refs/controls.fa` completed `EXIT=0` with the
+  real `bismark_methylation_extractor`; it wrote
+  `S1.controls.CX_report.txt.gz` and the controls General Statistics table.
+  The extractor now receives the BAM basename, so it resolves inside the
+  scratch cwd.
+- **Absolute `out_dir`**: methylsieve (`out_dir=/tmp/phase3-abs-sieve-results`)
+  and methurator (`out_dir=/tmp/phase3-abs-meth-results`) both completed
+  `EXIT=0`; the staged inputs are passed as absolute paths (no `$PWD//...`),
+  and the metrics/plots were published under the absolute output tree.
+- **Panel MultiQC order**: the generated config now emits the upstream
+  order (bismark, riker, custom_content, qualimap, preseq, bcftools, picard,
+  samtools, fastqc raw, trim_galore, fastqc trimmed) with the per-panel
+  Picard sections spliced in and the panel columns hidden.
 
 ## License
 

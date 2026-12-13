@@ -973,6 +973,63 @@ STUB
 grep -q -- '-1 S1_1_val_1.fq.gz -2 S1_2_val_2.fq.gz' "$SB/bismark.log" \
     || fail "Bismark is not invoked on the fgumi-stripped staged reads"
 
+# bwameth and bwa-mem must use the same fgumi fallbacks (indices 7/8 for the
+# pair, 9 for the single-end read) and bwa-mem must emit a real BAM.
+for aligner in bwameth bwamem; do
+    if [ "$aligner" = bwameth ]; then
+        rule=bwameth_align
+        tool=bwameth.py
+    else
+        rule=bwa_mem
+        tool=bwa
+    fi
+    expanded_instance "$rule" "${rule}_cohort_S1" \
+        ".phase3-reg-umi-skip-$aligner.oxoflow" "$TMPDIR_TEST/reg-h1-$aligner.sh"
+    SB="$TMPDIR_TEST/reg-h1-$aligner-sb"
+    mkdir -p "$SB/results/fgumi" "$SB/results/trimgalore" "$SB/results/$aligner/alignments" \
+        "$SB/test/fixtures/raw" "$SB/test/fixtures/refs" "$SB/stubs"
+    : > "$SB/results/fgumi/S1.umi_extract_1.fastq.gz"
+    : > "$SB/results/fgumi/S1.umi_extract_2.fastq.gz"
+    : > "$SB/test/fixtures/raw/S1_R1.fastq.gz"
+    : > "$SB/test/fixtures/raw/S1_R2.fastq.gz"
+    : > "$SB/test/fixtures/refs/genome.fa"
+    if [ "$aligner" = bwameth ]; then
+        mkdir -p "$SB/refs/BwamethIndex"
+        : > "$SB/refs/BwamethIndex/genome.fa"
+    else
+        mkdir -p "$SB/refs/BwaMemIndex"
+        : > "$SB/refs/BwaMemIndex/genome.amb"
+    fi
+    make_stub "$SB/stubs/$tool" <<'STUB'
+#!/usr/bin/env bash
+printf '%s
+' "$*" >> "$STUB_LOG"
+printf '@HD\tVN:1.6\n@SQ\tSN:chr1\tLN:1000\nr1\t0\tchr1\t1\t60\t10M\t*\t0\t0\tACGTACGTAC\t**********\n'
+STUB
+    make_stub "$SB/stubs/samtools" <<'STUB'
+#!/usr/bin/env bash
+printf 'samtools %s\n' "$*" >> "$STUB_LOG"
+if [ "$1" = view ] || [ "$1" = sort ]; then
+    out=""
+    args=("$@")
+    for ((i = 0; i < ${#args[@]}; i++)); do
+        [ "${args[$i]}" = "-o" ] && out=${args[$((i + 1))]}
+    done
+    cat > /dev/null
+    [ -n "$out" ] && printf 'BAM\001' > "$out"
+fi
+STUB
+    ( cd "$SB" && PATH="$SB/stubs:$PATH" STUB_LOG="$SB/calls.log" \
+        bash "$TMPDIR_TEST/reg-h1-$aligner.sh" ) > "$TMPDIR_TEST/reg-h1-$aligner-run.txt" 2>&1 \
+        || { cat "$TMPDIR_TEST/reg-h1-$aligner-run.txt" >&2; fail "the UMI + skip_trimming $aligner shell failed"; }
+    grep -q 'results/fgumi/S1.umi_extract_1.fastq.gz' "$SB/calls.log" \
+        || fail "UMI + skip_trimming $aligner does not align the fgumi R1"
+    grep -q 'results/fgumi/S1.umi_extract_2.fastq.gz' "$SB/calls.log" \
+        || fail "UMI + skip_trimming $aligner does not align the fgumi R2"
+    [ "$(od -An -t x1 -N4 "$SB/results/$aligner/alignments/S1.bam" | tr -d ' \n')" = "42414d01" ] \
+        || fail "the UMI + skip_trimming $aligner output is not a BAM"
+done
+
 echo "==> review HIGH 2: the bwa-mem UMI route leaves alignments in input order"
 make_variant .phase3-reg-bwamem-umi.oxoflow aligner=bwamem with_umi=true umi_read_structure='8M+T 8M+T'
 make_variant .phase3-reg-bwamem.oxoflow aligner=bwamem
@@ -992,13 +1049,14 @@ STUB
     make_stub "$SB/stubs/samtools" <<'STUB'
 #!/usr/bin/env bash
 printf 'samtools %s\n' "$*" >> "$STUB_LOG"
-if [ "$1" = sort ]; then
+if [ "$1" = view ] || [ "$1" = sort ]; then
     out=""
     args=("$@")
     for ((i = 0; i < ${#args[@]}; i++)); do
         [ "${args[$i]}" = "-o" ] && out=${args[$((i + 1))]}
     done
-    [ -n "$out" ] && cat > "$out"
+    cat > /dev/null
+    [ -n "$out" ] && printf 'BAM\001' > "$out"
 fi
 STUB
     ( cd "$SB" && PATH="$SB/stubs:$PATH" STUB_LOG="$SB/calls.log" bash "$TMPDIR_TEST/reg-h2-$mode.sh" ) \
@@ -1006,9 +1064,13 @@ STUB
         || { cat "$TMPDIR_TEST/reg-h2-$mode.txt" >&2; fail "the bwa-mem $mode shell failed"; }
 done
 grep -q '^bwa ' "$TMPDIR_TEST/reg-h2-umi/calls.log" || fail "the bwa-mem UMI route did not run bwa"
-if grep -q '^samtools ' "$TMPDIR_TEST/reg-h2-umi/calls.log"; then
+if grep -q '^samtools sort ' "$TMPDIR_TEST/reg-h2-umi/calls.log"; then
     fail "the bwa-mem UMI route coordinate-sorts before fgumi zipper"
 fi
+grep -q '^samtools view ' "$TMPDIR_TEST/reg-h2-umi/calls.log" \
+    || fail "the bwa-mem UMI route does not emit BAM through samtools view"
+[ "$(od -An -t x1 -N4 "$TMPDIR_TEST/reg-h2-umi/results/bwamem/alignments/S1.bam" | tr -d ' \n')" = "42414d01" ] \
+    || fail "the bwa-mem UMI route writes SAM text, not a BAM"
 if ! grep -q '^samtools sort ' "$TMPDIR_TEST/reg-h2-plain/calls.log"; then
     fail "the non-UMI bwa-mem route no longer sorts its alignment"
 fi
@@ -1070,6 +1132,68 @@ done
     || fail "the optional hybcap per-target table unexpectedly exists"
 grep -q -- '--hybcap::targets' "$SB/calls.log" \
     || fail "riker did not receive the target BED for hybcap metrics"
+
+echo "==> review MEDIUM: absolute out_dir keeps staged input paths absolute"
+ABS_OUT="$TMPDIR_TEST/abs-out"
+make_variant .phase3-reg-abs-sieve.oxoflow aligner=bwamem3 taps=true run_methylsieve=true \
+    "out_dir=$ABS_OUT"
+expanded_instance methylsieve methylsieve_cohort_S1 .phase3-reg-abs-sieve.oxoflow \
+    "$TMPDIR_TEST/reg-abs-sieve.sh"
+SB="$TMPDIR_TEST/reg-abs-sieve-sb"
+mkdir -p "$SB/refs/FastaRef" "$ABS_OUT/methylsieve/collate" "$SB/stubs" "$SB/bin"
+cp -R bin/. "$SB/bin/"
+: > "$SB/refs/FastaRef/reference.fa"
+: > "$SB/refs/FastaRef/reference.fa.fai"
+: > "$ABS_OUT/methylsieve/collate/S1.collated.bam"
+make_stub "$SB/stubs/methylsieve" <<'STUB'
+#!/usr/bin/env bash
+printf '%s\n' "$*" >> "$STUB_LOG"
+in=""; ref=""
+args=("$@")
+for ((i = 0; i < ${#args[@]}; i++)); do
+    [ "${args[$i]}" = "--input" ] && in=${args[$((i + 1))]}
+    [ "${args[$i]}" = "--reference" ] && ref=${args[$((i + 1))]}
+done
+[ -f "$in" ] || { echo "methylsieve input does not exist: $in" >&2; exit 1; }
+[ -f "$ref" ] || { echo "methylsieve reference does not exist: $ref" >&2; exit 1; }
+printf 'x\n' > S1.masked.bam
+printf 'x\n' > S1.summary.tsv
+printf 'x\n' > S1.methylsieve_mqc.tsv
+STUB
+( cd "$SB" && PATH="$SB/stubs:$PATH" STUB_LOG="$SB/calls.log" bash "$TMPDIR_TEST/reg-abs-sieve.sh" ) \
+    > "$TMPDIR_TEST/reg-abs-sieve.log" 2>&1 \
+    || { cat "$TMPDIR_TEST/reg-abs-sieve.log" >&2; fail "methylsieve failed with an absolute out_dir"; }
+[ -f "$ABS_OUT/methylsieve/S1/S1.summary.tsv" ] \
+    || fail "methylsieve did not publish metrics under an absolute out_dir"
+grep -q -- "$ABS_OUT/methylsieve/collate/S1.collated.bam" "$SB/calls.log" \
+    || fail "methylsieve did not receive the absolute input path"
+
+ABS_PLOT="$TMPDIR_TEST/abs-plot"
+make_variant .phase3-reg-abs-methurator.oxoflow run_methurator=true "out_dir=$ABS_PLOT"
+expanded_instance methurator_plot methurator_plot_cohort_S1 \
+    .phase3-reg-abs-methurator.oxoflow "$TMPDIR_TEST/reg-abs-methurator.sh"
+SB="$TMPDIR_TEST/reg-abs-methurator-sb"
+mkdir -p "$SB/stubs" "$ABS_PLOT/methurator/summaries"
+printf 'x\n' > "$ABS_PLOT/methurator/summaries/S1.yml"
+make_stub "$SB/stubs/methurator" <<'STUB'
+#!/usr/bin/env bash
+printf '%s\n' "$*" >> "$STUB_LOG"
+summary=""
+args=("$@")
+for ((i = 0; i < ${#args[@]}; i++)); do
+    [ "${args[$i]}" = "--summary" ] && summary=${args[$((i + 1))]}
+done
+[ -f "$summary" ] || { echo "methurator summary does not exist: $summary" >&2; exit 1; }
+mkdir -p plots
+printf '<html>\n' > plots/S1.html
+STUB
+( cd "$SB" && PATH="$SB/stubs:$PATH" STUB_LOG="$SB/calls.log" bash "$TMPDIR_TEST/reg-abs-methurator.sh" ) \
+    > "$TMPDIR_TEST/reg-abs-methurator.log" 2>&1 \
+    || { cat "$TMPDIR_TEST/reg-abs-methurator.log" >&2; fail "methurator plot failed with an absolute out_dir"; }
+[ -f "$ABS_PLOT/methurator/plots/S1/S1.html" ] \
+    || fail "methurator plot did not publish its report under an absolute out_dir"
+grep -q -- "$ABS_PLOT/methurator/summaries/S1.yml" "$SB/calls.log" \
+    || fail "methurator plot did not receive the absolute summary path"
 
 echo "==> review HIGH 5: multi-panel MethylDackel files keep their context names"
 make_variant .phase3-reg-panels.oxoflow aligner=bwameth all_contexts=true \
@@ -1273,13 +1397,26 @@ grep -q '^module_order:' "$CFG" || fail "the per-panel MultiQC config has no mod
 grep -q '^table_columns_visible:' "$CFG" || fail "the per-panel MultiQC config has no table_columns_visible"
 grep -q '"HsMetrics: panel_a: HsMetrics": false' "$CFG" \
     || fail "the per-panel MultiQC config does not hide the merged HsMetrics columns"
-B_ORDER=$(grep -n '^  - bismark$' "$CFG" | cut -d: -f1)
-C_ORDER=$(grep -n '^  - custom_content$' "$CFG" | cut -d: -f1)
-S_ORDER=$(grep -n '^  - samtools$' "$CFG" | cut -d: -f1)
-T_ORDER=$(grep -n '^  - trim_galore$' "$CFG" | cut -d: -f1)
-[ -n "$B_ORDER" ] && [ -n "$C_ORDER" ] && [ -n "$S_ORDER" ] && [ -n "$T_ORDER" ] \
-    || fail "the per-panel MultiQC module_order is incomplete"
-[ "$B_ORDER" -lt "$C_ORDER" ] && [ "$C_ORDER" -lt "$S_ORDER" ] && [ "$S_ORDER" -lt "$T_ORDER" ] \
+line_of() { grep -n -- "$1" "$CFG" | cut -d: -f1 | head -n 1; }
+B_ORDER=$(line_of '^  - bismark$')
+R_ORDER=$(line_of '^  - riker$')
+C_ORDER=$(line_of '^  - custom_content$')
+Q_ORDER=$(line_of '^  - qualimap$')
+P_ORDER=$(line_of '^  - preseq$')
+BC_ORDER=$(line_of '^  - bcftools$')
+S_ORDER=$(line_of '^  - samtools$')
+FR_ORDER=$(line_of 'name: "FastQC (raw)"')
+T_ORDER=$(line_of '^  - trim_galore$')
+FT_ORDER=$(line_of 'name: "FastQC (trimmed)"')
+for order in "$B_ORDER" "$R_ORDER" "$C_ORDER" "$Q_ORDER" "$P_ORDER" "$BC_ORDER" \
+             "$S_ORDER" "$FR_ORDER" "$T_ORDER" "$FT_ORDER"; do
+    [ -n "$order" ] || fail "the per-panel MultiQC module_order is incomplete"
+done
+[ "$B_ORDER" -lt "$R_ORDER" ] && [ "$R_ORDER" -lt "$C_ORDER" ] \
+    && [ "$C_ORDER" -lt "$Q_ORDER" ] && [ "$Q_ORDER" -lt "$P_ORDER" ] \
+    && [ "$P_ORDER" -lt "$BC_ORDER" ] && [ "$BC_ORDER" -lt "$S_ORDER" ] \
+    && [ "$S_ORDER" -lt "$FR_ORDER" ] && [ "$FR_ORDER" -lt "$T_ORDER" ] \
+    && [ "$T_ORDER" -lt "$FT_ORDER" ] \
     || fail "the per-panel MultiQC module_order is not the upstream order"
 
 echo "==> review LOW 13/14: excluded scope and environment comments stay current"
@@ -1333,6 +1470,8 @@ STUB
 make_stub "$SB/stubs/bismark_methylation_extractor" <<'STUB'
 #!/usr/bin/env bash
 printf 'extractor %s\n' "$*" >> "$STUB_LOG"
+for last; do :; done
+[ -f "$last" ] || { echo "missing BAM argument: $last" >&2; exit 1; }
 : > S3.controls.bismark.cov.gz
 STUB
 make_stub "$SB/stubs/coverage2cytosine" <<'STUB'
@@ -1347,5 +1486,44 @@ STUB
 if grep -q -- '--minins\|--maxins' "$SB/calls.log"; then
     fail "the single-end control alignment still passes --minins/--maxins"
 fi
+
+# The paired-end control path must also hand the extractor a BAM that exists
+# in its scratch cwd (it used to pass a project-root-relative path).
+make_variant .phase3-reg-control-pe.oxoflow control_fasta=test/fixtures/refs/controls.fa \
+    minins=100 maxins=500
+expanded_instance control_bismark_calls control_bismark_calls_cohort_S1 \
+    .phase3-reg-control-pe.oxoflow "$TMPDIR_TEST/reg-control-pe.sh"
+SB="$TMPDIR_TEST/reg-control-pe-sb"
+mkdir -p "$SB/refs/ControlBismarkIndex" "$SB/results/trimgalore" \
+    "$SB/results/controls/alignments" "$SB/results/controls/methylation_calls" "$SB/stubs"
+: > "$SB/refs/ControlBismarkIndex/control.fa"
+: > "$SB/results/trimgalore/S1_1_val_1.fq.gz"
+: > "$SB/results/trimgalore/S1_2_val_2.fq.gz"
+make_stub "$SB/stubs/bismark" <<'STUB'
+#!/usr/bin/env bash
+printf 'bismark %s\n' "$*" >> "$STUB_LOG"
+printf 'Sequence pairs analysed in total:\t100\nNumber of paired-end alignments with a unique best hit:\t200\n' > S1.controls_bismark_bt2_PE_report.txt
+: > S1.controls_bismark_bt2.bam
+STUB
+make_stub "$SB/stubs/bismark_methylation_extractor" <<'STUB'
+#!/usr/bin/env bash
+printf 'extractor %s\n' "$*" >> "$STUB_LOG"
+for last; do :; done
+[ -f "$last" ] || { echo "missing BAM argument: $last" >&2; exit 1; }
+: > S1.controls.bismark.cov.gz
+STUB
+make_stub "$SB/stubs/coverage2cytosine" <<'STUB'
+#!/usr/bin/env bash
+printf 'cov2cyt %s\n' "$*" >> "$STUB_LOG"
+: > S1.controls.CX_report.txt.gz
+: > S1.controls.cytosine_context_summary.txt
+STUB
+( cd "$SB" && PATH="$SB/stubs:$PATH" STUB_LOG="$SB/calls.log" bash "$TMPDIR_TEST/reg-control-pe.sh" ) \
+    > "$TMPDIR_TEST/reg-control-pe.log" 2>&1 \
+    || { cat "$TMPDIR_TEST/reg-control-pe.log" >&2; fail "the paired-end control alignment shell failed"; }
+grep -q -- '--minins 100 --maxins 500' "$SB/calls.log" \
+    || fail "the paired-end control alignment dropped --minins/--maxins"
+grep -q '^extractor ' "$SB/calls.log" \
+    || fail "the paired-end control extractor did not run"
 
 echo "PASS"
