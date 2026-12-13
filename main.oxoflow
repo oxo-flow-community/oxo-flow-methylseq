@@ -28,9 +28,24 @@
 #   targeted CpG-boundary widening/filtering (widen_targets_cpg +
 #   filter_bedgraph_targets/filter_cov_targets, `*.targeted.cov`) and
 #   targeted rastair/rastair2 calls (`*.targeted.bed`).
-# Phase 3 (methylsieve, riker, methurator, UMI/fgumi, methylation summary,
-# spike-in controls and multi-panel targeted sequencing) remains excluded and
-# is recorded in the README inventory and metadata.json.
+# Phase 3 adds:
+# - riker 0.5.0 metrics on the final BAM of every aligner (`run_riker`),
+#   methurator 2.2.0 saturation estimates (`run_methurator`) and
+#   methylsieve 0.3.0 conversion/M-bias metrics on the rastair route
+#   (`run_methylsieve`, whole BAM + target panels + control contigs);
+# - the general methylation summary (`run_methylation_summary`) and the
+#   spike-in controls (`control_contigs`, `control_fasta`, `control_reads`);
+# - UMI-aware duplicate marking (`with_umi`, `umi_read_structure`,
+#   `umi_dedup_strategy`) with fgumi 0.9.0 on the bwa routes and
+#   deduplicate_bismark --barcode on the Bismark routes;
+# - multi-panel targeted sequencing through an explicit
+#   `target_panels_manifest` (panel<TAB>bed) with per-panel filters,
+#   CollectHsMetrics and methylation summaries;
+# - MultiQC content for all of them, --unmapped FASTQ publication, the
+#   rastair 0.8 single-end warning and the skip_deduplication/rrbs canonical
+#   staging fix.
+# The upstream mouse test_taps dataset and the riker PDF/RNA/BigWig extras
+# remain excluded and are recorded in the README inventory and metadata.json.
 #
 # Fidelity notes:
 # - Commands mirror the upstream modules under the same param defaults
@@ -48,11 +63,12 @@
 #   bismark_hisat, bwameth and bwamem, plus the TAPS (rastair 0.8),
 #   methyldackel, qualimap, preseq, targeted-sequencing (bedtools + picard)
 #   and prebuilt-index (untar/gunzip) branches. Phase 2 adds bwa-mem3,
-#   Bismark 5-Base/TAPS, rastair2 and the 5.0.0 targeted filters. The
-#   remaining 5.0.0 features (methylsieve, riker, methurator, UMI/fgumi,
-#   general methylation summary, spike-in controls and multi-panel targets)
-#   are explicitly excluded (see README "Upstream 5.0.0 feature
-#   inventory"); they are not silently implied.
+#   Bismark 5-Base/TAPS, rastair2 and the 5.0.0 targeted filters; Phase 3
+#   adds riker, methurator, methylsieve, the general methylation summary
+#   and spike-in controls, UMI/fgumi and multi-panel targeted sequencing
+#   (see README "Upstream 5.0.0 feature inventory"). Only the upstream
+#   mouse test_taps dataset and the riker PDF/RNA/BigWig extras remain
+#   excluded; they are not silently implied.
 # - The Bismark index is always built from the reference FASTA unless
 #   config.bismark_index points at a prebuilt archive (upstream default when
 #   no --bismark_index is given). A gzipped reference FASTA is decompressed
@@ -100,8 +116,10 @@
 # - dupblaster's intermediate BAM is declared under
 #   results/bwamem3/deduplicated/dupblaster/ for the DAG; upstream publishes
 #   only its metrics and mako's sorted BAM.
-# - multi-panel targeted sequencing is Phase 3; config_guard rejects a
-#   comma-separated target_regions_file instead of mis-reading it as one path.
+# - multi-panel targeted sequencing uses an explicit target_panels_manifest
+#   (panel<TAB>bed) because rule outputs are static; config_guard rejects a
+#   comma-separated target_regions_file instead of mis-reading it as one path, and
+#   validates the manifest (duplicates, missing/empty BEDs, empty manifest).
 # - Bismark methylation extraction reserves 72G (upstream: process_medium 36G,
 #   raised to 72G only with --nomeseq) so one rule covers both modes; the
 #   default path's command and outputs are unchanged.
@@ -282,15 +300,60 @@ use_mem2 = false
 run_qualimap = false
 run_preseq = false
 run_targeted_sequencing = false
+# riker multi alignment/insert-size/coverage/GC-bias metrics on the final BAM
+# of every aligner (upstream: --run_riker, default false)
+run_riker = false
+# methurator genome-wide methylation saturation estimate (upstream:
+# --run_methurator + the three options, default false). The upstream
+# gtestimator/plot processes are error-ignored (conf/base.config); the port's
+# rules fail loudly instead (documented deviation).
+run_methurator = false
+methurator_minimum_coverage = "1,10,15"
+methurator_t_max = 10
+methurator_compute_ci = false
+# methylsieve conversion/M-bias metrics on the rastair TAPS/5-Base route
+# (upstream: --run_methylsieve, default false; upstream only invokes it inside
+# the isTaps() branch, the port rejects other routes at launch).
+run_methylsieve = false
+# Per-sample methylation summary for MultiQC from the MethylDackel bedGraphs,
+# Bismark coverage files or rastair 0.8 calls (upstream:
+# --run_methylation_summary, default false)
+run_methylation_summary = false
+# Spike-in controls (upstream: --control_contigs / --control_fasta /
+# --control_reads). control_contigs is a comma-separated list of contigs in
+# the reference; control_fasta is a separate (optionally gzipped) FASTA whose
+# first control_reads reads per sample are aligned with Bismark on the plain
+# bismark/bismark_hisat routes only (not NOMe, not 5-Base/TAPS).
+control_contigs = ""
+control_fasta = ""
+control_reads = 2000000
+# UMI-aware duplicate marking (upstream: --with_umi, --umi_read_structure,
+# --umi_dedup_strategy). Inline UMIs use one read structure per FASTQ (two for
+# paired-end, the first one for single-end); empty means the UMI is the last
+# colon-separated field of the read names. fgumi dedup runs on the bwa routes;
+# Bismark deduplicates on the UMI in the read names (deduplicate_bismark
+# --barcode). With UMIs, --rrbs no longer skips deduplication, like upstream.
+with_umi = false
+umi_read_structure = ""
+umi_dedup_strategy = "adjacency"
 # Collect Picard HS metrics within the targeted-sequencing branch
 # (upstream: --collecthsmetrics, default false)
 collecthsmetrics = false
 # Targeted-sequencing inputs (upstream: --target_regions_file /
-# --bamqc_regions_file, default empty). One BED; upstream 5.0.0 also accepts a
-# comma-separated panel list, which is deferred to Phase 3 (the port's static
-# rule outputs cannot express a variable number of panels) and rejected by
-# config_guard rather than mis-read as one path.
+# --bamqc_regions_file, default empty). target_regions_file stays the
+# single-panel BED, exactly like the upstream single-panel invocation.
 target_regions_file = ""
+# Multi-panel targeted sequencing: a TSV manifest with a `panel<TAB>bed`
+# header and one row per panel (Phase 3 replaces upstream's comma-separated
+# --target_regions_file list, whose variable length oxo-flow's static rule
+# outputs cannot express). Panel names are unique, use only letters, digits,
+# '.', '_' and '-', and become the per-panel file labels; each BED must exist
+# and be non-empty. Requires run_targeted_sequencing = true and excludes
+# target_regions_file. Per-panel files are published under
+# results/targeted/panels/<stage>/<sample>/ and aggregated into declared
+# directory/metrics outputs (see README deviations). Never silently dropped:
+# config_guard rejects a missing/empty BED or a duplicate/colliding name.
+target_panels_manifest = ""
 bamqc_regions_file = ""
 # Methyldackel options (upstream params with the same defaults, active on
 # the bwameth branch when TAPS is off)
@@ -322,9 +385,9 @@ samples = ["S1", "S2"]
 # removed by the user. This rule always runs and reproduces upstream 5.0.0's
 # launch checks for the ported parameters: the removed slamseq key, the
 # 5.0.0 aligner/5-Base/dedup option combinations, the rastair 2 license
-# gate, the trim format, and the multi-panel targeted path that Phase 3 has
-# not ported yet. Options that upstream only warns about are warned about
-# here in the same way.
+# gate, the trim format, the panel manifest and the Phase 3 control/UMI
+# combinations. Options that upstream only warns about are warned about here
+# in the same way.
 [[rules]]
 name = "config_guard"
 description = "Fail fast on removed keys, invalid 5.0.0 combinations and the rastair 2 license gate"
@@ -505,13 +568,156 @@ if [ "{config.rastair2_no_ml}" = "true" ] && [ -n "{config.rastair2_ml_threshold
 fi
 
 # --------------------------------------------------------------- targeted
-if [ "{config.run_targeted_sequencing}" = "true" ] && [ -z "{config.target_regions_file}" ]; then
-    fail "target_regions_file must be specified when using run_targeted_sequencing."
+if [ "{config.run_targeted_sequencing}" = "true" ] && [ -z "{config.target_regions_file}" ] && [ -z "{config.target_panels_manifest}" ]; then
+    fail "target_regions_file must be specified when using run_targeted_sequencing (or set target_panels_manifest for several panels)."
 fi
 if [ "{config.run_targeted_sequencing}" = "true" ]; then
     case "{config.target_regions_file}" in
-        *,*) fail "target_regions_file: multi-panel targeted sequencing (comma-separated BEDs) is not ported in Phase 2; use one BED and see the README inventory for the remaining Phase 3 work." ;;
+        *,*) fail "target_regions_file: use the explicit target_panels_manifest TSV (panel<TAB>bed) for multi-panel targeted sequencing instead of a comma-separated BED list." ;;
     esac
+fi
+if [ -n "{config.target_panels_manifest}" ]; then
+    if [ "{config.run_targeted_sequencing}" != "true" ]; then
+        fail "target_panels_manifest requires run_targeted_sequencing = true."
+    fi
+    if [ -n "{config.target_regions_file}" ]; then
+        fail "target_regions_file and target_panels_manifest are mutually exclusive: use one single BED or one panel manifest."
+    fi
+    manifest="{config.target_panels_manifest}"
+    if [ ! -f "$manifest" ]; then
+        fail "target_panels_manifest '$manifest' does not exist."
+    fi
+    if [ ! -s "$manifest" ]; then
+        fail "target_panels_manifest '$manifest' is empty."
+    fi
+    # Header must be panel<TAB>bed or panel,bed (a CSV manifest then keeps
+    # commas on its data rows); a trailing CR from CRLF files is ignored.
+    header=$(head -n 1 "$manifest" | tr -d '\r')
+    sep=$'\t'
+    if [ "$header" = "panel,bed" ]; then
+        sep=','
+    elif [ "$header" != "$(printf 'panel\tbed')" ]; then
+        fail "target_panels_manifest '$manifest' must start with a 'panel<TAB>bed' (or panel,bed) header."
+    fi
+    seen_names=""
+    seen_sanitized=""
+    line_no=0
+    while IFS="$sep" read -r panel bed extra || [ -n "$panel" ]; do
+        line_no=$((line_no + 1))
+        [ "$line_no" -eq 1 ] && continue
+        panel=$(printf '%s' "$panel" | tr -d '\r')
+        bed=$(printf '%s' "$bed" | tr -d '\r')
+        [ -z "$panel" ] && [ -z "$bed" ] && continue
+        if [ -n "$extra" ]; then
+            fail "target_panels_manifest '$manifest' line $line_no has more than two columns."
+        fi
+        if [ -z "$panel" ] || [ -z "$bed" ]; then
+            fail "target_panels_manifest '$manifest' line $line_no must hold both a panel name and a BED path."
+        fi
+        if ! printf '%s\n' "$panel" | grep -Eq '^[A-Za-z0-9._-]+$'; then
+            fail "target_panels_manifest panel '$panel' (line $line_no) may only use letters, digits, '.', '_' and '-'."
+        fi
+        if printf '%s\n' "$seen_names" | grep -qxF -- "$panel"; then
+            fail "target_panels_manifest lists panel '$panel' more than once."
+        fi
+        seen_names="$seen_names
+$panel"
+        if printf '%s\n' "$seen_sanitized" | grep -qxF -- "$panel"; then
+            fail "target_panels_manifest panels collide after sanitisation at '$panel'."
+        fi
+        seen_sanitized="$seen_sanitized
+$panel"
+        if [ ! -f "$bed" ]; then
+            fail "target_panels_manifest panel '$panel' BED '$bed' (line $line_no) does not exist."
+        fi
+        if [ ! -s "$bed" ]; then
+            fail "target_panels_manifest panel '$panel' BED '$bed' (line $line_no) is empty."
+        fi
+    done < "$manifest"
+    if [ -z "$(printf '%s' "$seen_names" | tr -d '\n')" ]; then
+        fail "target_panels_manifest '$manifest' has no panel rows."
+    fi
+fi
+# ---------------------------------------------------------- Phase 3 branches
+# methylsieve wraps the rastair TAPS/5-Base branch (upstream only calls it
+# inside isTaps()); reject the combination instead of silently ignoring it.
+if [ "{config.run_methylsieve}" = "true" ] && [ "$taps_route" != true ]; then
+    fail "run_methylsieve only applies to the rastair route (TAPS or 5-Base data with aligner = bwamem3, bwameth or bwamem); aligner = {config.aligner} has no rastair calls to sieve."
+fi
+if [ "{config.run_methylsieve}" = "true" ] && [ "{config.taps_caller}" = "rastair2" ]; then
+    warn "--run_methylsieve runs methylsieve on the sample BAM independently of --taps_caller; both rastair callers may be used together."
+fi
+# The general methylation summary is skipped upstream for rastair 2 (it has
+# RASTAIR2_SUMMARY) and for Bismark NOMe --CX coverage (mixed contexts).
+if [ "{config.run_methylation_summary}" = "true" ] && [ "$taps_route" = true ] && [ "{config.taps_caller}" = "rastair2" ]; then
+    warn "run_methylation_summary is skipped on the rastair 2 route: rastair2_summary already produces the MultiQC summary, like upstream."
+fi
+if [ "{config.run_methylation_summary}" = "true" ] && { [ "{config.aligner}" = "bismark" ] || [ "{config.aligner}" = "bismark_hisat" ]; } && [ "{config.nomeseq}" = "true" ]; then
+    warn "run_methylation_summary is skipped for --nomeseq: the Bismark --CX coverage files mix contexts, like upstream."
+fi
+# Spike-in control alignment is a plain Bismark feature only.
+if [ -n "{config.control_fasta}" ]; then
+    if [ "{config.aligner}" != "bismark" ] && [ "{config.aligner}" != "bismark_hisat" ]; then
+        fail "control_fasta (Bismark spike-in control alignment) needs aligner = bismark or bismark_hisat, not {config.aligner}."
+    fi
+    if [ "$bismark_5base" = true ]; then
+        fail "control_fasta is not available in Bismark's 5-Base/TAPS mode (upstream excludes it), because the control alignment uses the bisulfite aligner."
+    fi
+    if [ "{config.nomeseq}" = "true" ]; then
+        fail "control_fasta is not available with nomeseq (upstream excludes it): the --CX coverage mixes contexts and the control summary would be misleading."
+    fi
+    if [ ! -f "{config.control_fasta}" ]; then
+        fail "control_fasta '{config.control_fasta}' does not exist."
+    fi
+fi
+if ! printf '%s\n' "{config.control_reads}" | grep -Eq '^[0-9]+$'; then
+    fail "control_reads must be a whole number (0 aligns every read), got '{config.control_reads}'"
+fi
+if [ -n "{config.control_contigs}" ]; then
+    if printf '%s\n' "{config.control_contigs}" | grep -Eq '(^,|,,|,$)'; then
+        fail "control_contigs must be a comma-separated list without empty entries, got '{config.control_contigs}'"
+    fi
+    # Fail before work when a FASTA index will exist (bwa routes, targeted,
+    # riker, methurator); otherwise warn like upstream and let the summary
+    # report the missing control.
+    faidx_planned=false
+    if [ "{config.aligner}" = "bwameth" ] || [ "{config.aligner}" = "bwamem" ] || [ "{config.aligner}" = "bwamem3" ] \
+        || [ "{config.run_targeted_sequencing}" = "true" ] || [ "{config.run_riker}" = "true" ] || [ "{config.run_methurator}" = "true" ]; then
+        faidx_planned=true
+    fi
+    if [ "$faidx_planned" = true ]; then
+        # control_contigs_check validates the names against the generated index.
+        :
+    else
+        warn "control_contigs can't be checked against the reference without a FASTA index (aligner = {config.aligner} builds none); a name that is not in the FASTA is only reported in the summary task log, and that control is missing from the report."
+    fi
+fi
+# UMI options (upstream: fgumi extract/fastq/runall on the bwa routes and
+# deduplicate_bismark --barcode on the Bismark routes).
+if [ "{config.with_umi}" = "true" ]; then
+    case "{config.umi_dedup_strategy}" in
+        adjacency|identity) ;;
+        *) fail "umi_dedup_strategy must be 'adjacency' or 'identity' (got '{config.umi_dedup_strategy}')" ;;
+    esac
+    if [ -z "{config.umi_read_structure}" ]; then
+        warn "--with_umi without --umi_read_structure reads each UMI from the last colon-separated field of the read names; the umi_check rule stops the run when a FASTQ's first read has none."
+    fi
+else
+    if [ -n "{config.umi_read_structure}" ] || [ "{config.umi_dedup_strategy}" != "adjacency" ]; then
+        warn "umi_read_structure and umi_dedup_strategy only apply with with_umi = true; they are ignored."
+    fi
+fi
+# riker needs the FASTA index and a final BAM on every aligner.
+if [ "{config.run_riker}" = "true" ] && [ "{config.aligner}" = "bismark" ] && [ "$bismark_5base" = true ]; then
+    warn "run_riker on the Bismark 5-Base/TAPS route reports from the final BAM; riker's alignment metrics do not model the 5-Base chemistry."
+fi
+if [ "{config.run_methurator}" = "true" ]; then
+    if ! printf '%s\n' "{config.methurator_minimum_coverage}" | grep -Eq '^[0-9]+(,[0-9]+)*$'; then
+        fail "methurator_minimum_coverage must be a whole number or a comma-separated list of them (got '{config.methurator_minimum_coverage}')"
+    fi
+    if ! printf '%s\n' "{config.methurator_t_max}" | grep -Eq '^[0-9]+([.][0-9]+)?$'; then
+        fail "methurator_t_max must be a number (got '{config.methurator_t_max}')"
+    fi
 fi
 if [ "{config.methyl_kit}" = "true" ] && [ "{config.run_targeted_sequencing}" = "true" ] && { [ "{config.aligner}" = "bwameth" ] || [ "{config.aligner}" = "bwamem3" ]; } && [ "$taps_route" != true ]; then
     fail "methyl_kit can't be combined with run_targeted_sequencing for aligner = {config.aligner}: the targeted analysis reads MethylDackel bedGraphs, which --methyl_kit replaces."
@@ -831,7 +1037,7 @@ output = [
     "refs/FastaRef/reference.fa",
 ]
 description = "Index the reference FASTA with samtools faidx (upstream SAMTOOLS_FAIDX)"
-when = "config.aligner == \"bwameth\" || config.aligner == \"bwamem\" || config.aligner == \"bwamem3\" || config.run_targeted_sequencing || (config.aligner == \"bismark\" && (config.taps || config.illumina_5base))"
+when = "config.aligner == \"bwameth\" || config.aligner == \"bwamem\" || config.aligner == \"bwamem3\" || config.run_targeted_sequencing || config.run_riker || config.run_methurator || (config.aligner == \"bismark\" && (config.taps || config.illumina_5base))"
 shell = """
 rm -rf refs/FastaRef
 mkdir -p refs/FastaRef
@@ -936,6 +1142,9 @@ input = [
     # Raw reads — the single-pair pass-through (upstream ch_samplesheet.single)
     "{config.raw_dir}/{sample}_R1.fastq.gz",
     "{config.raw_dir}/{sample}_R2.fastq.gz",
+    # UMI-stripped reads (with_umi on the non-bwa-mem3 routes)
+    "{config.out_dir}/fgumi/{sample}.umi_extract_1.fastq.gz",
+    "{config.out_dir}/fgumi/{sample}.umi_extract_2.fastq.gz",
 ]
 optional = "any"
 output = [
@@ -951,10 +1160,19 @@ when = "!config.skip_fastqc && config.skip_trimming && {meta.endedness} != 'SE'"
 shell = """
 # Upstream ch_fastq mixes the CAT_FASTQ outputs with the single-pair reads:
 # use the concatenated pair when it exists (multi-pair sample), else the raw
-# pair (the port's pass-through for single-pair samples).
-r1="{input[0]}"; r2="{input[1]}"
-if [ ! -f "$r1" ] || [ ! -f "$r2" ]; then
-    r1="{input[2]}"; r2="{input[3]}"
+# pair (the port's pass-through for single-pair samples). With UMIs on the
+# non-bwa-mem3 routes, fgumi fastq already wrote the UMI-stripped pair.
+if [ "{config.with_umi}" = "true" ] && [ "{config.aligner}" != "bwamem3" ]; then
+    r1="{input[4]}"; r2="{input[5]}"
+    if [ ! -f "$r1" ] || [ ! -f "$r2" ]; then
+        echo "error: with_umi needs the fgumi-fastq reads for sample {sample} ($r1 / $r2)" >&2
+        exit 1
+    fi
+else
+    r1="{input[0]}"; r2="{input[1]}"
+    if [ ! -f "$r1" ] || [ ! -f "$r2" ]; then
+        r1="{input[2]}"; r2="{input[3]}"
+    fi
 fi
 # Upstream renames reads to <prefix>_1/2.fastq.gz before QC (consistent MultiQC naming)
 ln -sf "$r1" {sample}_1.fastq.gz
@@ -990,6 +1208,8 @@ input = [
     "{config.out_dir}/fastq/{sample}_R1.fastq.gz",
     # Raw R1 — the single-pair pass-through
     "{config.raw_dir}/{sample}_R1.fastq.gz",
+    # UMI-stripped read (with_umi on the non-bwa-mem3 routes)
+    "{config.out_dir}/fgumi/{sample}.umi_extract.fastq.gz",
 ]
 optional = "any"
 output = [
@@ -1001,9 +1221,18 @@ when = "config.single_end_mode && {meta.endedness} == 'SE' && !config.skip_fastq
 shell = """
 # Upstream renames the read to <prefix>.fastq.gz before QC (consistent
 # MultiQC naming); use the concatenated copy when it exists (multi-pair
-# sample), else the raw read, like the paired-end rule.
-r1="{input[0]}"
-[ ! -f "$r1" ] && r1="{input[1]}"
+# sample), else the raw read, like the paired-end rule. With UMIs on the
+# non-bwa-mem3 routes, fgumi fastq wrote the UMI-stripped read.
+if [ "{config.with_umi}" = "true" ] && [ "{config.aligner}" != "bwamem3" ]; then
+    r1="{input[2]}"
+    if [ ! -f "$r1" ]; then
+        echo "error: with_umi needs the fgumi-fastq read for sample {sample} ($r1)" >&2
+        exit 1
+    fi
+else
+    r1="{input[0]}"
+    [ ! -f "$r1" ] && r1="{input[1]}"
+fi
 ln -sf "$r1" {sample}.fastq.gz
 fastqc \\
     --quiet \\
@@ -1038,6 +1267,10 @@ input = [
     # Raw reads — the single-pair pass-through (upstream ch_samplesheet.single)
     "{config.raw_dir}/{sample}_R1.fastq.gz",
     "{config.raw_dir}/{sample}_R2.fastq.gz",
+    # UMI-stripped reads (with_umi on every aligner except bwa-mem3, where
+    # fgumi runall extracts the UMIs after trimming), upstream FASTQ_EXTRACT_UMI_FGUMI
+    "{config.out_dir}/fgumi/{sample}.umi_extract_1.fastq.gz",
+    "{config.out_dir}/fgumi/{sample}.umi_extract_2.fastq.gz",
 ]
 optional = "any"
 output = [
@@ -1131,10 +1364,19 @@ cores=$(({threads} - 4))
 [ $cores -gt 8 ] && cores=8
 # Upstream ch_fastq mixes the CAT_FASTQ outputs with the single-pair reads:
 # use the concatenated pair when it exists (multi-pair sample), else the raw
-# pair (the port's pass-through for single-pair samples).
-r1="{input[0]}"; r2="{input[1]}"
-if [ ! -f "$r1" ] || [ ! -f "$r2" ]; then
-    r1="{input[2]}"; r2="{input[3]}"
+# pair (the port's pass-through for single-pair samples). With UMIs on the
+# non-bwa-mem3 routes, fgumi fastq already wrote the UMI-stripped pair.
+if [ "{config.with_umi}" = "true" ] && [ "{config.aligner}" != "bwamem3" ]; then
+    r1="{input[4]}"; r2="{input[5]}"
+    if [ ! -f "$r1" ] || [ ! -f "$r2" ]; then
+        echo "error: with_umi needs the fgumi-fastq reads for sample {sample} ($r1 / $r2)" >&2
+        exit 1
+    fi
+else
+    r1="{input[0]}"; r2="{input[1]}"
+    if [ ! -f "$r1" ] || [ ! -f "$r2" ]; then
+        r1="{input[2]}"; r2="{input[3]}"
+    fi
 fi
 # Soft-links to original fastqs for consistent naming in MultiQC
 ln -sf "$r1" {sample}_1.fastq.gz
@@ -1188,6 +1430,9 @@ input = [
     # Raw reads — the single-pair pass-through (upstream ch_samplesheet.single)
     "{config.raw_dir}/{sample}_R1.fastq.gz",
     "{config.raw_dir}/{sample}_R2.fastq.gz",
+    # UMI-stripped reads (with_umi on the non-bwa-mem3 routes)
+    "{config.out_dir}/fgumi/{sample}.umi_extract_1.fastq.gz",
+    "{config.out_dir}/fgumi/{sample}.umi_extract_2.fastq.gz",
 ]
 optional = "any"
 output = [
@@ -1315,6 +1560,8 @@ input = [
     "{config.out_dir}/fastq/{sample}_R1.fastq.gz",
     # Raw R1 — the single-pair pass-through
     "{config.raw_dir}/{sample}_R1.fastq.gz",
+    # UMI-stripped read (with_umi on the non-bwa-mem3 routes)
+    "{config.out_dir}/fgumi/{sample}.umi_extract.fastq.gz",
 ]
 optional = "any"
 output = [
@@ -1370,9 +1617,18 @@ cores=$(({threads} - 3))
 [ $cores -lt 1 ] && cores=1
 [ $cores -gt 8 ] && cores=8
 # Use the concatenated read when it exists (multi-pair sample), else the raw
-# read (the single-pair pass-through), like the paired-end rule.
-r1="{input[0]}"
-[ ! -f "$r1" ] && r1="{input[1]}"
+# read (the single-pair pass-through), like the paired-end rule. With UMIs on
+# the non-bwa-mem3 routes, fgumi fastq wrote the UMI-stripped read.
+if [ "{config.with_umi}" = "true" ] && [ "{config.aligner}" != "bwamem3" ]; then
+    r1="{input[2]}"
+    if [ ! -f "$r1" ]; then
+        echo "error: with_umi needs the fgumi-fastq read for sample {sample} ($r1)" >&2
+        exit 1
+    fi
+else
+    r1="{input[0]}"
+    [ ! -f "$r1" ] && r1="{input[1]}"
+fi
 # Soft-link to the original fastq for consistent naming in MultiQC
 ln -sf "$r1" {sample}.fastq.gz
 trim_galore \\
@@ -1410,6 +1666,8 @@ input = [
     "{config.out_dir}/fastq/{sample}_R1.fastq.gz",
     # Raw R1 — the single-pair pass-through
     "{config.raw_dir}/{sample}_R1.fastq.gz",
+    # UMI-stripped read (with_umi on the non-bwa-mem3 routes)
+    "{config.out_dir}/fgumi/{sample}.umi_extract.fastq.gz",
 ]
 optional = "any"
 output = [
@@ -1640,6 +1898,14 @@ else
     mv {sample}_1_val_1_bismark_bt2_pe.bam {output[0]}
     mv {sample}_1_val_1_bismark_bt2_PE_report.txt {output[1]}
 fi
+# --unmapped reads: stage them for bismark_unmapped (declared/published only
+# when unmapped = true, so the default rule has no extra outputs)
+if [ "{config.unmapped}" = "true" ]; then
+    mkdir -p {config.out_dir}/bismark/alignments/unmapped_work
+    for f in *_unmapped_reads_*.fq.gz *_unmapped_reads.fq.gz; do
+        [ -f "$f" ] && mv "$f" {config.out_dir}/bismark/alignments/unmapped_work/ || true
+    done
+fi
 """
 
 [rules.resources]
@@ -1777,6 +2043,14 @@ else
     mv {sample}_trimmed_bismark_bt2.bam {output[0]}
     mv {sample}_trimmed_bismark_bt2_SE_report.txt {output[1]}
 fi
+# --unmapped reads: stage them for bismark_unmapped (declared/published only
+# when unmapped = true, so the default rule has no extra outputs)
+if [ "{config.unmapped}" = "true" ]; then
+    mkdir -p {config.out_dir}/bismark/alignments/unmapped_work
+    for f in *_unmapped_reads_*.fq.gz *_unmapped_reads.fq.gz; do
+        [ -f "$f" ] && mv "$f" {config.out_dir}/bismark/alignments/unmapped_work/ || true
+    done
+fi
 """
 
 [rules.resources]
@@ -1859,6 +2133,14 @@ bismark \\
     $args
 mv {sample}_1_val_1_bismark_bwamem3_pe.bam {output[0]}
 mv {sample}_1_val_1_bismark_bwamem3_PE_report.txt {output[1]}
+# --unmapped reads: stage them for bismark_unmapped (declared/published only
+# when unmapped = true, so the default rule has no extra outputs)
+if [ "{config.unmapped}" = "true" ]; then
+    mkdir -p {config.out_dir}/bismark/alignments/unmapped_work
+    for f in *_unmapped_reads_*.fq.gz *_unmapped_reads.fq.gz; do
+        [ -f "$f" ] && mv "$f" {config.out_dir}/bismark/alignments/unmapped_work/ || true
+    done
+fi
 """
 
 [rules.resources]
@@ -2051,7 +2333,7 @@ input = [
 optional = "any"
 output = ["{config.out_dir}/bwamem3/alignments/{sample}.unsorted.bam"]
 description = "Align reads with bwa-mem3 (unsorted, for dupblaster; paired-end or single-end)"
-when = "config.aligner == \"bwamem3\" && !config.skip_deduplication && !config.rrbs && config.dedup_tool != \"picard\""
+when = "config.aligner == \"bwamem3\" && !config.skip_deduplication && !config.rrbs && !config.with_umi && config.dedup_tool != \"picard\""
 depends_on = ["config_guard", "bwamem3_index", "bwamem3_untar"]
 shell = """
 set -o pipefail
@@ -2133,7 +2415,7 @@ output = [
     "{config.out_dir}/bwamem3/alignments/{sample}.sorted.bam.bai",
 ]
 description = "Align reads with bwa-mem3 and coordinate-sort (Picard/no dedup; paired-end or single-end)"
-when = "config.aligner == \"bwamem3\" && (config.skip_deduplication || config.rrbs || config.dedup_tool == \"picard\")"
+when = "config.aligner == \"bwamem3\" && !config.with_umi && (config.skip_deduplication || config.rrbs || config.dedup_tool == \"picard\")"
 depends_on = ["config_guard", "bwamem3_index", "bwamem3_untar"]
 shell = """
 set -o pipefail
@@ -2238,7 +2520,7 @@ name = "samtools_sort_alignment"
 input = ["{config.out_dir}/{config.aligner}/alignments/{sample}.bam"]
 output = ["{config.out_dir}/{config.aligner}/alignments/{sample}.sorted.bam"]
 description = "Sort the bwameth/bwamem alignment BAM with samtools (prefix {sample}.sorted)"
-when = "config.aligner == \"bwameth\" || config.aligner == \"bwamem\""
+when = "(config.aligner == \"bwameth\" || config.aligner == \"bwamem\") && !(config.with_umi && !config.skip_deduplication)"
 shell = """
 samtools cat \\
     {input[0]} \\
@@ -2291,7 +2573,7 @@ name = "samtools_index_alignment"
 input = ["{config.out_dir}/{config.aligner}/alignments/{sample}.sorted.bam"]
 output = ["{config.out_dir}/{config.aligner}/alignments/{sample}.sorted.bam.bai"]
 description = "Index the sorted bwameth/bwamem alignment BAM with samtools"
-when = "config.aligner == \"bwameth\" || config.aligner == \"bwamem\""
+when = "(config.aligner == \"bwameth\" || config.aligner == \"bwamem\") && !(config.with_umi && !config.skip_deduplication)"
 shell = """
 samtools \\
     index \\
@@ -2311,15 +2593,22 @@ conda = "envs/samtools.yaml"
 #     SAMTOOLS_FLAGSTAT, label process_single)
 [[rules]]
 name = "samtools_flagstat"
-input = ["{config.out_dir}/{config.aligner}/alignments/{sample}.sorted.bam"]
+input = [
+    # UMI-deduplicated final BAM, or the sorted alignment
+    "{config.out_dir}/{config.aligner}/deduplicated/{sample}.markdup.sorted.bam",
+    "{config.out_dir}/{config.aligner}/alignments/{sample}.sorted.bam",
+]
+optional = "any"
 output = ["{config.out_dir}/{config.aligner}/alignments/samtools_stats/{sample}.flagstat"]
-description = "Run samtools flagstat on the sorted alignment BAM"
+description = "Run samtools flagstat on the final BAM"
 when = "config.aligner == \"bwameth\" || config.aligner == \"bwamem\""
 shell = """
+bam="{input[0]}"
+[ ! -f "$bam" ] && bam="{input[1]}"
 samtools \\
     flagstat \\
     --threads {threads} \\
-    {input[0]} \\
+    "$bam" \\
     > {sample}.flagstat
 mv {sample}.flagstat {output[0]}
 """
@@ -2336,15 +2625,21 @@ conda = "envs/samtools.yaml"
 #     label process_single)
 [[rules]]
 name = "samtools_stats"
-input = ["{config.out_dir}/{config.aligner}/alignments/{sample}.sorted.bam"]
+input = [
+    "{config.out_dir}/{config.aligner}/deduplicated/{sample}.markdup.sorted.bam",
+    "{config.out_dir}/{config.aligner}/alignments/{sample}.sorted.bam",
+]
+optional = "any"
 output = ["{config.out_dir}/{config.aligner}/alignments/samtools_stats/{sample}.stats"]
-description = "Run samtools stats on the sorted alignment BAM"
+description = "Run samtools stats on the final BAM"
 when = "config.aligner == \"bwameth\" || config.aligner == \"bwamem\""
 shell = """
+bam="{input[0]}"
+[ ! -f "$bam" ] && bam="{input[1]}"
 samtools \\
     stats \\
     --threads {threads} \\
-    {input[0]} \\
+    "$bam" \\
     > {sample}.stats
 mv {sample}.stats {output[0]}
 """
@@ -2361,16 +2656,22 @@ conda = "envs/samtools.yaml"
 #     SAMTOOLS_IDXSTATS, label process_single; bwamem branch only)
 [[rules]]
 name = "samtools_idxstats"
-input = ["{config.out_dir}/{config.aligner}/alignments/{sample}.sorted.bam"]
+input = [
+    "{config.out_dir}/bwamem/deduplicated/{sample}.markdup.sorted.bam",
+    "{config.out_dir}/bwamem/alignments/{sample}.sorted.bam",
+]
+optional = "any"
 output = ["{config.out_dir}/{config.aligner}/alignments/samtools_stats/{sample}.idxstats"]
-description = "Run samtools idxstats on the sorted alignment BAM (bwamem branch)"
+description = "Run samtools idxstats on the final bwamem BAM"
 when = "config.aligner == \"bwamem\""
 shell = """
+bam="{input[0]}"
+[ ! -f "$bam" ] && bam="{input[1]}"
 # Note: --threads value represents *additional* CPUs (total = 1 + --threads)
 samtools \\
     idxstats \\
     --threads $(({threads} - 1)) \\
-    {input[0]} \\
+    "$bam" \\
     > {sample}.idxstats
 mv {sample}.idxstats {output[0]}
 """
@@ -2483,6 +2784,89 @@ conda = "envs/samtools.yaml"
 # 7. Deduplication (upstream: BISMARK_DEDUPLICATE / PICARD_MARKDUPLICATES /
 #    PICARD_ADDORREPLACEREADGROUPS)
 # ---------------------------------------------------------------------------
+# 7a0. Canonical staged BAM for the skip_deduplication/rrbs Bismark paths
+#      (upstream passes the *alignment* BAM downstream when deduplication is
+#      skipped). The downstream rules keep consuming the canonical
+#      <sample>...deduplicated.bam name, which is a symlink to the alignment
+#      BAM here; the published BAM name is therefore canonical rather than
+#      upstream's *_bismark_bt2_pe.sorted.bam (documented deviation 28).
+[[rules]]
+name = "bismark_stage_skipdedup"
+input = ["{config.out_dir}/bismark/alignments/{sample}_1_val_1_bismark_bt2_pe.bam"]
+output = ["{config.out_dir}/bismark/deduplicated/{sample}_1_val_1_bismark_bt2_pe.deduplicated.bam"]
+description = "Stage the Bismark alignment BAM under the canonical deduplicated name (deduplication skipped, paired-end)"
+when = "(config.skip_deduplication || (config.rrbs && !config.with_umi)) && (config.aligner == \"bismark\" || config.aligner == \"bismark_hisat\") && {meta.endedness} != 'SE'"
+depends_on = ["config_guard"]
+shell = """
+set -euo pipefail
+mkdir -p {config.out_dir}/bismark/deduplicated
+ln -sf "$(realpath "{input[0]}")" "{output[0]}"
+[ -f "{output[0]}" ] || { echo "error: staging the skipped-dedup Bismark BAM failed" >&2; exit 1; }
+"""
+
+[rules.resources]
+threads = 1
+memory = "1G"
+time_limit = "1h"
+
+[rules.environment]
+conda = "envs/coreutils.yaml"
+
+[[rules]]
+name = "bismark_stage_skipdedup_se"
+input = ["{config.out_dir}/bismark/alignments/{sample}_trimmed_bismark_bt2.bam"]
+output = ["{config.out_dir}/bismark/deduplicated/{sample}_trimmed_bismark_bt2.deduplicated.bam"]
+description = "Stage the single-end Bismark alignment BAM under the canonical deduplicated name (deduplication skipped)"
+when = "config.single_end_mode && {meta.endedness} == 'SE' && (config.skip_deduplication || (config.rrbs && !config.with_umi)) && (config.aligner == \"bismark\" || config.aligner == \"bismark_hisat\")"
+depends_on = ["config_guard"]
+shell = """
+set -euo pipefail
+mkdir -p {config.out_dir}/bismark/deduplicated
+ln -sf "$(realpath "{input[0]}")" "{output[0]}"
+[ -f "{output[0]}" ] || { echo "error: staging the skipped-dedup single-end Bismark BAM failed" >&2; exit 1; }
+"""
+
+[rules.resources]
+threads = 1
+memory = "1G"
+time_limit = "1h"
+
+[rules.environment]
+conda = "envs/coreutils.yaml"
+
+# 7a0b. Canonical staged BAM for the skip_deduplication/rrbs bwameth/bwamem
+#       paths (upstream passes the sorted alignment downstream). Downstream
+#       rules keep consuming <sample>.markdup.sorted.bam, which is a symlink
+#       to the sorted alignment here.
+[[rules]]
+name = "bwa_stage_skipdedup"
+input = [
+    "{config.out_dir}/{config.aligner}/alignments/{sample}.sorted.bam",
+    "{config.out_dir}/{config.aligner}/alignments/{sample}.sorted.bam.bai",
+]
+output = [
+    "{config.out_dir}/{config.aligner}/deduplicated/{sample}.markdup.sorted.bam",
+    "{config.out_dir}/{config.aligner}/deduplicated/{sample}.markdup.sorted.bam.bai",
+]
+description = "Stage the sorted alignment BAM under the canonical markdup name (deduplication skipped, bwameth/bwamem)"
+when = "!config.with_umi && (config.skip_deduplication || config.rrbs) && (config.aligner == \"bwameth\" || config.aligner == \"bwamem\")"
+depends_on = ["config_guard"]
+shell = """
+set -euo pipefail
+mkdir -p {config.out_dir}/{config.aligner}/deduplicated
+ln -sf "$(realpath "{input[0]}")" "{output[0]}"
+ln -sf "$(realpath "{input[1]}")" "{output[1]}"
+[ -f "{output[0]}" ] && [ -f "{output[1]}" ] || { echo "error: staging the skipped-dedup BWAMETH/BWAMEM BAM failed" >&2; exit 1; }
+"""
+
+[rules.resources]
+threads = 1
+memory = "1G"
+time_limit = "1h"
+
+[rules.environment]
+conda = "envs/coreutils.yaml"
+
 # 7a. Deduplicate bismark alignments (upstream: BISMARK_DEDUPLICATE, label
 #     process_high, time override 2d; 5.0.0 runs --parallel min(cpus, 8) for
 #     the BGZF decode/encode). Skipped when --skip_deduplication or --rrbs,
@@ -2495,12 +2879,19 @@ output = [
     "{config.out_dir}/bismark/deduplicated/logs/{sample}_1_val_1_bismark_bt2_pe.deduplication_report.txt",
 ]
 description = "Remove PCR duplicates with deduplicate_bismark (paired-end)"
-when = "!config.skip_deduplication && !config.rrbs && (config.aligner == \"bismark\" || config.aligner == \"bismark_hisat\") && {meta.endedness} != 'SE'"
+when = "!config.skip_deduplication && (!config.rrbs || config.with_umi) && (config.aligner == \"bismark\" || config.aligner == \"bismark_hisat\") && {meta.endedness} != 'SE'"
 shell = """
 pthreads={threads}
 [ $pthreads -gt 8 ] && pthreads=8
+barcode_args=""
+if [ "{config.with_umi}" = "true" ]; then
+    mismatches=1
+    [ "{config.umi_dedup_strategy}" = "identity" ] && mismatches=0
+    barcode_args="--barcode --umi_mismatches $mismatches"
+fi
 deduplicate_bismark \\
     --parallel $pthreads \\
+    $barcode_args \\
     -p \\
     --bam {input[0]}
 mv {sample}_1_val_1_bismark_bt2_pe.deduplicated.bam {output[0]}
@@ -2526,12 +2917,19 @@ output = [
     "{config.out_dir}/bismark/deduplicated/logs/{sample}_trimmed_bismark_bt2.deduplication_report.txt",
 ]
 description = "Remove PCR duplicates with deduplicate_bismark (single-end)"
-when = "config.single_end_mode && {meta.endedness} == 'SE' && !config.skip_deduplication && !config.rrbs && (config.aligner == \"bismark\" || config.aligner == \"bismark_hisat\")"
+when = "config.single_end_mode && {meta.endedness} == 'SE' && !config.skip_deduplication && (!config.rrbs || config.with_umi) && (config.aligner == \"bismark\" || config.aligner == \"bismark_hisat\")"
 shell = """
 pthreads={threads}
 [ $pthreads -gt 8 ] && pthreads=8
+barcode_args=""
+if [ "{config.with_umi}" = "true" ]; then
+    mismatches=1
+    [ "{config.umi_dedup_strategy}" = "identity" ] && mismatches=0
+    barcode_args="--barcode --umi_mismatches $mismatches"
+fi
 deduplicate_bismark \\
     --parallel $pthreads \\
+    $barcode_args \\
     -s \\
     --bam {input[0]}
 mv {sample}_trimmed_bismark_bt2.deduplicated.bam {output[0]}
@@ -2560,7 +2958,7 @@ output = [
     "{config.out_dir}/bwameth/deduplicated/picard_metrics/{sample}.markdup.sorted.metrics.txt",
 ]
 description = "Mark duplicates in the bwameth alignments with Picard MarkDuplicates"
-when = "config.aligner == \"bwameth\" && !config.skip_deduplication && !config.rrbs"
+when = "config.aligner == \"bwameth\" && !config.skip_deduplication && !config.rrbs && !config.with_umi"
 depends_on = ["samtools_faidx"]
 shell = """
 mkdir -p tmp
@@ -2593,7 +2991,7 @@ name = "samtools_index_deduplicated"
 input = ["{config.out_dir}/bwameth/deduplicated/{sample}.markdup.sorted.bam"]
 output = ["{config.out_dir}/bwameth/deduplicated/{sample}.markdup.sorted.bam.bai"]
 description = "Index the deduplicated bwameth BAM with samtools"
-when = "config.aligner == \"bwameth\" && !config.skip_deduplication && !config.rrbs"
+when = "config.aligner == \"bwameth\" && !config.skip_deduplication && !config.rrbs && !config.with_umi"
 shell = """
 samtools \\
     index \\
@@ -2621,7 +3019,7 @@ input = [
 ]
 output = ["{config.out_dir}/bwamem/deduplicated/{sample}.bam"]
 description = "Add read groups to the bwamem alignments with Picard AddOrReplaceReadGroups"
-when = "config.aligner == \"bwamem\" && !config.skip_deduplication"
+when = "config.aligner == \"bwamem\" && !config.skip_deduplication && !config.rrbs && !config.with_umi"
 depends_on = ["samtools_faidx"]
 shell = """
 XMX=$(({effective_memory_mb} * 8 / 10))
@@ -2657,7 +3055,7 @@ output = [
     "{config.out_dir}/bwamem/deduplicated/picard_metrics/{sample}.markdup.sorted.metrics.txt",
 ]
 description = "Mark duplicates in the bwamem alignments with Picard MarkDuplicates"
-when = "config.aligner == \"bwamem\" && !config.skip_deduplication"
+when = "config.aligner == \"bwamem\" && !config.skip_deduplication && !config.rrbs && !config.with_umi"
 depends_on = ["samtools_faidx"]
 shell = """
 mkdir -p tmp
@@ -2690,7 +3088,7 @@ name = "samtools_index_deduplicated_bwamem"
 input = ["{config.out_dir}/bwamem/deduplicated/{sample}.markdup.sorted.bam"]
 output = ["{config.out_dir}/bwamem/deduplicated/{sample}.markdup.sorted.bam.bai"]
 description = "Index the deduplicated bwamem BAM with samtools"
-when = "config.aligner == \"bwamem\" && !config.skip_deduplication"
+when = "config.aligner == \"bwamem\" && !config.skip_deduplication && !config.rrbs && !config.with_umi"
 shell = """
 samtools \\
     index \\
@@ -2723,7 +3121,7 @@ output = [
     "{config.out_dir}/bwamem3/deduplicated/dupblaster_metrics/{sample}.markdup.duplication-sampled.tsv",
 ]
 description = "Mark duplicates with dupblaster (bwa-mem3, non-UMI default)"
-when = "config.aligner == \"bwamem3\" && !config.skip_deduplication && !config.rrbs && config.dedup_tool != \"picard\""
+when = "config.aligner == \"bwamem3\" && !config.skip_deduplication && !config.rrbs && !config.with_umi && config.dedup_tool != \"picard\""
 shell = """
 se=false
 [ "{meta.endedness}" = "SE" ] && se=true
@@ -2766,7 +3164,7 @@ output = [
     "{config.out_dir}/bwamem3/deduplicated/{sample}.markdup.sorted.bam.bai",
 ]
 description = "Sort and index the dupblaster-marked BAM with mako"
-when = "config.aligner == \"bwamem3\" && !config.skip_deduplication && !config.rrbs && config.dedup_tool != \"picard\""
+when = "config.aligner == \"bwamem3\" && !config.skip_deduplication && !config.rrbs && !config.with_umi && config.dedup_tool != \"picard\""
 shell = """
 mako \\
     --input {input[0]} \\
@@ -2798,7 +3196,7 @@ output = [
     "{config.out_dir}/bwamem3/deduplicated/picard_metrics/{sample}.markdup.sorted.metrics.txt",
 ]
 description = "Mark duplicates in the bwa-mem3 alignments with Picard MarkDuplicates"
-when = "config.aligner == \"bwamem3\" && !config.skip_deduplication && !config.rrbs && config.dedup_tool == \"picard\""
+when = "config.aligner == \"bwamem3\" && !config.skip_deduplication && !config.rrbs && !config.with_umi && config.dedup_tool == \"picard\""
 depends_on = ["samtools_faidx"]
 shell = """
 mkdir -p tmp
@@ -2831,7 +3229,7 @@ name = "samtools_index_deduplicated_bwamem3"
 input = ["{config.out_dir}/bwamem3/deduplicated/{sample}.markdup.sorted.bam"]
 output = ["{config.out_dir}/bwamem3/deduplicated/{sample}.markdup.sorted.bam.bai"]
 description = "Index the deduplicated bwa-mem3 BAM with samtools"
-when = "config.aligner == \"bwamem3\" && !config.skip_deduplication && !config.rrbs && config.dedup_tool == \"picard\""
+when = "config.aligner == \"bwamem3\" && !config.skip_deduplication && !config.rrbs && !config.with_umi && config.dedup_tool == \"picard\""
 shell = """
 samtools \\
     index \\
@@ -3691,6 +4089,9 @@ description = "Call C->T conversion rates with rastair 0.8 call (TAPS, bwameth b
 when = "(config.taps || config.illumina_5base) && config.aligner == \"bwameth\" && config.taps_caller == \"rastair\""
 depends_on = ["samtools_faidx"]
 shell = """
+if [ "{meta.endedness}" = "SE" ]; then
+    echo "warning: rastair 0.8 (--taps_caller rastair) only calls properly paired reads, so single-end sample {sample} gets no methylation calls. Use --taps_caller rastair2 for single-end TAPS data." >&2
+fi
 trim_OT="{config.trim_OT}"; trim_OB="{config.trim_OB}"
 if [ -n "$trim_OT" ] || [ -n "$trim_OB" ]; then
     [ -z "$trim_OT" ] && trim_OT="0,0,0,0"
@@ -3734,6 +4135,9 @@ description = "Call C->T conversion rates with rastair 0.8 call (TAPS, bwamem br
 when = "config.aligner == \"bwamem\" && config.taps_caller == \"rastair\""
 depends_on = ["samtools_faidx"]
 shell = """
+if [ "{meta.endedness}" = "SE" ]; then
+    echo "warning: rastair 0.8 (--taps_caller rastair) only calls properly paired reads, so single-end sample {sample} gets no methylation calls. Use --taps_caller rastair2 for single-end TAPS data." >&2
+fi
 trim_OT="{config.trim_OT}"; trim_OB="{config.trim_OB}"
 if [ -n "$trim_OT" ] || [ -n "$trim_OB" ]; then
     [ -z "$trim_OT" ] && trim_OT="0,0,0,0"
@@ -3781,6 +4185,9 @@ description = "Call C->T conversion rates with rastair 0.8 call (TAPS, bwamem3 b
 when = "config.aligner == \"bwamem3\" && (config.taps || config.illumina_5base) && config.taps_caller == \"rastair\""
 depends_on = ["samtools_faidx"]
 shell = """
+if [ "{meta.endedness}" = "SE" ]; then
+    echo "warning: rastair 0.8 (--taps_caller rastair) only calls properly paired reads, so single-end sample {sample} gets no methylation calls. Use --taps_caller rastair2 for single-end TAPS data." >&2
+fi
 bam="{input[0]}"
 [ ! -f "$bam" ] && bam="{input[2]}"
 trim_OT="{config.trim_OT}"; trim_OB="{config.trim_OB}"
@@ -4389,8 +4796,11 @@ when = "(config.aligner == \"bismark\" || config.aligner == \"bismark_hisat\") &
 shell = """
 rm -rf report_work/{sample}
 mkdir -p report_work/{sample}
-# Absolute symlink targets: bismark2report searches its working directory
+# Absolute symlink targets: bismark2report searches its working directory.
+# The deduplication report is absent when deduplication is skipped; upstream
+# passes an empty report channel then, so the port just omits it.
 for f in {input}; do
+    [ -f "$f" ] || continue
     case "$f" in
         /*) ln -sf "$f" report_work/{sample}/ ;;
         *)  ln -sf "$PWD/$f" report_work/{sample}/ ;;
@@ -4424,8 +4834,11 @@ when = "config.single_end_mode && {meta.endedness} == 'SE' && (config.aligner ==
 shell = """
 rm -rf report_work/{sample}
 mkdir -p report_work/{sample}
-# Absolute symlink targets: bismark2report searches its working directory
+# Absolute symlink targets: bismark2report searches its working directory.
+# The deduplication report is absent when deduplication is skipped; upstream
+# passes an empty report channel then, so the port just omits it.
 for f in {input}; do
+    [ -f "$f" ] || continue
     case "$f" in
         /*) ln -sf "$f" report_work/{sample}/ ;;
         *)  ln -sf "$PWD/$f" report_work/{sample}/ ;;
@@ -4471,8 +4884,10 @@ when = "config.aligner == \"bismark\" || config.aligner == \"bismark_hisat\""
 shell = """
 rm -rf summary_work
 mkdir -p summary_work
-# Absolute symlink targets: bismark2summary searches its working directory
+# Absolute symlink targets: bismark2summary searches its working directory.
+# Missing reports (deduplication skipped) are simply omitted.
 for f in {input}; do
+    [ -f "$f" ] || continue
     case "$f" in
         /*) ln -sf "$f" summary_work/ ;;
         *)  ln -sf "$PWD/$f" summary_work/ ;;
@@ -4733,8 +5148,8 @@ conda = "envs/preseq.yaml"
 # ---------------------------------------------------------------------------
 # 14. Targeted sequencing (upstream: TARGETED_SEQUENCING — the 5.0.0
 #     CpG-boundary widen/filter scripts + Picard HS metrics; off by default).
-#     One target BED (multi-panel is Phase 3 and rejected by config_guard);
-#     Bismark coverage gets *.targeted.cov, MethylDackel bedGraphs get
+#     One target BED here (multi-panel rules follow in section 15); Bismark
+#     coverage gets *.targeted.cov, MethylDackel bedGraphs get
 #     *.targeted.bedGraph, and rastair/rastair2 calls get *.targeted.bed.
 # ---------------------------------------------------------------------------
 # 14a. Picard CreateSequenceDictionary (upstream: PICARD_CREATESEQUENCEDICTIONARY,
@@ -4774,7 +5189,7 @@ name = "picard_bedtointervallist"
 input = ["{config.target_regions_file}", "refs/RefDict/reference.dict"]
 output = ["{config.out_dir}/enrichment_metrics/target_regions.intervallist"]
 description = "Convert the target regions BED to an interval list with Picard BedToIntervalList"
-when = "config.run_targeted_sequencing && config.collecthsmetrics"
+when = "config.run_targeted_sequencing && config.collecthsmetrics && config.target_panels_manifest == \"\""
 shell = """
 mkdir -p {config.out_dir}/enrichment_metrics
 XMX=$(({effective_memory_mb} * 8 / 10))
@@ -4813,7 +5228,7 @@ output = [
     "{config.out_dir}/targeted/target_issues.txt",
 ]
 description = "Widen target edges that cut a reference CpG (upstream WIDEN_TARGETS_CPG)"
-when = "config.run_targeted_sequencing && !((config.aligner == \"bwameth\" && (config.taps || config.illumina_5base)) || config.aligner == \"bwamem\" || (config.aligner == \"bwamem3\" && (config.taps || config.illumina_5base)))"
+when = "config.run_targeted_sequencing && config.target_panels_manifest == \"\" && !((config.aligner == \"bwameth\" && (config.taps || config.illumina_5base)) || config.aligner == \"bwamem\" || (config.aligner == \"bwamem3\" && (config.taps || config.illumina_5base)))"
 depends_on = ["samtools_faidx"]
 shell = """
 mkdir -p {config.out_dir}/targeted
@@ -4848,7 +5263,7 @@ input = [
 ]
 output = ["{config.out_dir}/bismark/methylation_calls/bedGraph/{sample}_1_val_1_bismark_bt2_pe.deduplicated.bedGraph.targeted.bedGraph"]
 description = "Filter the bismark bedGraph to the targeted regions (5.0.0 CpG-boundary filters)"
-when = "config.run_targeted_sequencing && (config.aligner == \"bismark\" || config.aligner == \"bismark_hisat\")"
+when = "config.run_targeted_sequencing && config.target_panels_manifest == \"\" && (config.aligner == \"bismark\" || config.aligner == \"bismark_hisat\")"
 optional = "any"
 shell = """
 set -o pipefail
@@ -4884,7 +5299,7 @@ input = [
 ]
 output = ["{config.out_dir}/methyldackel/{sample}.markdup.sorted_CpG.targeted.bedGraph"]
 description = "Filter the bwameth/bwamem3 CpG bedGraph to the targeted regions"
-when = "config.run_targeted_sequencing && (config.aligner == \"bwameth\" || config.aligner == \"bwamem3\") && !(config.taps || config.illumina_5base)"
+when = "config.run_targeted_sequencing && config.target_panels_manifest == \"\" && (config.aligner == \"bwameth\" || config.aligner == \"bwamem3\") && !(config.taps || config.illumina_5base)"
 optional = true
 shell = """
 set -o pipefail
@@ -4916,7 +5331,7 @@ input = [
 ]
 output = ["{config.out_dir}/methyldackel/{sample}.markdup.sorted_CHG.targeted.bedGraph"]
 description = "Filter the bwameth/bwamem3 CHG bedGraph to the targeted regions"
-when = "config.run_targeted_sequencing && (config.aligner == \"bwameth\" || config.aligner == \"bwamem3\") && !(config.taps || config.illumina_5base) && config.all_contexts"
+when = "config.run_targeted_sequencing && config.target_panels_manifest == \"\" && (config.aligner == \"bwameth\" || config.aligner == \"bwamem3\") && !(config.taps || config.illumina_5base) && config.all_contexts"
 optional = true
 shell = """
 set -o pipefail
@@ -4948,7 +5363,7 @@ input = [
 ]
 output = ["{config.out_dir}/methyldackel/{sample}.markdup.sorted_CHH.targeted.bedGraph"]
 description = "Filter the bwameth/bwamem3 CHH bedGraph to the targeted regions"
-when = "config.run_targeted_sequencing && (config.aligner == \"bwameth\" || config.aligner == \"bwamem3\") && !(config.taps || config.illumina_5base) && config.all_contexts"
+when = "config.run_targeted_sequencing && config.target_panels_manifest == \"\" && (config.aligner == \"bwameth\" || config.aligner == \"bwamem3\") && !(config.taps || config.illumina_5base) && config.all_contexts"
 optional = true
 shell = """
 set -o pipefail
@@ -4985,7 +5400,7 @@ input = [
 optional = "any"
 output = ["{config.out_dir}/bismark/methylation_calls/methylation_coverage/{sample}_1_val_1_bismark_bt2_pe.deduplicated.bismark.cov.targeted.cov"]
 description = "Filter the Bismark coverage to the targeted regions (*.targeted.cov)"
-when = "config.run_targeted_sequencing && (config.aligner == \"bismark\" || config.aligner == \"bismark_hisat\")"
+when = "config.run_targeted_sequencing && config.target_panels_manifest == \"\" && (config.aligner == \"bismark\" || config.aligner == \"bismark_hisat\")"
 shell = """
 set -o pipefail
 cov="{input[0]}"
@@ -5023,7 +5438,7 @@ input = [
 ]
 output = ["{config.out_dir}/rastair/call/{sample}.targeted.bed"]
 description = "Filter rastair 0.8 calls to the targets (targeted TAPS)"
-when = "config.run_targeted_sequencing && config.taps_caller == \"rastair\" && ((config.aligner == \"bwameth\" && (config.taps || config.illumina_5base)) || config.aligner == \"bwamem\" || (config.aligner == \"bwamem3\" && (config.taps || config.illumina_5base)))"
+when = "config.run_targeted_sequencing && config.target_panels_manifest == \"\" && config.taps_caller == \"rastair\" && ((config.aligner == \"bwameth\" && (config.taps || config.illumina_5base)) || config.aligner == \"bwamem\" || (config.aligner == \"bwamem3\" && (config.taps || config.illumina_5base)))"
 shell = """
 set -euo pipefail
 [ -f "{input[0]}" ] || { echo "error: no caller output for sample {sample}" >&2; exit 1; }
@@ -5063,7 +5478,7 @@ input = [
 ]
 output = ["{config.out_dir}/rastair2/call/{sample}.targeted.bed"]
 description = "Filter rastair 2 calls to the targets (targeted TAPS)"
-when = "config.run_targeted_sequencing && config.taps_caller == \"rastair2\" && ((config.aligner == \"bwameth\" && (config.taps || config.illumina_5base)) || config.aligner == \"bwamem\" || (config.aligner == \"bwamem3\" && (config.taps || config.illumina_5base)))"
+when = "config.run_targeted_sequencing && config.target_panels_manifest == \"\" && config.taps_caller == \"rastair2\" && ((config.aligner == \"bwameth\" && (config.taps || config.illumina_5base)) || config.aligner == \"bwamem\" || (config.aligner == \"bwamem3\" && (config.taps || config.illumina_5base)))"
 shell = """
 set -euo pipefail
 [ -f "{input[0]}" ] || { echo "error: no caller output for sample {sample}" >&2; exit 1; }
@@ -5107,7 +5522,7 @@ input = [
 ]
 output = ["{config.out_dir}/enrichment_metrics/{sample}.CollectHsMetrics.coverage_metrics"]
 description = "Collect hybrid-selection metrics with Picard CollectHsMetrics (bismark branch)"
-when = "config.run_targeted_sequencing && config.collecthsmetrics && (config.aligner == \"bismark\" || config.aligner == \"bismark_hisat\")"
+when = "config.run_targeted_sequencing && config.collecthsmetrics && config.target_panels_manifest == \"\" && (config.aligner == \"bismark\" || config.aligner == \"bismark_hisat\")"
 depends_on = ["samtools_faidx"]
 shell = """
 mkdir -p {config.out_dir}/enrichment_metrics
@@ -5146,7 +5561,7 @@ input = [
 optional = "any"
 output = ["{config.out_dir}/enrichment_metrics/{sample}.CollectHsMetrics.coverage_metrics"]
 description = "Collect hybrid-selection metrics with Picard CollectHsMetrics (bwameth/bwamem branches)"
-when = "config.run_targeted_sequencing && config.collecthsmetrics && (config.aligner == \"bwameth\" || config.aligner == \"bwamem\")"
+when = "config.run_targeted_sequencing && config.collecthsmetrics && config.target_panels_manifest == \"\" && (config.aligner == \"bwameth\" || config.aligner == \"bwamem\")"
 depends_on = ["samtools_faidx"]
 shell = """
 mkdir -p {config.out_dir}/enrichment_metrics
@@ -5187,7 +5602,7 @@ input = [
 optional = "any"
 output = ["{config.out_dir}/enrichment_metrics/{sample}.CollectHsMetrics.coverage_metrics"]
 description = "Collect hybrid-selection metrics with Picard CollectHsMetrics (bwamem3 branch)"
-when = "config.run_targeted_sequencing && config.collecthsmetrics && config.aligner == \"bwamem3\""
+when = "config.run_targeted_sequencing && config.collecthsmetrics && config.target_panels_manifest == \"\" && config.aligner == \"bwamem3\""
 depends_on = ["samtools_faidx"]
 shell = """
 mkdir -p {config.out_dir}/enrichment_metrics
@@ -5215,7 +5630,2028 @@ time_limit = "4h"
 conda = "envs/picard_targeted.yaml"
 
 # ---------------------------------------------------------------------------
-# 15. Software versions (upstream: softwareVersionsToYAML + collectFile ->
+# 15. Phase 3 optional branches
+# ---------------------------------------------------------------------------
+# 15a. riker multi (upstream: RIKER_MULTI, label process_medium). Runs once
+#      per final BAM on every aligner: alignment, base distribution, mean
+#      quality and quality distribution; insert size for paired-end; WGS
+#      coverage; GC bias; hybcap on the targets when targeted sequencing is
+#      on (the union of the panels for a multi-panel run, like upstream
+#      MERGE_TARGETS). The error collector is deliberately not requested
+#      (mismatches against the reference are conversions, not sequencing
+#      errors), matching the upstream ext.args. riker writes its PDF and
+#      BigWig extras only when asked; the port keeps the upstream-published
+#      txt tables and leaves those out (documented deviation).
+[[rules]]
+name = "riker_multi"
+input = [
+    # Final BAM and index per aligner branch (the last pair is the
+    # skip_deduplication/rrbs sorted alignment on the bwa-mem3 route; the
+    # bismark/bwameth/bwamem skip-dedup routes stage canonical names).
+    "{config.out_dir}/bismark/deduplicated/{sample}.deduplicated.sorted.bam",
+    "{config.out_dir}/bismark/deduplicated/{sample}.deduplicated.sorted.bam.bai",
+    "{config.out_dir}/bwameth/deduplicated/{sample}.markdup.sorted.bam",
+    "{config.out_dir}/bwameth/deduplicated/{sample}.markdup.sorted.bam.bai",
+    "{config.out_dir}/bwameth/alignments/{sample}.sorted.bam",
+    "{config.out_dir}/bwameth/alignments/{sample}.sorted.bam.bai",
+    "{config.out_dir}/bwamem/deduplicated/{sample}.markdup.sorted.bam",
+    "{config.out_dir}/bwamem/deduplicated/{sample}.markdup.sorted.bam.bai",
+    "{config.out_dir}/bwamem/alignments/{sample}.sorted.bam",
+    "{config.out_dir}/bwamem/alignments/{sample}.sorted.bam.bai",
+    "{config.out_dir}/bwamem3/deduplicated/{sample}.markdup.sorted.bam",
+    "{config.out_dir}/bwamem3/deduplicated/{sample}.markdup.sorted.bam.bai",
+    "{config.out_dir}/bwamem3/alignments/{sample}.sorted.bam",
+    "{config.out_dir}/bwamem3/alignments/{sample}.sorted.bam.bai",
+    "refs/FastaRef/reference.fa",
+    "refs/FastaRef/reference.fa.fai",
+]
+optional = "any"
+output = [
+    "{config.out_dir}/riker/{sample}.alignment-metrics.txt",
+    "{config.out_dir}/riker/{sample}.base-distribution-by-cycle.txt",
+    "{config.out_dir}/riker/{sample}.mean-quality-by-cycle.txt",
+    "{config.out_dir}/riker/{sample}.quality-score-distribution.txt",
+    "{config.out_dir}/riker/{sample}.gcbias-detail.txt",
+    "{config.out_dir}/riker/{sample}.gcbias-summary.txt",
+    "{config.out_dir}/riker/{sample}.isize-histogram.txt",
+    "{config.out_dir}/riker/{sample}.isize-metrics.txt",
+    "{config.out_dir}/riker/{sample}.wgs-metrics.txt",
+    "{config.out_dir}/riker/{sample}.wgs-coverage.txt",
+]
+description = "Run riker multi on the final BAM (alignment, quality, insert size, WGS coverage, GC bias; paired-end)"
+when = "config.run_riker && {meta.endedness} != 'SE'"
+depends_on = ["config_guard", "samtools_faidx"]
+shell = """
+set -euo pipefail
+bam=""
+for cand in "{input[0]}" "{input[2]}" "{input[4]}" "{input[6]}" "{input[8]}" "{input[10]}" "{input[12]}"; do
+    if [ -f "$cand" ]; then bam="$cand"; break; fi
+done
+if [ -z "$bam" ]; then
+    echo "error: run_riker found no final BAM for sample {sample}" >&2
+    exit 1
+fi
+mkdir -p {config.out_dir}/riker
+# Targets double as baits, as for Picard CollectHsMetrics. A multi-panel
+# manifest is merged into its union (upstream MERGE_TARGETS); one BED is
+# passed through unchanged.
+targets=""
+if [ "{config.run_targeted_sequencing}" = "true" ]; then
+    if [ -n "{config.target_panels_manifest}" ]; then
+        manifest="{config.target_panels_manifest}"
+        header=$(head -n 1 "$manifest" | tr -d '\\r')
+        sep=$(printf '\\t')
+        [ "$header" = "panel,bed" ] && sep=','
+        awk -F"$sep" 'NR > 1 && NF >= 2 { print $2 }' "$manifest" | tr -d '\\r' > panel_beds.txt
+        : > merged_targets.bed
+        while IFS= read -r bed; do
+            [ -z "$bed" ] && continue
+            if gzip -cd "$bed" > /dev/null 2>&1; then gzip -cd "$bed"; else cat "$bed"; fi
+        done < panel_beds.txt \\
+            | tr -d '\\r' \\
+            | awk 'BEGIN{FS=OFS="\\t"} !/^(track|browser|#)/ && NF >= 3 {print $1, $2, $3}' \\
+            | LC_ALL=C sort -k1,1 -k2,2n \\
+            | bedtools merge -i stdin > merged_targets.bed
+        if [ ! -s merged_targets.bed ]; then
+            echo "error: run_riker: the union of target_panels_manifest has no intervals" >&2
+            exit 1
+        fi
+        targets=merged_targets.bed
+    else
+        targets="{config.target_regions_file}"
+    fi
+fi
+args="--tools alignment basic isize wgs gcbias"
+[ -n "$targets" ] && args="$args hybcap"
+[ -n "$targets" ] && args="$args --hybcap::near-distance 500 --hybcap::baits $targets --hybcap::targets $targets"
+riker \\
+    multi \\
+    -i "$bam" \\
+    --reference refs/FastaRef/reference.fa \\
+    -o {sample} \\
+    --threads {threads} \\
+    $args
+mv {sample}.alignment-metrics.txt {output[0]}
+mv {sample}.base-distribution-by-cycle.txt {output[1]}
+mv {sample}.mean-quality-by-cycle.txt {output[2]}
+mv {sample}.quality-score-distribution.txt {output[3]}
+mv {sample}.gcbias-detail.txt {output[4]}
+mv {sample}.gcbias-summary.txt {output[5]}
+mv {sample}.isize-histogram.txt {output[6]}
+mv {sample}.isize-metrics.txt {output[7]}
+mv {sample}.wgs-metrics.txt {output[8]}
+mv {sample}.wgs-coverage.txt {output[9]}
+if [ -n "$targets" ]; then
+    mv {sample}.hybcap-metrics.txt {config.out_dir}/riker/{sample}.hybcap-metrics.txt
+    mv {sample}.hybcap-per-target.txt {config.out_dir}/riker/{sample}.hybcap-per-target.txt
+fi
+# The optional riker formats are not declared/published; drop them from the
+# task workdir so they cannot leak into another rule's outputs.
+rm -f {sample}.*.pdf {sample}.*.bw {sample}.rna-* {sample}.error-*
+"""
+
+[rules.resources]
+threads = 6
+memory = "36G"
+time_limit = "8h"
+
+[rules.environment]
+conda = "envs/riker.yaml"
+
+# 15a2. riker on a single-end sample: same tools minus insert size, with
+#      --wgs::include-unpaired-reads like upstream's meta.single_end branch.
+[[rules]]
+name = "riker_multi_se"
+extends = "riker_multi"
+input = [
+    "{config.out_dir}/bismark/deduplicated/{sample}.deduplicated.sorted.bam",
+    "{config.out_dir}/bismark/deduplicated/{sample}.deduplicated.sorted.bam.bai",
+    "{config.out_dir}/bwameth/deduplicated/{sample}.markdup.sorted.bam",
+    "{config.out_dir}/bwameth/deduplicated/{sample}.markdup.sorted.bam.bai",
+    "{config.out_dir}/bwameth/alignments/{sample}.sorted.bam",
+    "{config.out_dir}/bwameth/alignments/{sample}.sorted.bam.bai",
+    "{config.out_dir}/bwamem/deduplicated/{sample}.markdup.sorted.bam",
+    "{config.out_dir}/bwamem/deduplicated/{sample}.markdup.sorted.bam.bai",
+    "{config.out_dir}/bwamem/alignments/{sample}.sorted.bam",
+    "{config.out_dir}/bwamem/alignments/{sample}.sorted.bam.bai",
+    "{config.out_dir}/bwamem3/deduplicated/{sample}.markdup.sorted.bam",
+    "{config.out_dir}/bwamem3/deduplicated/{sample}.markdup.sorted.bam.bai",
+    "{config.out_dir}/bwamem3/alignments/{sample}.sorted.bam",
+    "{config.out_dir}/bwamem3/alignments/{sample}.sorted.bam.bai",
+    "refs/FastaRef/reference.fa",
+    "refs/FastaRef/reference.fa.fai",
+]
+optional = "any"
+output = [
+    "{config.out_dir}/riker/{sample}.alignment-metrics.txt",
+    "{config.out_dir}/riker/{sample}.base-distribution-by-cycle.txt",
+    "{config.out_dir}/riker/{sample}.mean-quality-by-cycle.txt",
+    "{config.out_dir}/riker/{sample}.quality-score-distribution.txt",
+    "{config.out_dir}/riker/{sample}.gcbias-detail.txt",
+    "{config.out_dir}/riker/{sample}.gcbias-summary.txt",
+    "{config.out_dir}/riker/{sample}.wgs-metrics.txt",
+    "{config.out_dir}/riker/{sample}.wgs-coverage.txt",
+]
+description = "Run riker multi on the final single-end BAM (no insert size; unpaired reads counted)"
+when = "config.run_riker && config.single_end_mode && {meta.endedness} == 'SE'"
+shell = """
+set -euo pipefail
+bam=""
+for cand in "{input[0]}" "{input[2]}" "{input[4]}" "{input[6]}" "{input[8]}" "{input[10]}" "{input[12]}"; do
+    if [ -f "$cand" ]; then bam="$cand"; break; fi
+done
+if [ -z "$bam" ]; then
+    echo "error: run_riker found no final BAM for sample {sample}" >&2
+    exit 1
+fi
+mkdir -p {config.out_dir}/riker
+targets=""
+if [ "{config.run_targeted_sequencing}" = "true" ]; then
+    if [ -n "{config.target_panels_manifest}" ]; then
+        manifest="{config.target_panels_manifest}"
+        header=$(head -n 1 "$manifest" | tr -d '\\r')
+        sep=$(printf '\\t')
+        [ "$header" = "panel,bed" ] && sep=','
+        awk -F"$sep" 'NR > 1 && NF >= 2 { print $2 }' "$manifest" | tr -d '\\r' > panel_beds.txt
+        : > merged_targets.bed
+        while IFS= read -r bed; do
+            [ -z "$bed" ] && continue
+            if gzip -cd "$bed" > /dev/null 2>&1; then gzip -cd "$bed"; else cat "$bed"; fi
+        done < panel_beds.txt \\
+            | tr -d '\\r' \\
+            | awk 'BEGIN{FS=OFS="\\t"} !/^(track|browser|#)/ && NF >= 3 {print $1, $2, $3}' \\
+            | LC_ALL=C sort -k1,1 -k2,2n \\
+            | bedtools merge -i stdin > merged_targets.bed
+        if [ ! -s merged_targets.bed ]; then
+            echo "error: run_riker: the union of target_panels_manifest has no intervals" >&2
+            exit 1
+        fi
+        targets=merged_targets.bed
+    else
+        targets="{config.target_regions_file}"
+    fi
+fi
+args="--tools alignment basic wgs gcbias --wgs::include-unpaired-reads"
+[ -n "$targets" ] && args="$args hybcap --hybcap::near-distance 500 --hybcap::baits $targets --hybcap::targets $targets"
+riker \\
+    multi \\
+    -i "$bam" \\
+    --reference refs/FastaRef/reference.fa \\
+    -o {sample} \\
+    --threads {threads} \\
+    $args
+mv {sample}.alignment-metrics.txt {output[0]}
+mv {sample}.base-distribution-by-cycle.txt {output[1]}
+mv {sample}.mean-quality-by-cycle.txt {output[2]}
+mv {sample}.quality-score-distribution.txt {output[3]}
+mv {sample}.gcbias-detail.txt {output[4]}
+mv {sample}.gcbias-summary.txt {output[5]}
+mv {sample}.wgs-metrics.txt {output[6]}
+mv {sample}.wgs-coverage.txt {output[7]}
+if [ -n "$targets" ]; then
+    mv {sample}.hybcap-metrics.txt {config.out_dir}/riker/{sample}.hybcap-metrics.txt
+    mv {sample}.hybcap-per-target.txt {config.out_dir}/riker/{sample}.hybcap-per-target.txt
+fi
+# The optional riker formats are not declared/published; drop them from the
+# task workdir so they cannot leak into another rule's outputs.
+rm -f {sample}.*.pdf {sample}.*.bw {sample}.rna-* {sample}.error-*
+"""
+
+# 15b. methurator gt-estimator (upstream: METHURATOR_GTESTIMATOR, label
+#      process_medium; errorStrategy ignore). Estimates the genome-wide
+#      methylation saturation curve from the final BAM. The summary YAML is
+#      renamed to <sample>.yml like upstream, then plotted separately.
+[[rules]]
+name = "methurator_gtestimator"
+input = [
+    "{config.out_dir}/bismark/deduplicated/{sample}.deduplicated.sorted.bam",
+    "{config.out_dir}/bismark/deduplicated/{sample}.deduplicated.sorted.bam.bai",
+    "{config.out_dir}/bwameth/deduplicated/{sample}.markdup.sorted.bam",
+    "{config.out_dir}/bwameth/alignments/{sample}.sorted.bam",
+    "{config.out_dir}/bwamem/deduplicated/{sample}.markdup.sorted.bam",
+    "{config.out_dir}/bwamem/alignments/{sample}.sorted.bam",
+    "{config.out_dir}/bwamem3/deduplicated/{sample}.markdup.sorted.bam",
+    "{config.out_dir}/bwamem3/alignments/{sample}.sorted.bam",
+    "refs/FastaRef/reference.fa",
+    "refs/FastaRef/reference.fa.fai",
+]
+optional = "any"
+output = ["{config.out_dir}/methurator/summaries/{sample}.yml"]
+description = "Estimate the methylation saturation curve with methurator gt-estimator"
+when = "config.run_methurator"
+depends_on = ["config_guard", "samtools_faidx"]
+shell = """
+set -euo pipefail
+bam=""
+for cand in "{input[0]}" "{input[2]}" "{input[4]}" "{input[6]}" "{input[8]}"; do
+    if [ -f "$cand" ]; then bam="$cand"; break; fi
+done
+if [ -z "$bam" ]; then
+    echo "error: run_methurator found no final BAM for sample {sample}" >&2
+    exit 1
+fi
+args=""
+[ "{config.methurator_compute_ci}" = "true" ] && args="$args --compute_ci"
+[ "{config.rrbs}" = "true" ] && args="$args --rrbs"
+[ -n "{config.methurator_minimum_coverage}" ] && args="$args --minimum-coverage {config.methurator_minimum_coverage}"
+[ -n "{config.methurator_t_max}" ] && args="$args --t-max {config.methurator_t_max}"
+mkdir -p {config.out_dir}/methurator/summaries
+methurator \\
+    gt-estimator \\
+    "$bam" \\
+    --fasta refs/FastaRef/reference.fa \\
+    -@ {threads} \\
+    --outdir . \\
+    $args
+mv methurator_summary.yml {output[0]}
+"""
+
+[rules.resources]
+threads = 6
+memory = "36G"
+time_limit = "8h"
+
+[rules.environment]
+conda = "envs/methurator.yaml"
+
+# 15b2. methurator plot: one HTML report per sample, published as a
+#       per-sample directory because methurator chooses the plot file names.
+[[rules]]
+name = "methurator_plot"
+input = ["{config.out_dir}/methurator/summaries/{sample}.yml"]
+output = ["{config.out_dir}/methurator/plots/{sample}/"]
+description = "Plot the methurator saturation curve (HTML)"
+when = "config.run_methurator"
+shell = """
+set -euo pipefail
+rm -rf plots
+methurator \\
+    plot \\
+    --summary {input[0]} \\
+    --outdir .
+if [ ! -d plots ] || [ -z "$(find plots -type f -name '*.html' -print -quit)" ]; then
+    echo "error: methurator plot wrote no HTML report for sample {sample}" >&2
+    exit 1
+fi
+mkdir -p {config.out_dir}/methurator/plots/{sample}
+mv plots/* {config.out_dir}/methurator/plots/{sample}/
+"""
+
+[rules.resources]
+threads = 6
+memory = "36G"
+time_limit = "8h"
+
+[rules.environment]
+conda = "envs/methurator.yaml"
+
+# 15c. Validate --control_contigs against the FASTA index when one is built
+#      (bwa routes, targeted, riker, methurator), failing before any
+#      alignment work. Routes without an index only get the config_guard
+#      warning, matching upstream's checkControlContigs gate.
+[[rules]]
+name = "control_contigs_check"
+input = ["refs/FastaRef/reference.fa.fai"]
+output = []
+description = "Check --control_contigs names against the reference FASTA index"
+when = "config.control_contigs != \"\" && (config.aligner == \"bwameth\" || config.aligner == \"bwamem\" || config.aligner == \"bwamem3\" || config.run_targeted_sequencing || config.run_riker || config.run_methurator)"
+depends_on = ["config_guard", "samtools_faidx"]
+shell = """
+set -o pipefail
+fai="{input[0]}"
+missing=""
+printf '%s\n' "{config.control_contigs}" | tr ',' '\n' > contigs.txt
+while IFS= read -r contig; do
+    [ -z "$contig" ] && continue
+    if ! cut -f 1 "$fai" | grep -qxF -- "$contig"; then
+        missing="$missing, $contig"
+    fi
+done < contigs.txt
+if [ -n "$missing" ]; then
+    echo "error: --control_contigs: ${missing#, } not in the reference FASTA ($(basename "$fai") lists $(wc -l < "$fai") contigs). Use the FASTA header names, up to the first space, and add the controls to the FASTA the indexes are built from." >&2
+    exit 1
+fi
+"""
+
+[rules.resources]
+threads = 1
+memory = "1G"
+time_limit = "1h"
+
+[rules.environment]
+conda = "envs/coreutils.yaml"
+
+# 15d. Spike-in control alignment (upstream FASTQ_CONTROLS_BISMARK): build a
+#      Bismark index for control_fasta once, then align each sample's first
+#      control_reads reads (0 = all), extract with --CX and call with
+#      coverage2cytosine. Only the plain bismark/bismark_hisat routes (not
+#      NOMe, not 5-Base/TAPS), exactly like upstream's control_fasta gate.
+[[rules]]
+name = "control_bismark_genomepreparation"
+input = ["{config.control_fasta}"]
+output = ["refs/ControlBismarkIndex"]
+description = "Build the Bismark index for the spike-in control FASTA"
+when = "config.control_fasta != \"\" && (config.aligner == \"bismark\" || config.aligner == \"bismark_hisat\") && !config.nomeseq && !(config.aligner == \"bismark\" && (config.taps || config.illumina_5base))"
+depends_on = ["config_guard"]
+shell = """
+rm -rf refs/ControlBismarkIndex
+mkdir -p refs/ControlBismarkIndex
+if [[ "{config.control_fasta}" == *.gz ]]; then
+    gzip -cd {config.control_fasta} > refs/ControlBismarkIndex/control.fa
+else
+    case "{config.control_fasta}" in
+        /*) fasta_abs="{config.control_fasta}" ;;
+        *)  fasta_abs="$PWD/{config.control_fasta}" ;;
+    esac
+    ln -sf "$fasta_abs" refs/ControlBismarkIndex/control.fa
+fi
+args="--bowtie2"
+bismark_genome_preparation $args refs/ControlBismarkIndex
+"""
+
+[rules.resources]
+threads = 2
+memory = "4G"
+time_limit = "2h"
+
+[rules.environment]
+conda = "envs/bismark_genomeprep.yaml"
+
+# 15e. Align the control reads, extract --CX calls and run coverage2cytosine
+#      in one rule (upstream runs BISMARK_ALIGN, BISMARK_METHYLATIONEXTRACTOR
+#      and BISMARK_COVERAGE2CYTOSINE as separate tasks; consolidating keeps
+#      the intermediate BAM/coverage out of the published tree). The
+#      upstream controlReadsWarning (fewer than 100 uniquely aligned reads)
+#      is emitted from the alignment report.
+[[rules]]
+name = "control_bismark_calls"
+input = [
+    # Trimmed pair/read (skip_trimming = false)
+    "{config.out_dir}/trimgalore/{sample}_1_val_1.fq.gz",
+    "{config.out_dir}/trimgalore/{sample}_2_val_2.fq.gz",
+    "{config.out_dir}/trimgalore/{sample}_trimmed.fq.gz",
+    # Raw fallbacks (single-pair pass-through)
+    "{config.raw_dir}/{sample}_R1.fastq.gz",
+    "{config.raw_dir}/{sample}_R2.fastq.gz",
+    # Concatenated fallbacks (multi-pair samples)
+    "{config.out_dir}/fastq/{sample}_R1.fastq.gz",
+    "{config.out_dir}/fastq/{sample}_R2.fastq.gz",
+    "refs/ControlBismarkIndex",
+]
+optional = "any"
+output = [
+    "{config.out_dir}/controls/alignments/{sample}.controls_align_report.txt",
+    "{config.out_dir}/controls/methylation_calls/{sample}.controls.CX_report.txt.gz",
+    "{config.out_dir}/controls/methylation_calls/{sample}.controls.cytosine_context_summary.txt",
+]
+description = "Align the spike-in control reads with Bismark and call every context (--CX)"
+when = "config.control_fasta != \"\" && (config.aligner == \"bismark\" || config.aligner == \"bismark_hisat\") && !config.nomeseq && !(config.aligner == \"bismark\" && (config.taps || config.illumina_5base))"
+depends_on = ["config_guard", "control_bismark_genomepreparation"]
+shell = """
+set -euo pipefail
+# ---------------------------------------------------------------- reads
+se=false
+[ "{meta.endedness}" = "SE" ] && se=true
+if [ "$se" = true ]; then
+    r1="{input[2]}"
+    if [ ! -f "$r1" ]; then
+        r1="{input[5]}"
+        [ ! -f "$r1" ] && r1="{input[3]}"
+        ln -sf "$r1" {sample}_trimmed.fq.gz
+        r1={sample}_trimmed.fq.gz
+    fi
+else
+    r1="{input[0]}"; r2="{input[1]}"
+    if [ ! -f "$r1" ] || [ ! -f "$r2" ]; then
+        if [ -f "{input[5]}" ] && [ -f "{input[6]}" ]; then
+            r1="{input[5]}"; r2="{input[6]}"
+        else
+            r1="{input[3]}"; r2="{input[4]}"
+        fi
+        ln -sf "$r1" {sample}_1_val_1.fq.gz
+        ln -sf "$r2" {sample}_2_val_2.fq.gz
+        r1={sample}_1_val_1.fq.gz
+        r2={sample}_2_val_2.fq.gz
+    fi
+fi
+# ---------------------------------------------------------------- args
+# The controls are small jobs: no combined index, no hisat2 splice sites, no
+# --unmapped/--local (upstream's controls branch), but the library presets
+# and the control_reads --upto slice still apply.
+args="--bowtie2"
+non_directional=false
+if [ "{config.single_cell}" = "true" ] || [ "{config.non_directional}" = "true" ] || [ "{config.zymo}" = "true" ]; then
+    non_directional=true
+    args="$args --non_directional"
+fi
+[ "{config.pbat}" = "true" ] && args="$args --pbat"
+[ "{config.relax_mismatches}" = "true" ] && args="$args --score_min L,0,-{config.num_mismatches}"
+[ -n "{config.minins}" ] && args="$args --minins {config.minins}"
+if [ -n "{config.maxins}" ]; then
+    args="$args --maxins {config.maxins}"
+elif [ "{config.em_seq}" = "true" ]; then
+    args="$args --maxins 1000"
+fi
+[ "{config.control_reads}" != "0" ] && args="$args --upto {config.control_reads}"
+if [ "$se" = true ]; then
+    bismark "$r1" --genome {input[7]} --bam --prefix {sample}.controls $args
+    report=$(find . -maxdepth 1 -name '*_SE_report.txt' -print -quit)
+else
+    bismark -1 "$r1" -2 "$r2" --genome {input[7]} --bam --prefix {sample}.controls $args
+    report=$(find . -maxdepth 1 -name '*_PE_report.txt' -print -quit)
+fi
+if [ -z "$report" ]; then
+    echo "error: the control alignment wrote no Bismark report" >&2
+    exit 1
+fi
+bam=$(find . -maxdepth 1 -name '*.bam' -print -quit)
+# ------------------------------------------------- controlReadsWarning
+# Sum the analysed/unique counts over the report (upstream parses the same
+# keys); warn below 100 uniquely aligned reads, unless every read aligned.
+awk -F '\\t' '
+    $1 == "Sequences analysed in total:" { analysed += $2; pairs = 0 }
+    $1 == "Sequence pairs analysed in total:" { analysed += $2; pairs = 1 }
+    $1 == "Number of alignments with a unique best hit from the different alignments:" { unique += $2 }
+    $1 == "Number of paired-end alignments with a unique best hit:" { unique += $2 }
+    END {
+        if (analysed > 0 && unique < 100) {
+            unit = pairs ? "read pairs" : "reads"
+            first = ("{config.control_reads}" != "0" && analysed >= {config.control_reads}) ? "the first " : "the "
+            printf "--control_fasta: %s of %s%d %s of sample {sample} aligned uniquely to the controls, too few for reliable control figures.\\n", (unique == 0 ? "none" : "only " unique), first, analysed, unit > "/dev/stderr"
+        }
+    }
+' "$report"
+# ------------------------------------------------- extract and call
+ignore=""
+if [ "$se" != true ] && [ "{config.no_overlap}" = "true" ]; then
+    ignore="$ignore --no_overlap"
+fi
+# R2 ignore defaults, like the main extractor: a handled R2 end gets no
+# extra ignore. Controls use the same trimmed reads as the main alignment.
+if [ "$se" != true ]; then
+    presets=false
+    if [ "{config.skip_trimming_presets}" != "true" ] && { [ "{config.pbat}" = "true" ] || [ "{config.single_cell}" = "true" ] || [ "{config.zymo}" = "true" ] || [ "{config.em_seq}" = "true" ] || [ "{config.accel}" = "true" ]; }; then
+        presets=true
+    fi
+    r2_5p=false; r2_3p=false
+    if [ "{config.skip_trimming}" != "true" ]; then
+        { [ {config.clip_r2} -gt 0 ] || [ "$presets" = true ] || [ "{config.rrbs}" = "true" ]; } && r2_5p=true
+        { [ {config.three_prime_clip_r2} -gt 0 ] || [ "$presets" = true ] || [ "{config.rrbs}" = "true" ]; } && r2_3p=true
+    fi
+    ignore_r2="{config.ignore_r2}"
+    [ -z "$ignore_r2" ] && { if [ "$r2_5p" = true ]; then ignore_r2=0; else ignore_r2=2; fi; }
+    ignore_3prime_r2="{config.ignore_3prime_r2}"
+    [ -z "$ignore_3prime_r2" ] && { if [ "$r2_3p" = true ]; then ignore_3prime_r2=0; else ignore_3prime_r2=2; fi; }
+    [ "$ignore_r2" -gt 0 ] && ignore="$ignore --ignore_r2 $ignore_r2"
+    [ "$ignore_3prime_r2" -gt 0 ] && ignore="$ignore --ignore_3prime_r2 $ignore_3prime_r2"
+fi
+se_flag=""
+[ "$se" = true ] && se_flag="-s"
+bismark_methylation_extractor \\
+    --CX \\
+    --bedGraph \\
+    --counts \\
+    --gzip \\
+    $se_flag \\
+    $ignore \\
+    "$bam"
+prefix={sample}.controls
+cov=$(find . -maxdepth 1 -name '*.bismark.cov.gz' -print -quit)
+if [ -z "$cov" ]; then
+    echo "error: the control methylation extractor wrote no coverage file" >&2
+    exit 1
+fi
+# The extractor names the coverage after the alignment BAM; give it the
+# stable <sample>.controls prefix coverage2cytosine expects.
+mv "$cov" "$prefix.bismark.cov.gz"
+# coverage2cytosine without a Bismark index uses the staged FASTA folder
+mkdir -p tmp
+ln -sf "$PWD/refs/ControlBismarkIndex/control.fa" tmp/reference.fa
+coverage2cytosine \\
+    "$prefix.bismark.cov.gz" \\
+    --genome tmp \\
+    --output "$prefix" \\
+    --gzip \\
+    --CX
+mkdir -p {config.out_dir}/controls/alignments {config.out_dir}/controls/methylation_calls
+mv "$report" {output[0]}
+mv "$prefix.CX_report.txt.gz" {output[1]}
+mv "$prefix.cytosine_context_summary.txt" {output[2]}
+# Keep the task workdir free of the control BAM/calls (upstream keeps them
+# in its per-task work directory)
+rm -f "$bam" {sample}.controls* 
+rm -rf tmp
+"""
+
+[rules.resources]
+threads = 8
+memory = "4G"
+time_limit = "48h"
+
+[rules.environment]
+conda = "envs/bismark.yaml"
+
+# 15f. Per-sample methylation summary (upstream METHYLATION_SUMMARY, label
+#      process_single): General Statistics, beta distribution and per-contig
+#      tables as MultiQC custom content from the Bismark coverage files,
+#      MethylDackel bedGraphs or rastair 0.8 calls, with the control contigs
+#      and the spike-in control calls. Skipped on the rastair 2 route (it has
+#      its own summary) and for Bismark NOMe --CX coverage, like upstream.
+[[rules]]
+name = "methylation_summary"
+input = [
+    # Bismark coverage (PE and SE, split and comprehensive share the name)
+    "{config.out_dir}/bismark/methylation_calls/methylation_coverage/{sample}_1_val_1_bismark_bt2_pe.deduplicated.bismark.cov.gz",
+    "{config.out_dir}/bismark/methylation_calls/methylation_coverage/{sample}_trimmed_bismark_bt2.deduplicated.bismark.cov.gz",
+    # MethylDackel bedGraphs (bwameth/bwamem/bwamem3, CpG and all contexts)
+    "{config.out_dir}/methyldackel/{sample}.markdup.sorted_CpG.bedGraph",
+    "{config.out_dir}/methyldackel/{sample}.markdup.sorted_CHG.bedGraph",
+    "{config.out_dir}/methyldackel/{sample}.markdup.sorted_CHH.bedGraph",
+    # rastair 0.8 calls
+    "{config.out_dir}/rastair/call/{sample}.rastair_call.txt",
+    # Spike-in control calls
+    "{config.out_dir}/controls/alignments/{sample}.controls_align_report.txt",
+    "{config.out_dir}/controls/methylation_calls/{sample}.controls.CX_report.txt.gz",
+    "refs/FastaRef/reference.fa.fai",
+]
+optional = "any"
+output = ["{config.out_dir}/methylation_summary/{sample}/"]
+description = "Summarise the methylation calls for MultiQC (General Statistics, beta distribution, per-contig tables)"
+when = "(config.run_methylation_summary || config.control_contigs != \"\" || config.control_fasta != \"\") && !(config.taps_caller == \"rastair2\" && (config.taps || config.illumina_5base || config.aligner == \"bwamem\") && !(config.aligner == \"bismark\" && (config.taps || config.illumina_5base))) && !((config.aligner == \"bismark\" || config.aligner == \"bismark_hisat\") && config.nomeseq)"
+depends_on = ["config_guard", "control_contigs_check"]
+shell = """
+set -euo pipefail
+rm -rf summary_calls
+mkdir -p summary_calls {config.out_dir}/methylation_summary/{sample}
+# ---------------------------------------------------------------- format
+taps_route=false
+if [ "{config.aligner}" != "bismark" ] && [ "{config.aligner}" != "bismark_hisat" ]; then
+    if [ "{config.taps}" = "true" ] || [ "{config.illumina_5base}" = "true" ] || [ "{config.aligner}" = "bwamem" ]; then
+        taps_route=true
+    fi
+fi
+args=""
+if [ "{config.aligner}" = "bismark" ] || [ "{config.aligner}" = "bismark_hisat" ]; then
+    args="-f bedgraph -n bismark"
+    cp "{input[0]}" summary_calls/ 2>/dev/null || cp "{input[1]}" summary_calls/ 2>/dev/null || true
+elif [ "$taps_route" = true ]; then
+    args="-f rastair -n rastair"
+    cp "{input[5]}" summary_calls/ 2>/dev/null || true
+else
+    args="-f bedgraph -n methyldackel"
+    for f in "{input[2]}" "{input[3]}" "{input[4]}"; do
+        [ -f "$f" ] && cp "$f" summary_calls/
+    done
+fi
+# --------------------------------------------------------------- controls
+if [ "{config.control_fasta}" != "" ] && [ -f "{input[7]}" ]; then
+    cp "{input[7]}" summary_calls/
+    # The vendored script recognises a Bismark alignment report named
+    # controls.*_report.txt; stage the per-sample report under that name.
+    cp "{input[6]}" summary_calls/controls.{sample}_report.txt
+elif [ "{config.control_fasta}" != "" ]; then
+    echo "warning: no spike-in control calls for sample {sample}: its methylation summary has no controls." >&2
+fi
+if [ -z "$(find summary_calls -type f -print -quit)" ]; then
+    echo "error: no methylation calls found to summarise for sample {sample}" >&2
+    exit 1
+fi
+[ -n "{config.control_contigs}" ] && args="$args -c {config.control_contigs}"
+# shellcheck disable=SC2086
+bin/methylation_summary.sh $args -- {sample} summary_calls/*
+if [ -z "$(find . -maxdepth 1 -name '*_mqc.tsv' -print -quit)" ]; then
+    echo "error: methylation_summary.sh wrote no MultiQC tables for sample {sample}" >&2
+    exit 1
+fi
+# Single-panel targeted summary (upstream METHYLATION_SUMMARY_TARGETS with
+# one BED: -l <bed basename> over the filtered calls). Multi-panel runs get
+# theirs from targeted_panels_methylation_summary.
+if [ "{config.run_targeted_sequencing}" = "true" ] && [ -n "{config.target_regions_file}" ]; then
+    label=$(basename "{config.target_regions_file}")
+    label=${label%.gz}
+    label=${label%.bed}
+    panel_files=""
+    if [ "{config.aligner}" = "bismark" ] || [ "{config.aligner}" = "bismark_hisat" ]; then
+        for f in {config.out_dir}/bismark/methylation_calls/methylation_coverage/*.targeted.cov; do
+            [ -f "$f" ] && panel_files="$panel_files $f"
+        done
+    elif [ "$taps_route" = true ]; then
+        if [ "{config.taps_caller}" = "rastair2" ]; then
+            f={config.out_dir}/rastair2/call/{sample}.targeted.bed
+        else
+            f={config.out_dir}/rastair/call/{sample}.targeted.bed
+        fi
+        [ -f "$f" ] && panel_files="$f"
+    else
+        for f in {config.out_dir}/methyldackel/*.targeted.bedGraph; do
+            [ -f "$f" ] && panel_files="$panel_files $f"
+        done
+    fi
+    if [ -z "$panel_files" ]; then
+        echo "warning: run_targeted_sequencing: no filtered calls for panel $label, so sample {sample} gets no per-panel methylation summary for it." >&2
+    else
+        # shellcheck disable=SC2086
+        bin/methylation_summary.sh $args -l "$label" -H -- {sample} $panel_files
+        for f in ./*_"$label"_*_mqc.tsv; do
+            [ -f "$f" ] && mv "$f" {config.out_dir}/methylation_summary/{sample}/
+        done
+    fi
+fi
+mv ./*_mqc.tsv {config.out_dir}/methylation_summary/{sample}/
+"""
+
+[rules.resources]
+threads = 1
+memory = "6G"
+time_limit = "4h"
+
+[rules.environment]
+conda = "envs/methylation_summary.yaml"
+
+# 15g. methylsieve conversion/M-bias metrics on the rastair TAPS/5-Base
+#      route (upstream METHYLSIEVE inside the isTaps() branch, label
+#      process_medium, 2 cpus / 8G). Upstream collates the final BAM (drop
+#      duplicates/secondary/supplementary, keep query-grouped order), runs
+#      methylsieve with --mbias-mask and discards the masked BAM; the port
+#      does the same in a literal per-sample scratch directory and publishes
+#      the *.tsv/*.pdf metrics as a per-sample directory (the conversion
+#      matrix is written only when a control contig or a conversion-matrix
+#      scope exists, so a directory keeps it without an optional output).
+[[rules]]
+name = "methylsieve_collate"
+input = [
+    "{config.out_dir}/bwameth/deduplicated/{sample}.markdup.sorted.bam",
+    "{config.out_dir}/bwameth/alignments/{sample}.sorted.bam",
+    "{config.out_dir}/bwamem/deduplicated/{sample}.markdup.sorted.bam",
+    "{config.out_dir}/bwamem/alignments/{sample}.sorted.bam",
+    "{config.out_dir}/bwamem3/deduplicated/{sample}.markdup.sorted.bam",
+    "{config.out_dir}/bwamem3/alignments/{sample}.sorted.bam",
+]
+optional = "any"
+output = ["{config.out_dir}/methylsieve/collate/{sample}.collated.bam"]
+temporary = true
+description = "Collate the final rastair-route BAM for methylsieve (query-grouped, duplicates dropped)"
+when = "config.run_methylsieve"
+depends_on = ["config_guard"]
+shell = """
+set -euo pipefail
+bam=""
+for cand in "{input[0]}" "{input[1]}" "{input[2]}" "{input[3]}" "{input[4]}" "{input[5]}"; do
+    if [ -f "$cand" ]; then bam="$cand"; break; fi
+done
+if [ -z "$bam" ]; then
+    echo "error: run_methylsieve found no final BAM for sample {sample}" >&2
+    exit 1
+fi
+mkdir -p {config.out_dir}/methylsieve/collate
+samtools \\
+    collate \\
+    --input-fmt-option 'filter=!(flag & 0xD00)' \\
+    -T collate_tmp \\
+    -o "{sample}.collated.bam" \\
+    "$bam"
+mv "{sample}.collated.bam" {output[0]}
+"""
+
+[rules.resources]
+threads = 2
+memory = "8G"
+time_limit = "8h"
+
+[rules.environment]
+conda = "envs/methylsieve.yaml"
+
+[[rules]]
+name = "methylsieve"
+input = [
+    "{config.out_dir}/methylsieve/collate/{sample}.collated.bam",
+    "refs/FastaRef/reference.fa",
+    "refs/FastaRef/reference.fa.fai",
+]
+output = ["{config.out_dir}/methylsieve/{sample}/"]
+description = "Run methylsieve on the whole BAM (conversion, M-bias mask and metrics)"
+when = "config.run_methylsieve"
+depends_on = ["config_guard", "control_contigs_check"]
+shell = """
+set -euo pipefail
+rm -rf ".methylsieve-{sample}"
+mkdir -p ".methylsieve-{sample}" {config.out_dir}/methylsieve/{sample}
+chem="taps"
+[ "{config.illumina_5base}" = "true" ] && chem="illumina-5base"
+# --control-contig per configured control, deduplicated like upstream
+contig_args=()
+seen_contigs=$'\n'
+printf '%s\n' "{config.control_contigs}" | tr ',' '\n' | while IFS= read -r contig; do
+    [ -z "$contig" ] && continue
+    case "$seen_contigs" in
+        *$'\n'"$contig"$'\n'*) continue ;;
+    esac
+    seen_contigs="$seen_contigs$contig"$'\n'
+    printf '%s\n' "$contig"
+done > .methylsieve-{sample}/contigs.txt
+while IFS= read -r contig; do
+    [ -z "$contig" ] && continue
+    contig_args+=(--control-contig "$contig")
+done < .methylsieve-{sample}/contigs.txt
+methylsieve \\
+    --reference refs/FastaRef/reference.fa \\
+    --input "{input[0]}" \\
+    --output ".methylsieve-{sample}/{sample}.masked.bam" \\
+    --metrics-prefix {sample} \\
+    --chemistry "$chem" \\
+    --sample {sample} \\
+    --mbias-mask \\
+    --compression-level 1 \\
+    "${contig_args[@]}"
+# The vendored upstream summary script turns the metrics into MultiQC
+# custom content (conversion table + CpG M-bias line graph).
+if [ -f "{sample}.summary.tsv" ] && [ -f "{sample}.mbias.tsv" ]; then
+    bin/methylsieve_summary.sh -- {sample} "{sample}.summary.tsv" "{sample}.mbias.tsv"
+fi
+for f in "{sample}.summary.tsv" "{sample}.mbias.tsv" "{sample}.mbias.pdf" \
+         "{sample}.conversion-matrix.tsv" "{sample}.conversion-matrix.pdf" \
+         {sample}.*methylsieve*_mqc.tsv {sample}.*methylsieve*_mqc.yaml; do
+    [ -f "$f" ] && mv "$f" {config.out_dir}/methylsieve/{sample}/
+done
+if [ ! -f "{config.out_dir}/methylsieve/{sample}/{sample}.summary.tsv" ]; then
+    echo "error: methylsieve wrote no summary for sample {sample}" >&2
+    exit 1
+fi
+rm -rf ".methylsieve-{sample}"
+"""
+
+[rules.resources]
+threads = 2
+memory = "8G"
+time_limit = "8h"
+
+[rules.environment]
+conda = "envs/methylsieve.yaml"
+
+# 15h. methylsieve on each region of interest (upstream SELECT_REGION_PAIRS +
+#      METHYLSIEVE_REGIONS): every target panel and every --control_contigs
+#      contig gets the read pairs overlapping it (both mates), selected by
+#      name with the upstream samtools 0xD04/0xD00 filters, then its own
+#      conversion/M-bias metrics. A region with zero overlapping templates
+#      warns and is skipped, never failed. Regions from the manifest and the
+#      control list are dynamic, so the per-sample output is one declared
+#      directory plus a regions.tsv aggregate.
+[[rules]]
+name = "methylsieve_regions"
+input = [
+    # The final coordinate-sorted BAM and its index (region retrieval with -L
+    # needs both); upstream SELECT_REGION_PAIRS takes ch_bam/ch_bai.
+    "{config.out_dir}/bwameth/deduplicated/{sample}.markdup.sorted.bam",
+    "{config.out_dir}/bwameth/deduplicated/{sample}.markdup.sorted.bam.bai",
+    "{config.out_dir}/bwameth/alignments/{sample}.sorted.bam",
+    "{config.out_dir}/bwameth/alignments/{sample}.sorted.bam.bai",
+    "{config.out_dir}/bwamem/deduplicated/{sample}.markdup.sorted.bam",
+    "{config.out_dir}/bwamem/deduplicated/{sample}.markdup.sorted.bam.bai",
+    "{config.out_dir}/bwamem/alignments/{sample}.sorted.bam",
+    "{config.out_dir}/bwamem/alignments/{sample}.sorted.bam.bai",
+    "{config.out_dir}/bwamem3/deduplicated/{sample}.markdup.sorted.bam",
+    "{config.out_dir}/bwamem3/deduplicated/{sample}.markdup.sorted.bam.bai",
+    "{config.out_dir}/bwamem3/alignments/{sample}.sorted.bam",
+    "{config.out_dir}/bwamem3/alignments/{sample}.sorted.bam.bai",
+    "refs/FastaRef/reference.fa",
+    "refs/FastaRef/reference.fa.fai",
+]
+optional = "any"
+output = ["{config.out_dir}/methylsieve/regions/{sample}/"]
+description = "Run methylsieve on each target panel and control contig (conversion, M-bias mask and metrics)"
+when = "config.run_methylsieve && (config.run_targeted_sequencing || config.control_contigs != \"\")"
+depends_on = ["config_guard", "control_contigs_check"]
+shell = """
+set -euo pipefail
+bam=""
+bai=""
+if [ -f "{input[0]}" ]; then bam="{input[0]}"; bai="{input[1]}"
+elif [ -f "{input[2]}" ]; then bam="{input[2]}"; bai="{input[3]}"
+elif [ -f "{input[4]}" ]; then bam="{input[4]}"; bai="{input[5]}"
+elif [ -f "{input[6]}" ]; then bam="{input[6]}"; bai="{input[7]}"
+elif [ -f "{input[8]}" ]; then bam="{input[8]}"; bai="{input[9]}"
+elif [ -f "{input[10]}" ]; then bam="{input[10]}"; bai="{input[11]}"
+fi
+if [ -z "$bam" ] || [ ! -f "$bai" ]; then
+    echo "error: run_methylsieve found no indexed final BAM for sample {sample}" >&2
+    exit 1
+fi
+rm -rf ".methylsieve-region-{sample}"
+mkdir -p ".methylsieve-region-{sample}" {config.out_dir}/methylsieve/regions/{sample}
+printf 'region\\tkind\\ttemplates\\n' > {config.out_dir}/methylsieve/regions/{sample}/regions.tsv
+chem="taps"
+[ "{config.illumina_5base}" = "true" ] && chem="illumina-5base"
+# Panel regions: the single target BED, or every manifest row.
+: > .methylsieve-region-{sample}/panels.tsv
+if [ "{config.run_targeted_sequencing}" = "true" ]; then
+    if [ -n "{config.target_panels_manifest}" ]; then
+        manifest="{config.target_panels_manifest}"
+        header=$(head -n 1 "$manifest" | tr -d '\\r')
+        sep=$(printf '\\t')
+        [ "$header" = "panel,bed" ] && sep=','
+        awk -F"$sep" 'NR > 1 && NF >= 2 { gsub(/\\r$/, "", $1); gsub(/\\r$/, "", $2); print $1 "\\t" $2 }' "$manifest" \
+            > .methylsieve-region-{sample}/panels.tsv
+    else
+        bed="{config.target_regions_file}"
+        panel=$(basename "$bed")
+        panel=${panel%.gz}
+        panel=${panel%.bed}
+        printf '%s\\t%s\\n' "$panel" "$bed" > .methylsieve-region-{sample}/panels.tsv
+    fi
+fi
+# Control regions from the FASTA index (name and length), unique names.
+: > .methylsieve-region-{sample}/controls.tsv
+if [ -n "{config.control_contigs}" ]; then
+    printf '%s\n' "{config.control_contigs}" | tr ',' '\n' > .methylsieve-region-{sample}/contigs.txt
+    while IFS= read -r contig; do
+        [ -z "$contig" ] && continue
+        if cut -f 1 .methylsieve-region-{sample}/controls.tsv | grep -qxF -- "$contig"; then continue; fi
+        length=$(awk -F '\t' -v c="$contig" '$1 == c { print $2; exit }' "{input[13]}")
+        if [ -z "$length" ]; then
+            echo "error: control_contigs '$contig' is not in the FASTA index" >&2
+            exit 1
+        fi
+        printf '%s\t%s\n' "$contig" "$length" >> .methylsieve-region-{sample}/controls.tsv
+    done < .methylsieve-region-{sample}/contigs.txt
+fi
+# One methylsieve run per region; zero-template regions warn and are skipped.
+for kind in panel control; do
+    [ "$kind" = panel ] && regions=.methylsieve-region-{sample}/panels.tsv
+    [ "$kind" = control ] && regions=.methylsieve-region-{sample}/controls.tsv
+    [ -s "$regions" ] || continue
+    while IFS=$'\\t' read -r region bed_or_length; do
+        [ -z "$region" ] && continue
+        region_label=$(printf '%s' "$region" | tr -c 'A-Za-z0-9._-' '_')
+        scratch=".methylsieve-region-{sample}/$kind-$region_label"
+        mkdir -p "$scratch"
+        if [ "$kind" = control ]; then
+            printf '%s\\t0\\t%s\\n' "$region" "$bed_or_length" > "$scratch/region.bed"
+        else
+            bed="$bed_or_length"
+            if gzip -cd "$bed" > /dev/null 2>&1; then
+                gzip -cd "$bed" | awk 'BEGIN{FS=OFS="\\t"} !/^(track|browser|#)/ && NF >= 3 {print $1, $2, $3}' > "$scratch/region.bed"
+            else
+                awk 'BEGIN{FS=OFS="\\t"} !/^(track|browser|#)/ && NF >= 3 {print $1, $2, $3}' "$bed" > "$scratch/region.bed"
+            fi
+        fi
+        samtools view --threads {threads} -F 0xD04 -M -L "$scratch/region.bed" "$bam" \\
+            | cut -f 1 \\
+            | LC_ALL=C sort -u -T . -S 1G \\
+            > "$scratch/names.txt"
+        templates=$(wc -l < "$scratch/names.txt" | tr -d ' ')
+        printf '%s\\t%s\\t%s\\n' "$region_label" "$kind" "$templates" >> {config.out_dir}/methylsieve/regions/{sample}/regions.tsv
+        if [ "$templates" -eq 0 ]; then
+            echo "warning: --run_methylsieve: no read pairs of sample {sample} overlap the $kind $region_label, so it gets no methylsieve metrics for it." >&2
+            rm -rf "$scratch"
+            continue
+        fi
+        samtools view --threads {threads} -P -L "$scratch/region.bed" -F 0xD00 -N "$scratch/names.txt" -u "$bam" \\
+            | samtools collate -T collate_tmp -o "$scratch/pairs.bam" -
+        prefix="{sample}.$region_label"
+        methylsieve \\
+            --reference refs/FastaRef/reference.fa \\
+            --input "$scratch/pairs.bam" \\
+            --output "$scratch/masked.bam" \\
+            --metrics-prefix "$prefix" \\
+            --chemistry "$chem" \\
+            --sample {sample} \\
+            --mbias-mask \\
+            --compression-level 1
+        mkdir -p "{config.out_dir}/methylsieve/regions/{sample}/$kind/$region_label"
+        if [ -f "$prefix.summary.tsv" ] && [ -f "$prefix.mbias.tsv" ]; then
+            bin/methylsieve_summary.sh -r "$region_label" -k "$kind" -- {sample} "$prefix.summary.tsv" "$prefix.mbias.tsv"
+        fi
+        for f in ./*."$region_label".summary.tsv ./*."$region_label".mbias.tsv ./*."$region_label".pdf ./*"$region_label"*_mqc.tsv ./*"$region_label"*_mqc.yaml; do
+            [ -f "$f" ] && mv "$f" "{config.out_dir}/methylsieve/regions/{sample}/$kind/$region_label/"
+        done
+        rm -rf "$scratch"
+    done < "$regions"
+done
+rm -rf ".methylsieve-region-{sample}"
+"""
+
+[rules.resources]
+threads = 2
+memory = "8G"
+time_limit = "8h"
+
+[rules.environment]
+conda = "envs/methylsieve.yaml"
+
+# 15i. Pre-alignment UMI validation (upstream checkUmiInput +
+#      checkUmiReadNames): one read structure per FASTQ (or two, the first
+#      used by a single-end sample), at least one M segment in the structures
+#      the sample uses, no inline R2 UMI with --rrbs on bwa-mem3 (Trim Galore
+#      would clip its start), and a UMI in the last colon-separated read-name
+#      field when no structure is given. Fails before trimming/alignment.
+[[rules]]
+name = "umi_check"
+input = [
+    "{config.out_dir}/fastq/{sample}_R1.fastq.gz",
+    "{config.out_dir}/fastq/{sample}_R2.fastq.gz",
+    "{config.raw_dir}/{sample}_R1.fastq.gz",
+    "{config.raw_dir}/{sample}_R2.fastq.gz",
+]
+optional = "any"
+output = ["{config.out_dir}/umi/{sample}.checked"]
+description = "Validate the UMI read structure and read names before trimming (upstream checkUmiInput/checkUmiReadNames)"
+when = "config.with_umi"
+depends_on = ["config_guard"]
+shell = """
+set -euo pipefail
+se=false
+[ "{meta.endedness}" = "SE" ] && se=true
+if [ "$se" = true ]; then
+    fastqs="{input[0]}"
+    [ ! -f "$fastqs" ] && fastqs="{input[2]}"
+else
+    if [ -f "{input[0]}" ] && [ -f "{input[1]}" ]; then
+        fastqs="{input[0]} {input[1]}"
+    else
+        fastqs="{input[2]} {input[3]}"
+    fi
+fi
+n_fastqs=$(printf '%s\\n' $fastqs | wc -l | tr -d ' ')
+structures="{config.umi_read_structure}"
+if [ -n "$structures" ]; then
+    # shellcheck disable=SC2086
+    set -- $structures
+    n_structures=$#
+    if [ "$n_structures" -ne 2 ] && [ "$n_structures" -ne "$n_fastqs" ]; then
+        echo "error: --umi_read_structure '$structures' has $n_structures read structure(s), but sample {sample} has $n_fastqs FASTQ file(s): give one per FASTQ file, e.g. '8M+T 8M+T' (single-end samples use the first of two)." >&2
+        exit 1
+    fi
+    used=""
+    i=0
+    for structure in "$@"; do
+        i=$((i + 1))
+        [ "$i" -le "$n_fastqs" ] && used="$used $structure"
+    done
+    used=${used# }
+    if ! printf '%s\\n' $used | grep -q 'M'; then
+        echo "error: --umi_read_structure '$structures' gives sample {sample} no UMI: its reads use '$used', which has no M segment." >&2
+        exit 1
+    fi
+    if [ "{config.aligner}" = "bwamem3" ] && [ "{config.rrbs}" = "true" ] && [ "{config.skip_trimming}" != "true" ] && [ "$se" != true ]; then
+        second=$(printf '%s\\n' $used | sed -n '2p')
+        if printf '%s' "$second" | grep -q 'M'; then
+            echo "error: --rrbs trims 2 bp from the 5' end of read 2 for paired-end samples such as {sample}, which would remove the start of an inline read 2 UMI ('$second'). Use a UMI on read 1 only, UMIs in the read names, or --skip_trimming." >&2
+            exit 1
+        fi
+    fi
+else
+    for fastq in $fastqs; do
+        header=$(gzip -cd -- "$fastq" | head -n 1 || true)
+        if [ -z "$header" ]; then
+            echo "error: --with_umi without --umi_read_structure reads the UMI from the read names, but $fastq (sample {sample}) is empty or not readable gzip." >&2
+            exit 1
+        fi
+        name=$(printf '%s' "$header" | awk '{print $1}' | sed -E 's#/[12]$##')
+        if ! printf '%s' "$name" | awk -F ':' 'NF >= 8 && $NF ~ /^[ACGTNR+-]+$/ { found = 1 } END { exit !found }'; then
+            echo "error: --with_umi without --umi_read_structure reads the UMI from the last colon-separated field of the read name, but the first read of $fastq (sample {sample}) has none ('$header'). Set --umi_read_structure for inline UMIs, or drop --with_umi." >&2
+            exit 1
+        fi
+    done
+fi
+mkdir -p {config.out_dir}/umi
+printf 'checked\\n' > {output[0]}
+"""
+
+[rules.resources]
+threads = 1
+memory = "1G"
+time_limit = "1h"
+
+[rules.environment]
+conda = "envs/coreutils.yaml"
+
+# 15j. Move UMIs out of the reads before trimming (upstream
+#      FASTQ_EXTRACT_UMI_FGUMI, all aligners except bwa-mem3, which does this
+#      inside fgumi runall after trimming): fgumi extract writes an unmapped
+#      BAM carrying the UMIs, fgumi fastq writes UMI-stripped FASTQs that the
+#      normal Trim Galore/Bismark/bwameth/bwamem chain reads. For Bismark the
+#      UMI is annotated onto the read names (deduplicate_bismark --barcode).
+[[rules]]
+name = "fgumi_extract"
+input = [
+    "{config.out_dir}/fastq/{sample}_R1.fastq.gz",
+    "{config.out_dir}/fastq/{sample}_R2.fastq.gz",
+    "{config.raw_dir}/{sample}_R1.fastq.gz",
+    "{config.raw_dir}/{sample}_R2.fastq.gz",
+]
+optional = "any"
+output = ["{config.out_dir}/fgumi/{sample}.ubam"]
+description = "Extract UMIs from the reads into an unmapped BAM with fgumi extract"
+when = "config.with_umi && config.aligner != \"bwamem3\""
+depends_on = ["config_guard", "umi_check"]
+shell = """
+set -euo pipefail
+se=false
+[ "{meta.endedness}" = "SE" ] && se=true
+if [ "$se" = true ]; then
+    reads="{input[0]}"
+    [ ! -f "$reads" ] && reads="{input[2]}"
+else
+    if [ -f "{input[0]}" ] && [ -f "{input[1]}" ]; then
+        reads="{input[0]} {input[1]}"
+    else
+        reads="{input[2]} {input[3]}"
+    fi
+fi
+args="--read-group-id {sample}"
+if [ -n "{config.umi_read_structure}" ]; then
+    if [ "$se" = true ]; then
+        args="$args --read-structures $(printf '%s\\n' {config.umi_read_structure} | head -n 1)"
+    else
+        args="$args --read-structures {config.umi_read_structure}"
+    fi
+else
+    args="$args --extract-umis-from-read-names"
+fi
+mkdir -p {config.out_dir}/fgumi
+# shellcheck disable=SC2086
+fgumi \\
+    extract \\
+    --inputs $reads \\
+    --output {sample}.ubam \\
+    --threads {threads} \\
+    $args \\
+    --sample {sample} \\
+    --library "{sample}"
+mv {sample}.ubam {output[0]}
+"""
+
+[rules.resources]
+threads = 8
+memory = "12G"
+time_limit = "4h"
+
+[rules.environment]
+conda = "envs/fgumi.yaml"
+
+[[rules]]
+name = "fgumi_fastq"
+input = ["{config.out_dir}/fgumi/{sample}.ubam"]
+output = [
+    "{config.out_dir}/fgumi/{sample}.umi_extract_1.fastq.gz",
+    "{config.out_dir}/fgumi/{sample}.umi_extract_2.fastq.gz",
+]
+description = "Write UMI-stripped FASTQs for a paired-end sample (fgumi fastq)"
+when = "config.with_umi && config.aligner != \"bwamem3\" && {meta.endedness} != 'SE'"
+shell = """
+set -euo pipefail
+args="--no-read-suffix"
+if [ "{config.aligner}" = "bismark" ] || [ "{config.aligner}" = "bismark_hisat" ]; then
+    args="$args --annotate-read-names"
+fi
+fgumi \\
+    fastq \\
+    --input {input[0]} \\
+    --threads {threads} \\
+    $args \\
+    --out1 {output[0]} \\
+    --out2 {output[1]} \\
+    | gzip -c > /dev/null
+for f in {output[0]} {output[1]}; do
+    [ -s "$f" ] || { echo "error: fgumi fastq wrote an empty FASTQ ($f)" >&2; exit 1; }
+done
+"""
+
+[rules.resources]
+threads = 8
+memory = "12G"
+time_limit = "4h"
+
+[rules.environment]
+conda = "envs/fgumi.yaml"
+
+[[rules]]
+name = "fgumi_fastq_se"
+input = ["{config.out_dir}/fgumi/{sample}.ubam"]
+output = ["{config.out_dir}/fgumi/{sample}.umi_extract.fastq.gz"]
+description = "Write the UMI-stripped FASTQ for a single-end sample (fgumi fastq)"
+when = "config.with_umi && config.aligner != \"bwamem3\" && config.single_end_mode && {meta.endedness} == 'SE'"
+shell = """
+set -euo pipefail
+args="--no-read-suffix"
+if [ "{config.aligner}" = "bismark" ] || [ "{config.aligner}" = "bismark_hisat" ]; then
+    args="$args --annotate-read-names"
+fi
+fgumi \\
+    fastq \\
+    --input {input[0]} \\
+    --threads {threads} \\
+    $args \\
+    | gzip -c > {output[0]}
+[ -s "{output[0]}" ] || { echo "error: fgumi fastq wrote an empty FASTQ" >&2; exit 1; }
+"""
+
+[rules.resources]
+threads = 1
+memory = "12G"
+time_limit = "24h"
+
+[rules.environment]
+conda = "envs/fgumi.yaml"
+
+# 15k. Reference dictionary for fgumi zipper on the bwameth/bwamem UMI route
+#      (upstream SAMTOOLS_DICT in BAM_DEDUP_UMI_FGUMI).
+[[rules]]
+name = "samtools_dict"
+input = ["refs/FastaRef/reference.fa"]
+output = ["refs/FastaRef/reference.dict"]
+description = "Write the reference sequence dictionary for fgumi zipper"
+when = "config.with_umi && (config.aligner == \"bwameth\" || config.aligner == \"bwamem\" || config.aligner == \"bwamem3\")"
+depends_on = ["config_guard", "samtools_faidx"]
+shell = """
+# fgumi looks for <fasta>.dict next to the staged reference
+samtools dict -o {output[0]} {input[0]}
+"""
+
+[rules.resources]
+threads = 1
+memory = "6G"
+time_limit = "4h"
+
+[rules.environment]
+conda = "envs/samtools.yaml"
+
+# 15l. fgumi zipper/sort/dedup on the bwameth/bwamem UMI route (upstream
+#      BAM_DEDUP_UMI_FGUMI): copy the UMIs from the unmapped BAM onto the
+#      alignments, template-sort, mark duplicates per UMI family and strand,
+#      coordinate-sort and index with fgumi. --skip_deduplication keeps the
+#      normal sorted-alignment path; --rrbs still deduplicates with UMIs.
+[[rules]]
+name = "fgumi_zipper"
+input = [
+    "{config.out_dir}/{config.aligner}/alignments/{sample}.bam",
+    "{config.out_dir}/fgumi/{sample}.ubam",
+    "refs/FastaRef/reference.fa",
+    "refs/FastaRef/reference.fa.fai",
+    "refs/FastaRef/reference.dict",
+]
+output = ["{config.out_dir}/{config.aligner}/alignments/{sample}.zipped.bam"]
+description = "Copy the UMIs onto the alignments with fgumi zipper"
+when = "config.with_umi && !config.skip_deduplication && (config.aligner == \"bwameth\" || config.aligner == \"bwamem\")"
+depends_on = ["config_guard", "samtools_dict"]
+shell = """
+set -euo pipefail
+fgumi \\
+    zipper \\
+    --input {input[0]} \\
+    --unmapped {input[1]} \\
+    --reference {input[2]} \\
+    --output {sample}.zipped.bam \\
+    --threads {threads} \\
+    --exclude-missing-reads
+mv {sample}.zipped.bam {output[0]}
+"""
+
+[rules.resources]
+threads = 6
+memory = "36G"
+time_limit = "8h"
+
+[rules.environment]
+conda = "envs/fgumi.yaml"
+
+[[rules]]
+name = "fgumi_sort_template"
+input = ["{config.out_dir}/{config.aligner}/alignments/{sample}.zipped.bam"]
+output = ["{config.out_dir}/{config.aligner}/alignments/{sample}.template.bam"]
+description = "Template-coordinate sort the zipped alignments with fgumi sort"
+when = "config.with_umi && !config.skip_deduplication && (config.aligner == \"bwameth\" || config.aligner == \"bwamem\")"
+shell = """
+set -euo pipefail
+fgumi \\
+    sort \\
+    --input {input[0]} \\
+    --output {sample}.template.bam \\
+    --threads {threads} \\
+    --order template-coordinate \\
+    --tmp-dir .
+mv {sample}.template.bam {output[0]}
+"""
+
+[rules.resources]
+threads = 6
+memory = "36G"
+time_limit = "8h"
+
+[rules.environment]
+conda = "envs/fgumi.yaml"
+
+[[rules]]
+name = "fgumi_dedup"
+input = ["{config.out_dir}/{config.aligner}/alignments/{sample}.template.bam"]
+output = [
+    "{config.out_dir}/{config.aligner}/deduplicated/{sample}.umi_dedup.bam",
+    "{config.out_dir}/{config.aligner}/deduplicated/fgumi_metrics/{sample}.markdup.metrics.txt",
+    "{config.out_dir}/{config.aligner}/deduplicated/fgumi_metrics/{sample}.markdup.family_size_histogram.txt",
+]
+description = "Mark duplicates per UMI family with fgumi dedup"
+when = "config.with_umi && !config.skip_deduplication && (config.aligner == \"bwameth\" || config.aligner == \"bwamem\")"
+shell = """
+set -euo pipefail
+mkdir -p {config.out_dir}/{config.aligner}/deduplicated/fgumi_metrics
+fgumi \\
+    dedup \\
+    --input {input[0]} \\
+    --output {sample}.umi_dedup.bam \\
+    --metrics {sample}.markdup.metrics.txt \\
+    --family-size-histogram {sample}.markdup.family_size_histogram.txt \\
+    --threads {threads} \\
+    --strategy {config.umi_dedup_strategy} \\
+    --include-unmapped \\
+    --include-non-pf-reads
+mv {sample}.umi_dedup.bam {output[0]}
+mv {sample}.markdup.metrics.txt {output[1]}
+mv {sample}.markdup.family_size_histogram.txt {output[2]}
+"""
+
+[rules.resources]
+threads = 8
+memory = "18G"
+time_limit = "8h"
+
+[rules.environment]
+conda = "envs/fgumi.yaml"
+
+[[rules]]
+name = "fgumi_sort_coordinate"
+input = ["{config.out_dir}/{config.aligner}/deduplicated/{sample}.umi_dedup.bam"]
+output = [
+    "{config.out_dir}/{config.aligner}/deduplicated/{sample}.markdup.sorted.bam",
+    "{config.out_dir}/{config.aligner}/deduplicated/{sample}.markdup.sorted.bam.bai",
+]
+description = "Coordinate-sort and index the UMI-deduplicated BAM with fgumi sort"
+when = "config.with_umi && !config.skip_deduplication && (config.aligner == \"bwameth\" || config.aligner == \"bwamem\")"
+shell = """
+set -euo pipefail
+fgumi \\
+    sort \\
+    --input {input[0]} \\
+    --output {sample}.markdup.sorted.bam \\
+    --threads {threads} \\
+    --order coordinate \\
+    --write-index \\
+    --tmp-dir .
+mv {sample}.markdup.sorted.bam {output[0]}
+mv {sample}.markdup.sorted.bam.bai {output[1]}
+"""
+
+[rules.resources]
+threads = 6
+memory = "36G"
+time_limit = "8h"
+
+[rules.environment]
+conda = "envs/fgumi.yaml"
+
+# 15m. fgumi runall/sort on the bwa-mem3 UMI route (upstream
+#      FASTQ_ALIGN_DEDUP_UMI_BWAMEM3): extract + align + restore UMIs +
+#      template sort in one process, then dedup, coordinate sort and index.
+[[rules]]
+name = "fgumi_runall"
+input = [
+    "{config.out_dir}/trimgalore/{sample}_1_val_1.fq.gz",
+    "{config.out_dir}/trimgalore/{sample}_2_val_2.fq.gz",
+    "{config.out_dir}/trimgalore/{sample}_trimmed.fq.gz",
+    "{config.raw_dir}/{sample}_R1.fastq.gz",
+    "{config.raw_dir}/{sample}_R2.fastq.gz",
+    "{config.out_dir}/fastq/{sample}_R1.fastq.gz",
+    "{config.out_dir}/fastq/{sample}_R2.fastq.gz",
+    "refs/FastaRef/reference.fa",
+    "refs/FastaRef/reference.fa.fai",
+    "refs/FastaRef/reference.dict",
+    "refs/Bwamem3Index",
+]
+optional = "any"
+output = ["{config.out_dir}/bwamem3/alignments/{sample}.template.bam"]
+description = "Extract UMIs, align with bwa-mem3 and template-sort with fgumi runall"
+when = "config.with_umi && config.aligner == \"bwamem3\""
+depends_on = ["config_guard", "umi_check", "samtools_dict", "bwamem3_index", "bwamem3_untar"]
+shell = """
+set -euo pipefail
+se=false
+[ "{meta.endedness}" = "SE" ] && se=true
+# reads: trimmed pair/read, else concatenated raw pair, else raw pair
+if [ "$se" = true ]; then
+    reads="{input[2]}"
+    if [ ! -f "$reads" ]; then
+        reads="{input[5]}"
+        [ ! -f "$reads" ] && reads="{input[3]}"
+        ln -sf "$reads" {sample}_trimmed.fq.gz
+        reads={sample}_trimmed.fq.gz
+    fi
+else
+    if [ -f "{input[0]}" ] && [ -f "{input[1]}" ]; then
+        reads="{input[0]} {input[1]}"
+    elif [ -f "{input[5]}" ] && [ -f "{input[6]}" ]; then
+        reads="{input[5]} {input[6]}"
+    else
+        reads="{input[3]} {input[4]}"
+    fi
+fi
+# The aligner reads its index from the --ref prefix: stage the FASTA, FAI
+# and dictionary beside the bwa-mem3 index files under one prefix.
+INDEX=$(find -L refs/Bwamem3Index -name '*.amb' ! -name '*.meth.amb' | sed 's/\\.amb$//')
+if [ "$(printf '%s\\n' "$INDEX" | grep -c .)" -ne 1 ]; then
+    echo "error: bwamem3 index must hold exactly one bwa-mem3 index (*.amb), found: ${INDEX:-none}" >&2
+    exit 1
+fi
+REF=reference/$(basename "$INDEX")
+rm -rf reference
+mkdir -p reference
+for file in "$INDEX".*; do ln -sf "$(realpath "$file")" reference/; done
+ln -sf "$(realpath "{input[7]}")" "$REF"
+ln -sf "$(realpath "{input[8]}")" "$REF.fai"
+ln -sf "$(realpath "{input[9]}")" "$REF.dict"
+meth="--meth"
+{ [ "{config.taps}" = "true" ] || [ "{config.illumina_5base}" = "true" ]; } && meth="--meth=taps"
+pair_flag="-p"
+[ "$se" = true ] && pair_flag=""
+if [ -n "{config.umi_read_structure}" ]; then
+    if [ "$se" = true ]; then
+        structures=$(printf '%s\\n' {config.umi_read_structure} | head -n 1)
+    else
+        structures="{config.umi_read_structure}"
+    fi
+    structures_arg="--extract::read-structures $structures"
+else
+    if [ "$se" = true ]; then
+        structures_arg="--extract::read-structures +T --extract::extract-umis-from-read-names"
+    else
+        structures_arg="--extract::read-structures +T +T --extract::extract-umis-from-read-names"
+    fi
+fi
+# fgumi requires the literal {ref} placeholder in the aligner command and
+# substitutes it with --ref. Build the braces at runtime so oxo-flow does not
+# consume the placeholder itself; {threads} is the engine's CPU substitution.
+ref_placeholder='{'"ref"'}'
+aligner_cmd="bwa-mem3 mem --bam=0 $meth $pair_flag -K 150000000 -t {threads} $ref_placeholder /dev/stdin"
+# shellcheck disable=SC2086
+fgumi \\
+    runall \\
+    --start-from extract \\
+    --stop-after sort \\
+    --extract::inputs $reads \\
+    --extract::sample {sample} \\
+    --extract::library {sample} \\
+    --ref "$REF" \\
+    --output {sample}.template.bam \\
+    --threads {threads} \\
+    --extract::read-group-id {sample} \\
+    --extract::platform ILLUMINA \\
+    $structures_arg \\
+    --aligner::command "$aligner_cmd" \\
+    --sort::tmp-dir .
+mv {sample}.template.bam {output[0]}
+rm -rf reference
+"""
+
+[rules.resources]
+threads = 12
+memory = "72G"
+time_limit = "48h"
+
+[rules.environment]
+conda = "envs/fgumi_runall.yaml"
+
+[[rules]]
+name = "fgumi_dedup_bwamem3"
+input = ["{config.out_dir}/bwamem3/alignments/{sample}.template.bam"]
+output = [
+    "{config.out_dir}/bwamem3/deduplicated/{sample}.umi_dedup.bam",
+    "{config.out_dir}/bwamem3/deduplicated/fgumi_metrics/{sample}.markdup.metrics.txt",
+    "{config.out_dir}/bwamem3/deduplicated/fgumi_metrics/{sample}.markdup.family_size_histogram.txt",
+]
+description = "Mark duplicates per UMI family with fgumi dedup (bwa-mem3 route)"
+when = "config.with_umi && config.aligner == \"bwamem3\" && !config.skip_deduplication"
+shell = """
+set -euo pipefail
+mkdir -p {config.out_dir}/bwamem3/deduplicated/fgumi_metrics
+fgumi \\
+    dedup \\
+    --input {input[0]} \\
+    --output {sample}.umi_dedup.bam \\
+    --metrics {sample}.markdup.metrics.txt \\
+    --family-size-histogram {sample}.markdup.family_size_histogram.txt \\
+    --threads {threads} \\
+    --strategy {config.umi_dedup_strategy} \\
+    --include-unmapped \\
+    --include-non-pf-reads
+mv {sample}.umi_dedup.bam {output[0]}
+mv {sample}.markdup.metrics.txt {output[1]}
+mv {sample}.markdup.family_size_histogram.txt {output[2]}
+"""
+
+[rules.resources]
+threads = 8
+memory = "18G"
+time_limit = "8h"
+
+[rules.environment]
+conda = "envs/fgumi.yaml"
+
+[[rules]]
+name = "fgumi_sort_bwamem3"
+input = ["{config.out_dir}/bwamem3/deduplicated/{sample}.umi_dedup.bam"]
+output = [
+    "{config.out_dir}/bwamem3/deduplicated/{sample}.markdup.sorted.bam",
+    "{config.out_dir}/bwamem3/deduplicated/{sample}.markdup.sorted.bam.bai",
+]
+description = "Coordinate-sort and index the UMI-deduplicated bwa-mem3 BAM"
+when = "config.with_umi && config.aligner == \"bwamem3\" && !config.skip_deduplication"
+shell = """
+set -euo pipefail
+fgumi \\
+    sort \\
+    --input {input[0]} \\
+    --output {sample}.markdup.sorted.bam \\
+    --threads {threads} \\
+    --order coordinate \\
+    --write-index \\
+    --tmp-dir .
+mv {sample}.markdup.sorted.bam {output[0]}
+mv {sample}.markdup.sorted.bam.bai {output[1]}
+"""
+
+[rules.resources]
+threads = 6
+memory = "36G"
+time_limit = "8h"
+
+[rules.environment]
+conda = "envs/fgumi.yaml"
+
+[[rules]]
+name = "fgumi_sort_bwamem3_nodedup"
+input = ["{config.out_dir}/bwamem3/alignments/{sample}.template.bam"]
+output = [
+    "{config.out_dir}/bwamem3/alignments/{sample}.sorted.bam",
+    "{config.out_dir}/bwamem3/alignments/{sample}.sorted.bam.bai",
+]
+description = "Coordinate-sort and index the fgumi runall BAM (skip_deduplication)"
+when = "config.with_umi && config.aligner == \"bwamem3\" && config.skip_deduplication"
+shell = """
+set -euo pipefail
+fgumi \\
+    sort \\
+    --input {input[0]} \\
+    --output {sample}.sorted.bam \\
+    --threads {threads} \\
+    --order coordinate \\
+    --write-index \\
+    --tmp-dir .
+mv {sample}.sorted.bam {output[0]}
+mv {sample}.sorted.bam.bai {output[1]}
+"""
+
+[rules.resources]
+threads = 6
+memory = "36G"
+time_limit = "8h"
+
+[rules.environment]
+conda = "envs/fgumi.yaml"
+
+# 15n. Multi-panel targeted sequencing (upstream targetPanels() +
+#      TARGETED_SEQUENCING with several BEDs). oxo-flow rule outputs are
+#      static, so the panels come from the explicit target_panels_manifest
+#      TSV and each rule loops over the manifest at run time, publishing
+#      per-panel files under results/targeted/panels/<stage>/<sample>/ and
+#      declaring a directory (plus aggregate TSVs) instead of one output per
+#      panel. No panel is silently dropped: config_guard validates the
+#      manifest, and a panel with no calls is reported on stderr.
+[[rules]]
+name = "widen_targets_cpg_panels"
+input = ["refs/FastaRef/reference.fa", "refs/FastaRef/reference.fa.fai"]
+output = ["{config.out_dir}/targeted/panels/widened/"]
+description = "Widen each target panel at cut CpGs with widen_targets_cpg.sh"
+when = "config.run_targeted_sequencing && config.target_panels_manifest != \"\" && !((config.aligner == \"bwameth\" && (config.taps || config.illumina_5base)) || config.aligner == \"bwamem\" || (config.aligner == \"bwamem3\" && (config.taps || config.illumina_5base)))"
+depends_on = ["config_guard", "samtools_faidx"]
+shell = """
+set -euo pipefail
+rm -rf ".targeted-panels-widen"
+mkdir -p ".targeted-panels-widen" {config.out_dir}/targeted/panels/widened
+manifest="{config.target_panels_manifest}"
+header=$(head -n 1 "$manifest" | tr -d '\r')
+sep=$(printf '\t')
+if [ "$header" = "panel,bed" ]; then sep=','; fi
+: > {config.out_dir}/targeted/panels/widened/panels.tsv
+awk -F"$sep" 'NR > 1 && NF >= 2 { gsub(/\r$/, "", $1); gsub(/\r$/, "", $2); print $1 "\t" $2 }' "$manifest" > .targeted-panels-widen/panels.tsv
+root=$PWD
+while IFS=$'\t' read -r panel bed; do
+    [ -z "$panel" ] && continue
+    case "$bed" in
+        /*) bed_abs="$bed" ;;
+        *)  bed_abs="$root/$bed" ;;
+    esac
+    mkdir -p ".targeted-panels-widen/$panel"
+    ( cd ".targeted-panels-widen/$panel" && "$root/bin/widen_targets_cpg.sh" "$bed_abs" "$root/refs/FastaRef/reference.fa" "$root/refs/FastaRef/reference.fa.fai" > /dev/null )
+    if [ ! -s ".targeted-panels-widen/$panel/widened_targets.bed" ]; then
+        echo "error: widen_targets_cpg.sh wrote no usable intervals for panel $panel" >&2
+        exit 1
+    fi
+    mv ".targeted-panels-widen/$panel/widened_targets.bed" "{config.out_dir}/targeted/panels/widened/$panel.widened.bed"
+    if [ -s ".targeted-panels-widen/$panel/target_issues.txt" ]; then
+        echo "warning: --target_panels_manifest ($panel): $(wc -l < ".targeted-panels-widen/$panel/target_issues.txt" | tr -d ' ') target(s) skipped or clipped to fit the FASTA:" >&2
+        sed -n '1,5p' ".targeted-panels-widen/$panel/target_issues.txt" >&2
+        mv ".targeted-panels-widen/$panel/target_issues.txt" "{config.out_dir}/targeted/panels/widened/$panel.issues.txt"
+    fi
+    printf '%s\t%s\n' "$panel" "{config.out_dir}/targeted/panels/widened/$panel.widened.bed" >> {config.out_dir}/targeted/panels/widened/panels.tsv
+done < .targeted-panels-widen/panels.tsv
+rm -rf ".targeted-panels-widen"
+"""
+
+[rules.resources]
+threads = 1
+memory = "6G"
+time_limit = "4h"
+
+[rules.environment]
+conda = "envs/bedtools.yaml"
+
+# 15o. Filter the bedGraphs / rastair calls of each panel to its targets. The
+#      widened BEDs are used for the non-TAPS routes (rastair calls carry
+#      their strand and are filtered against the BED as given, like upstream).
+[[rules]]
+name = "filter_bedgraph_panels"
+input = [
+    # Bismark bedGraph (PE and SE)
+    "{config.out_dir}/bismark/methylation_calls/bedGraph/{sample}_1_val_1_bismark_bt2_pe.deduplicated.bedGraph.gz",
+    "{config.out_dir}/bismark/methylation_calls/bedGraph/{sample}_trimmed_bismark_bt2.deduplicated.bedGraph.gz",
+    # MethylDackel bedGraphs
+    "{config.out_dir}/methyldackel/{sample}.markdup.sorted_CpG.bedGraph",
+    "{config.out_dir}/methyldackel/{sample}.markdup.sorted_CHG.bedGraph",
+    "{config.out_dir}/methyldackel/{sample}.markdup.sorted_CHH.bedGraph",
+    # rastair 0.8 calls, rastair 2 CpG BED
+    "{config.out_dir}/rastair/call/{sample}.rastair_call.txt",
+    "{config.out_dir}/rastair2/call/{sample}.bed.gz",
+]
+optional = "any"
+output = ["{config.out_dir}/targeted/panels/bedgraph/{sample}/"]
+description = "Filter each panel's bedGraph/rastair calls to the panel targets"
+when = "config.run_targeted_sequencing && config.target_panels_manifest != \"\""
+depends_on = ["config_guard", "widen_targets_cpg_panels"]
+shell = """
+set -euo pipefail
+out="{config.out_dir}/targeted/panels/bedgraph/{sample}"
+rm -rf ".targeted-panel-bed-{sample}"
+mkdir -p ".targeted-panel-bed-{sample}" "$out"
+taps_route=false
+if [ "{config.aligner}" != "bismark" ] && [ "{config.aligner}" != "bismark_hisat" ]; then
+    if [ "{config.taps}" = "true" ] || [ "{config.illumina_5base}" = "true" ] || [ "{config.aligner}" = "bwamem" ]; then
+        taps_route=true
+    fi
+fi
+manifest="{config.target_panels_manifest}"
+header=$(head -n 1 "$manifest" | tr -d '\r')
+sep=$(printf '\t')
+if [ "$header" = "panel,bed" ]; then sep=','; fi
+awk -F"$sep" 'NR > 1 && NF >= 2 { gsub(/\r$/, "", $1); gsub(/\r$/, "", $2); print $1 "\t" $2 }' "$manifest" > ".targeted-panel-bed-{sample}/panels.tsv"
+: > "$out/panels.tsv"
+produced=0
+while IFS=$'\t' read -r panel bed; do
+    [ -z "$panel" ] && continue
+    targets="$bed"
+    if [ "$taps_route" != true ]; then
+        targets="{config.out_dir}/targeted/panels/widened/$panel.widened.bed"
+        [ -f "$targets" ] || { echo "error: missing widened BED for panel $panel" >&2; exit 1; }
+    fi
+    count=0
+    for input in "{input[0]}" "{input[1]}" "{input[2]}" "{input[3]}" "{input[4]}" "{input[5]}" "{input[6]}"; do
+        [ -f "$input" ] || continue
+        base=$(basename "$input")
+        if [ "$taps_route" = true ]; then
+            stem=${base%.gz}
+            stem=${stem%.bed}
+            stem=${stem%.rastair_call.txt}
+            final="$stem.$panel.targeted.bed"
+            case "$input" in
+                *.gz) gzip -cd "$input" ;;
+                *) cat "$input" ;;
+            esac \
+                | awk 'BEGIN{FS=OFS="\t"} /^track/{next} /^#/{print; next} {if($6=="-") $2=$2-1; else if(NF>=3) $3=$3+1; print}' > ".targeted-panel-bed-{sample}/extended.bedGraph"
+            bedtools intersect -header -a ".targeted-panel-bed-{sample}/extended.bedGraph" -b "$targets" -wa -u > ".targeted-panel-bed-{sample}/intersected.bedGraph"
+            awk 'BEGIN{FS=OFS="\t"} /^#/{print; next} {if($6=="-") $2=$2+1; else if(NF>=3) $3=$3-1; print}' ".targeted-panel-bed-{sample}/intersected.bedGraph" > "$out/$final"
+            produced=$((produced + 1))
+        else
+            stem=${base%.gz}
+            final="$stem.$panel.targeted.bedGraph"
+            case "$input" in
+                *.gz) gzip -cd "$input" ;;
+                *) cat "$input" ;;
+            esac \
+                | awk '!/^track/' \
+                | bedtools intersect -header -a stdin -b "$targets" -wa -u > "$out/$final"
+            produced=$((produced + 1))
+        fi
+        count=$((count + 1))
+    done
+    printf '%s\t%s\n' "$panel" "$count" >> "$out/panels.tsv"
+    if [ "$count" -eq 0 ]; then
+        echo "warning: run_targeted_sequencing: no calls for sample {sample} in panel $panel" >&2
+    fi
+done < ".targeted-panel-bed-{sample}/panels.tsv"
+if [ "$produced" -eq 0 ]; then
+    echo "error: run_targeted_sequencing found no calls to filter for sample {sample}" >&2
+    exit 1
+fi
+rm -rf ".targeted-panel-bed-{sample}"
+"""
+
+[rules.resources]
+threads = 1
+memory = "6G"
+time_limit = "4h"
+
+[rules.environment]
+conda = "envs/bedtools.yaml"
+
+# 15p. Filter each panel's Bismark coverage file (the upstream
+#      FILTER_COV_TARGETS prefix is <cov baseName>.<panel>).
+[[rules]]
+name = "filter_cov_panels"
+input = [
+    "{config.out_dir}/bismark/methylation_calls/methylation_coverage/{sample}_1_val_1_bismark_bt2_pe.deduplicated.bismark.cov.gz",
+    "{config.out_dir}/bismark/methylation_calls/methylation_coverage/{sample}_trimmed_bismark_bt2.deduplicated.bismark.cov.gz",
+]
+optional = "any"
+output = ["{config.out_dir}/targeted/panels/coverage/{sample}/"]
+description = "Filter each panel's Bismark coverage to the panel targets"
+when = "config.run_targeted_sequencing && config.target_panels_manifest != \"\" && (config.aligner == \"bismark\" || config.aligner == \"bismark_hisat\")"
+depends_on = ["config_guard", "widen_targets_cpg_panels"]
+shell = """
+set -euo pipefail
+out="{config.out_dir}/targeted/panels/coverage/{sample}"
+mkdir -p "$out"
+cov=""
+for cand in "{input[0]}" "{input[1]}"; do
+    [ -f "$cand" ] && { cov="$cand"; break; }
+done
+if [ -z "$cov" ]; then
+    echo "error: run_targeted_sequencing found no Bismark coverage for sample {sample}" >&2
+    exit 1
+fi
+manifest="{config.target_panels_manifest}"
+header=$(head -n 1 "$manifest" | tr -d '\r')
+sep=$(printf '\t')
+if [ "$header" = "panel,bed" ]; then sep=','; fi
+awk -F"$sep" 'NR > 1 && NF >= 2 { gsub(/\r$/, "", $1); print $1 }' "$manifest" > panels.txt
+: > "$out/panels.tsv"
+base=$(basename "$cov")
+base=${base%.gz}
+while IFS= read -r panel; do
+    [ -z "$panel" ] && continue
+    targets="{config.out_dir}/targeted/panels/widened/$panel.widened.bed"
+    [ -f "$targets" ] || { echo "error: missing widened BED for panel $panel" >&2; exit 1; }
+    gzip -cd "$cov" \\
+        | awk 'BEGIN{FS=OFS="\t"} NF{print $1, $2-1, $2, $0}' \\
+        | bedtools intersect -a stdin -b "$targets" -wa -u \\
+        | cut -f 4- > "$out/$base.$panel.targeted.cov"
+    printf '%s\t%s\n' "$panel" "$base.$panel.targeted.cov" >> "$out/panels.tsv"
+done < panels.txt
+rm -f panels.txt
+"""
+
+[rules.resources]
+threads = 1
+memory = "6G"
+time_limit = "4h"
+
+[rules.environment]
+conda = "envs/bedtools.yaml"
+
+# 15q. Per-panel Picard CollectHsMetrics (upstream runs one BEDToIntervalList
+#      and one CollectHsMetrics per panel; this rule loops over the manifest,
+#      so extraction is sequential within a sample). The interval lists are
+#      small and are kept beside the metrics.
+[[rules]]
+name = "picard_collecthsmetrics_panels"
+input = [
+    "{config.out_dir}/bismark/deduplicated/{sample}.deduplicated.sorted.bam",
+    "{config.out_dir}/bismark/deduplicated/{sample}.deduplicated.sorted.bam.bai",
+    "{config.out_dir}/bwameth/deduplicated/{sample}.markdup.sorted.bam",
+    "{config.out_dir}/bwameth/deduplicated/{sample}.markdup.sorted.bam.bai",
+    "{config.out_dir}/bwameth/alignments/{sample}.sorted.bam",
+    "{config.out_dir}/bwameth/alignments/{sample}.sorted.bam.bai",
+    "{config.out_dir}/bwamem/deduplicated/{sample}.markdup.sorted.bam",
+    "{config.out_dir}/bwamem/deduplicated/{sample}.markdup.sorted.bam.bai",
+    "{config.out_dir}/bwamem/alignments/{sample}.sorted.bam",
+    "{config.out_dir}/bwamem/alignments/{sample}.sorted.bam.bai",
+    "{config.out_dir}/bwamem3/deduplicated/{sample}.markdup.sorted.bam",
+    "{config.out_dir}/bwamem3/deduplicated/{sample}.markdup.sorted.bam.bai",
+    "{config.out_dir}/bwamem3/alignments/{sample}.sorted.bam",
+    "{config.out_dir}/bwamem3/alignments/{sample}.sorted.bam.bai",
+    "refs/RefDict/reference.dict",
+]
+optional = "any"
+output = ["{config.out_dir}/targeted/panels/enrichment_metrics/{sample}/"]
+description = "Run Picard CollectHsMetrics on each target panel"
+when = "config.run_targeted_sequencing && config.collecthsmetrics && config.target_panels_manifest != \"\""
+depends_on = ["config_guard", "picard_createsequencedictionary"]
+shell = """
+set -euo pipefail
+bam=""
+for cand in "{input[0]}" "{input[2]}" "{input[4]}" "{input[6]}" "{input[8]}" "{input[10]}" "{input[12]}"; do
+    if [ -f "$cand" ]; then bam="$cand"; break; fi
+done
+if [ -z "$bam" ]; then
+    echo "error: targeted CollectHsMetrics found no final BAM for sample {sample}" >&2
+    exit 1
+fi
+out="{config.out_dir}/targeted/panels/enrichment_metrics/{sample}"
+mkdir -p "$out"
+manifest="{config.target_panels_manifest}"
+header=$(head -n 1 "$manifest" | tr -d '\r')
+sep=$(printf '\t')
+if [ "$header" = "panel,bed" ]; then sep=','; fi
+awk -F"$sep" 'NR > 1 && NF >= 2 { gsub(/\r$/, "", $1); gsub(/\r$/, "", $2); print $1 "\t" $2 }' "$manifest" > panels.tsv
+XMX=$(({effective_memory_mb} * 8 / 10))
+: > "$out/panels.tsv"
+while IFS=$'\t' read -r panel bed; do
+    [ -z "$panel" ] && continue
+    picard \\
+        -Xmx${XMX}M \\
+        BedToIntervalList \\
+        --INPUT "$bed" \\
+        --OUTPUT "{sample}.$panel.intervallist" \\
+        --SEQUENCE_DICTIONARY refs/RefDict/reference.dict \\
+        --TMP_DIR .
+    picard \\
+        -Xmx${XMX}M \\
+        CollectHsMetrics \\
+        --MINIMUM_MAPPING_QUALITY 20 --COVERAGE_CAP 1000 --NEAR_DISTANCE 500 \\
+        --REFERENCE_SEQUENCE refs/FastaRef/reference.fa \\
+        --BAIT_INTERVALS "{sample}.$panel.intervallist" \\
+        --TARGET_INTERVALS "{sample}.$panel.intervallist" \\
+        --INPUT "$bam" \\
+        --OUTPUT "{sample}.$panel.CollectHsMetrics.coverage_metrics"
+    mv "{sample}.$panel.CollectHsMetrics.coverage_metrics" "{sample}.$panel.intervallist" "$out/"
+    printf '%s\t%s\n' "$panel" "{sample}.$panel.CollectHsMetrics.coverage_metrics" >> "$out/panels.tsv"
+done < panels.tsv
+rm -f panels.tsv
+"""
+
+[rules.resources]
+threads = 6
+memory = "36G"
+time_limit = "8h"
+
+[rules.environment]
+conda = "envs/picard_targeted.yaml"
+
+# 15r. Generated MultiQC config for the per-panel HsMetrics sections
+#      (upstream targetPanelsMultiqcConfig): one Picard section per panel,
+#      with the generic Picard section excluding the panel metrics.
+[[rules]]
+name = "target_panels_multiqc_config"
+input = ["{config.target_panels_manifest}"]
+output = ["{config.out_dir}/targeted/panels/multiqc_config_target_panels.yml"]
+description = "Generate the per-panel HsMetrics MultiQC sections from the manifest"
+when = "config.run_targeted_sequencing && config.collecthsmetrics && config.target_panels_manifest != \"\""
+depends_on = ["config_guard"]
+shell = """
+set -euo pipefail
+mkdir -p {config.out_dir}/targeted/panels
+manifest="{config.target_panels_manifest}"
+header=$(head -n 1 "$manifest" | tr -d '\r')
+sep=$(printf '\t')
+if [ "$header" = "panel,bed" ]; then sep=','; fi
+{
+    printf '%s\n' 'module_order:'
+    printf '%s\n' '  - picard:'
+    printf '%s\n' '      path_filters_exclude:'
+    printf '%s\n' '        - "*.CollectHsMetrics.coverage_metrics"'
+    awk -F"$sep" 'NR > 1 && NF >= 2 {
+        gsub(/\\r$/, "", $1)
+        printf "  - picard:\\n"
+        printf "      name: \\"HsMetrics: %s\\"\\n", $1
+        printf "      anchor: \\"picard_hsmetrics_%s\\"\\n", $1
+        printf "      info: \\"Picard CollectHsMetrics on the targets in %s.\\"\\n", $1
+        printf "      path_filters:\\n"
+        printf "        - \\"*.%s.CollectHsMetrics.coverage_metrics\\"\\n", $1
+    }' "$manifest"
+} > {output[0]}
+"""
+
+[rules.resources]
+threads = 1
+memory = "1G"
+time_limit = "1h"
+
+[rules.environment]
+conda = "envs/coreutils.yaml"
+
+# 15s. Per-panel methylation summary (upstream METHYLATION_SUMMARY_TARGETS):
+#      the vendored script in -l mode writes one set of MultiQC tables per
+#      panel from that panel's filtered calls. Runs when the general summary
+#      would (or with control_contigs), except for Bismark NOMe.
+[[rules]]
+name = "targeted_panels_methylation_summary"
+input = []
+output = ["{config.out_dir}/targeted/panels/methylation_summary/{sample}/"]
+description = "Summarise each target panel's filtered calls for MultiQC"
+when = "config.run_targeted_sequencing && config.target_panels_manifest != \"\" && (config.run_methylation_summary || config.control_contigs != \"\") && !((config.aligner == \"bismark\" || config.aligner == \"bismark_hisat\") && config.nomeseq)"
+depends_on = ["config_guard", "filter_bedgraph_panels", "filter_cov_panels", "control_contigs_check"]
+shell = """
+set -euo pipefail
+out="{config.out_dir}/targeted/panels/methylation_summary/{sample}"
+rm -rf ".targeted-panel-summary-{sample}"
+mkdir -p ".targeted-panel-summary-{sample}" "$out"
+taps_route=false
+format=bedgraph
+tool=methyldackel
+if [ "{config.aligner}" = "bismark" ] || [ "{config.aligner}" = "bismark_hisat" ]; then
+    tool=bismark
+elif [ "{config.taps}" = "true" ] || [ "{config.illumina_5base}" = "true" ] || [ "{config.aligner}" = "bwamem" ]; then
+    taps_route=true
+    tool="{config.taps_caller}"
+    format=rastair
+    [ "$tool" = "rastair2" ] && format=rastair2
+fi
+manifest="{config.target_panels_manifest}"
+header=$(head -n 1 "$manifest" | tr -d '\r')
+sep=$(printf '\t')
+if [ "$header" = "panel,bed" ]; then sep=','; fi
+awk -F"$sep" 'NR > 1 && NF >= 2 { gsub(/\r$/, "", $1); print $1 }' "$manifest" > ".targeted-panel-summary-{sample}/panels.txt"
+while IFS= read -r panel; do
+    [ -z "$panel" ] && continue
+    files=""
+    if [ "$tool" = "bismark" ]; then
+        for f in {config.out_dir}/targeted/panels/coverage/{sample}/*."$panel".targeted.cov; do
+            [ -f "$f" ] && files="$files $f"
+        done
+    else
+        for f in {config.out_dir}/targeted/panels/bedgraph/{sample}/*."$panel".targeted.bedGraph; do
+            [ -f "$f" ] && files="$files $f"
+        done
+        if [ "$taps_route" = true ]; then
+            for f in {config.out_dir}/targeted/panels/bedgraph/{sample}/*."$panel".targeted.bed; do
+                [ -f "$f" ] && files="$files $f"
+            done
+        fi
+    fi
+    if [ -z "$files" ]; then
+        echo "warning: run_targeted_sequencing: no filtered calls for panel $panel, so sample {sample} gets no per-panel methylation summary for it." >&2
+        continue
+    fi
+    args="-f $format -n $tool -l $panel -H"
+    [ -n "{config.control_contigs}" ] && args="$args -c {config.control_contigs}"
+    # shellcheck disable=SC2086
+    bin/methylation_summary.sh $args -- {sample} $files
+    for f in ./*_mqc.tsv; do
+        [ -f "$f" ] && mv "$f" "$out/"
+    done
+done < ".targeted-panel-summary-{sample}/panels.txt"
+rm -rf ".targeted-panel-summary-{sample}"
+"""
+
+[rules.resources]
+threads = 1
+memory = "6G"
+time_limit = "4h"
+
+[rules.environment]
+conda = "envs/methylation_summary.yaml"
+
+# 15t. Publish the --unmapped FASTQs (upstream Bismark_ALIGN publishes
+#      *.fq.gz under <aligner>/alignments/unmapped). The alignment rule
+#      stages them in unmapped_work/ so this rule can declare the files only
+#      when --unmapped is on.
+[[rules]]
+name = "bismark_unmapped"
+# The staged files are not declared outputs of the alignment rule, so they
+# cannot be declared inputs here (the engine would reject a path no rule
+# produces). depends_on orders the rule after alignment; the shell checks the
+# staged files at run time.
+input = []
+output = ["{config.out_dir}/bismark/alignments/unmapped/{sample}/"]
+description = "Publish the Bismark unmapped FASTQs (paired-end, --unmapped)"
+when = "config.unmapped && (config.aligner == \"bismark\" || config.aligner == \"bismark_hisat\") && {meta.endedness} != 'SE'"
+depends_on = ["config_guard", "bismark_align", "bismark_align_5base"]
+shell = """
+set -euo pipefail
+mkdir -p "{output[0]}"
+# Publish whatever Bismark wrote (zero unmapped reads gives an empty
+# directory, matching upstream's glob that publishes nothing).
+for f in "{config.out_dir}/bismark/alignments/unmapped_work/{sample}_1_val_1.fq.gz_unmapped_reads_1.fq.gz" \
+         "{config.out_dir}/bismark/alignments/unmapped_work/{sample}_2_val_2.fq.gz_unmapped_reads_2.fq.gz"; do
+    [ -f "$f" ] && mv "$f" "{output[0]}/" || true
+done
+"""
+
+[rules.resources]
+threads = 1
+memory = "1G"
+time_limit = "4h"
+
+[rules.environment]
+conda = "envs/coreutils.yaml"
+
+[[rules]]
+name = "bismark_unmapped_se"
+input = []
+output = ["{config.out_dir}/bismark/alignments/unmapped/{sample}/"]
+description = "Publish the Bismark unmapped FASTQ (single-end, --unmapped)"
+when = "config.unmapped && config.single_end_mode && {meta.endedness} == 'SE' && (config.aligner == \"bismark\" || config.aligner == \"bismark_hisat\")"
+depends_on = ["config_guard", "bismark_align_se"]
+shell = """
+set -euo pipefail
+mkdir -p "{output[0]}"
+src="{config.out_dir}/bismark/alignments/unmapped_work/{sample}_trimmed.fq.gz_unmapped_reads.fq.gz"
+[ -f "$src" ] && mv "$src" "{output[0]}/" || true
+"""
+
+[rules.resources]
+threads = 1
+memory = "1G"
+time_limit = "4h"
+
+[rules.environment]
+conda = "envs/coreutils.yaml"
+
+# 15f2. Single-panel targeted summary on the rastair 2 route: upstream runs
+#       METHYLATION_SUMMARY_TARGETS even though the genome-wide summary is
+#       skipped for rastair 2.
+[[rules]]
+name = "targeted_methylation_summary_rastair2"
+input = ["{config.out_dir}/rastair2/call/{sample}.targeted.bed"]
+output = ["{config.out_dir}/targeted/panel_summary/{sample}/"]
+description = "Summarise the single target panel's rastair 2 calls for MultiQC"
+when = "config.run_targeted_sequencing && config.target_regions_file != \"\" && config.taps_caller == \"rastair2\" && (config.taps || config.illumina_5base || config.aligner == \"bwamem\") && (config.run_methylation_summary || config.control_contigs != \"\")"
+depends_on = ["config_guard", "control_contigs_check"]
+shell = """
+set -euo pipefail
+out="{config.out_dir}/targeted/panel_summary/{sample}"
+rm -rf ".targeted-panel-rastair2-{sample}"
+mkdir -p ".targeted-panel-rastair2-{sample}" "$out"
+label=$(basename "{config.target_regions_file}")
+label=${label%.gz}
+label=${label%.bed}
+[ -f "{input[0]}" ] || { echo "error: no targeted rastair 2 calls for sample {sample}" >&2; exit 1; }
+args="-f rastair2 -n rastair2 -l $label -H"
+[ -n "{config.control_contigs}" ] && args="$args -c {config.control_contigs}"
+# shellcheck disable=SC2086
+bin/methylation_summary.sh $args -- {sample} "{input[0]}"
+for f in ./*_"$label"_*_mqc.tsv; do
+    [ -f "$f" ] && mv "$f" "$out/"
+done
+rm -rf ".targeted-panel-rastair2-{sample}"
+"""
+
+[rules.resources]
+threads = 1
+memory = "6G"
+time_limit = "4h"
+
+[rules.environment]
+conda = "envs/methylation_summary.yaml"
+
+# ---------------------------------------------------------------------------
+# 16. Software versions (upstream: softwareVersionsToYAML + collectFile ->
 #     results/pipeline_info/nf_core_methylseq_software_mqc_versions.yml).
 #     Upstream extracts versions at runtime; the port pins them statically.
 # ---------------------------------------------------------------------------
@@ -5310,6 +7746,35 @@ RASTAIR2_SUMMARY:
   gawk: 5.3.1
 BCFTOOLS_STATS:
   bcftools: 1.25
+RIKER_MULTI:
+  riker: 0.5.0
+METHURATOR_GTESTIMATOR:
+  methurator: 2.2.0
+METHURATOR_PLOT:
+  methurator: 2.2.0
+METHYLSIEVE:
+  methylsieve: 0.3.0
+METHYLSIEVE_SUMMARY:
+  gawk: 5.3.1
+FGUMI_EXTRACT:
+  fgumi: 0.9.0
+FGUMI_FASTQ:
+  fgumi: 0.9.0
+  gzip: 1.14
+FGUMI_RUNALL:
+  fgumi: 0.9.0
+  bwamem3: 0.18.0
+FGUMI_ZIPPER:
+  fgumi: 0.9.0
+FGUMI_SORT:
+  fgumi: 0.9.0
+FGUMI_DEDUP:
+  fgumi: 0.9.0
+METHYLATION_SUMMARY:
+  gawk: 5.3.1
+  gzip: 1.15
+SAMTOOLS_DICT:
+  samtools: 1.25
 QUALIMAP_BAMQC:
   qualimap: 2.3
 PRESEQ_LCEXTRAP:
@@ -5375,6 +7840,7 @@ output = [
 ]
 description = "Collate all reports with MultiQC (bismark branch)"
 when = "!config.skip_multiqc && (config.aligner == \"bismark\" || config.aligner == \"bismark_hisat\")"
+depends_on = ["config_guard", "riker_multi", "riker_multi_se", "methurator_plot", "methylsieve", "methylsieve_regions", "methylation_summary", "targeted_methylation_summary_rastair2", "targeted_panels_methylation_summary", "picard_collecthsmetrics", "picard_collecthsmetrics_alt", "picard_collecthsmetrics_bwamem3", "picard_collecthsmetrics_panels", "filter_cov_targets", "filter_cov_panels", "bedtools_intersect", "bedtools_intersect_bwameth", "bedtools_intersect_bwameth_chg", "bedtools_intersect_bwameth_chh", "bedtools_intersect_rastair", "bedtools_intersect_rastair2", "filter_bedgraph_panels", "fgumi_extract", "fgumi_fastq", "fgumi_fastq_se", "fgumi_runall", "fgumi_zipper", "fgumi_dedup", "fgumi_dedup_bwamem3", "fgumi_sort_coordinate", "fgumi_sort_bwamem3", "fgumi_sort_bwamem3_nodedup", "bismark_unmapped", "bismark_unmapped_se", "target_panels_multiqc_config"]
 # "any": run when at least one branch's files exist — a single-end sample has
 # no paired-end files and vice versa, and skip_* flags remove whole groups
 optional = "any"
@@ -5409,6 +7875,98 @@ if [ "{config.run_targeted_sequencing}" = "true" ] && [ "{config.collecthsmetric
         [ -f "{config.out_dir}/enrichment_metrics/$s.CollectHsMetrics.coverage_metrics" ] && ln -sf "$out_dir_abs/enrichment_metrics/$s.CollectHsMetrics.coverage_metrics" multiqc_work/
     done
 fi
+# ------------------------------------------------------- Phase 3 extras
+# fgumi dedup custom content (UMI routes with duplicate marking)
+if [ "{config.with_umi}" = "true" ] && [ "{config.skip_deduplication}" != "true" ] && [ "{config.aligner}" != "bismark" ] && [ "{config.aligner}" != "bismark_hisat" ]; then
+    {
+        printf '%s\\n' "# id: 'fgumi_dedup'" "# section_name: 'fgumi dedup'" "# description: 'UMI-aware duplicate marking by fgumi dedup, from the All Reads row of each metrics file. Template counts include unmapped templates; % duplication is over mapped reads.'" "# plot_type: 'table'" "# pconfig:" "#     id: 'fgumi_dedup'" "#     namespace: 'fgumi dedup'" "# headers:" "#     templates:" "#         title: 'Templates'" "#         format: '{:,.0f}'" "#     unique:" "#         title: 'Unique'" "#         format: '{:,.0f}'" "#     duplicates:" "#         title: 'Duplicates'" "#         format: '{:,.0f}'" "#     percent_duplication:" "#         title: '% duplication'" "#         format: '{:,.2f}'" "#         suffix: '%'" "#         min: 0" "#         max: 100" "#     missing_umi:" "#         title: 'Missing UMI'" "#         format: '{:,.0f}'" "#     umi_with_n:" "#         title: 'UMI with N'" "#         format: '{:,.0f}'" "#     dropped:" "#         title: 'Dropped'" "#         format: '{:,.0f}'"
+        printf 'Sample\\ttemplates\\tunique\\tduplicates\\tpercent_duplication\\tmissing_umi\\tumi_with_n\\tdropped\\n'
+        for s in $(echo {config.samples_list} | tr ',' ' '); do
+            f="{config.out_dir}/{config.aligner}/deduplicated/fgumi_metrics/$s.markdup.metrics.txt"
+            [ -f "$f" ] || continue
+            awk -F '\\t' -v s="$s" '
+                NR == 1 { for (i = 1; i <= NF; i++) c[$i] = i; next }
+                $c["library"] == "All Reads" {
+                    printf "%s\\t%s\\t%s\\t%s\\t%.2f\\t%s\\t%s\\t%s\\n", s, $c["total_templates"], $c["unique_templates"], $c["duplicate_templates"], $c["percent_duplication"] * 100, $c["filtered_missing_umi"], $c["filtered_ns_in_umi"], $c["filtered_templates"]
+                }
+            ' "$f"
+        done
+    } > multiqc_work/fgumi_dedup_mqc.tsv
+fi
+# Bismark alignment mode table (combined CT+GA index or per strand)
+if [ "{config.aligner}" = "bismark" ] || [ "{config.aligner}" = "bismark_hisat" ]; then
+    if [ "{config.taps}" != "true" ] && [ "{config.illumina_5base}" != "true" ]; then
+        {
+            printf '%s\\n' "# id: 'bismark_alignment_mode'" "# section_name: 'Bismark alignment mode'" "# description: 'Whether Bismark aligned each sample against the combined CT+GA index or per strand (--combined_index).'" "# plot_type: 'table'"
+            printf 'Sample\\tAlignment mode\\n' 
+            for s in $(echo {config.samples_list} | tr ',' ' '); do
+                report="{config.out_dir}/bismark/alignments/logs/${s}_1_val_1_bismark_bt2_PE_report.txt"
+                [ -f "$report" ] || report="{config.out_dir}/bismark/alignments/logs/${s}_trimmed_bismark_bt2_SE_report.txt"
+                [ -f "$report" ] || continue
+                mode="per strand"
+                grep -q 'Combined-index mode' "$report" && mode="combined index"
+                printf '%s\\t%s\\n' "$s" "$mode"
+            done
+        } > multiqc_work/bismark_alignment_mode_mqc.tsv
+    fi
+fi
+# General methylation summary tables (per sample, written by
+# methylation_summary with their own custom-content headers)
+if { [ "{config.run_methylation_summary}" = "true" ] || [ "{config.control_contigs}" != "" ] || [ "{config.control_fasta}" != "" ]; }; then
+    for s in $(echo {config.samples_list} | tr ',' ' '); do
+        [ -d "{config.out_dir}/methylation_summary/$s" ] && ln -sf "$out_dir_abs/methylation_summary/$s" "multiqc_work/methylation_summary_$s"
+    done
+fi
+# methylsieve whole-BAM and region tables
+if [ "{config.run_methylsieve}" = "true" ]; then
+    for s in $(echo {config.samples_list} | tr ',' ' '); do
+        [ -d "{config.out_dir}/methylsieve/$s" ] && ln -sf "$out_dir_abs/methylsieve/$s" "multiqc_work/methylsieve_$s"
+        [ -d "{config.out_dir}/methylsieve/regions/$s" ] && ln -sf "$out_dir_abs/methylsieve/regions/$s" "multiqc_work/methylsieve_regions_$s"
+    done
+fi
+# riker txt tables (MultiQC 1.35 parses them natively)
+if [ "{config.run_riker}" = "true" ]; then
+    for f in {config.out_dir}/riker/*.txt; do
+        [ -f "$f" ] && ln -sf "$out_dir_abs/riker/$(basename "$f")" multiqc_work/
+    done
+fi
+# methurator custom content: a compact table from each summary YAML (upstream
+# publishes only the HTML plots and does not feed MultiQC)
+if [ "{config.run_methurator}" = "true" ]; then
+    {
+        printf '%s\\n' "# id: 'methurator'" "# section_name: 'methurator'" "# description: 'Genome-wide methylation saturation estimate from methurator gt-estimator: reads analysed and the estimated asymptote at 1000x sequencing depth, per minimum coverage.'" "# plot_type: 'table'" "# headers:" "#     minimum_coverage:" "#         title: 'Min coverage'" "#         format: '{:,.0f}'" "#     reads:" "#         title: 'Reads'" "#         format: '{:,.0f}'" "#     asymptote:" "#         title: 'Asymptote'" "#         format: '{:,.0f}'"
+        printf 'Sample\\tminimum_coverage\\treads\\tasymptote\\n' 
+        for s in $(echo {config.samples_list} | tr ',' ' '); do
+            yml="{config.out_dir}/methurator/summaries/$s.yml"
+            [ -f "$yml" ] || continue
+            awk -v s="$s" '
+                /minimum_coverage:/ { cov = $NF; reads = ""; asym = ""; next }
+                /^ *reads:/ { reads = $2; next }
+                /asymptote.1000t.:/ { asym = $2; next }
+                /^ *data:/ { if (cov != "") printf "%s\\t%s\\t%s\\t%s\\n", s, cov, reads, asym; cov = "" }
+            ' "$yml"
+        done
+    } > multiqc_work/methurator_mqc.tsv
+fi
+# Multi-panel targeted sequencing: per-panel HsMetrics directories + the
+# generated per-panel MultiQC config, and per-panel methylation summaries
+panels_config=""
+if [ "{config.run_targeted_sequencing}" = "true" ] && [ -n "{config.target_panels_manifest}" ]; then
+    if [ "{config.collecthsmetrics}" = "true" ] && [ -f "{config.out_dir}/targeted/panels/multiqc_config_target_panels.yml" ]; then
+        panels_config="--config {config.out_dir}/targeted/panels/multiqc_config_target_panels.yml"
+        for s in $(echo {config.samples_list} | tr ',' ' '); do
+            [ -d "{config.out_dir}/targeted/panels/enrichment_metrics/$s" ] && ln -sf "$out_dir_abs/targeted/panels/enrichment_metrics/$s" "multiqc_work/panels_hsmetrics_$s"
+        done
+    fi
+    for s in $(echo {config.samples_list} | tr ',' ' '); do
+        [ -d "{config.out_dir}/targeted/panels/methylation_summary/$s" ] && ln -sf "$out_dir_abs/targeted/panels/methylation_summary/$s" "multiqc_work/panels_summary_$s"
+    done
+fi
+if [ "{config.run_targeted_sequencing}" = "true" ]; then
+    for s in $(echo {config.samples_list} | tr ',' ' '); do
+        [ -d "{config.out_dir}/targeted/panel_summary/$s" ] && ln -sf "$out_dir_abs/targeted/panel_summary/$s" "multiqc_work/panel_summary_$s"
+    done
+fi
 args=""
 [ -n "{config.multiqc_title}" ] && args="--title \"{config.multiqc_title}\""
 # Upstream 5.0.0: with Trim Galore writing both FastQC sets, a second config
@@ -5421,6 +7979,7 @@ multiqc \\
     --force \\
     $args \\
     $cfg \\
+    $panels_config \\
     multiqc_work/
 mkdir -p {config.out_dir}/multiqc/{config.aligner}
 # Relative deletion: absolute out_dir values would otherwise trigger the
@@ -5470,6 +8029,7 @@ output = [
 ]
 description = "Collate all reports with MultiQC (bwameth branch)"
 when = "!config.skip_multiqc && config.aligner == \"bwameth\""
+depends_on = ["config_guard", "riker_multi", "riker_multi_se", "methurator_plot", "methylsieve", "methylsieve_regions", "methylation_summary", "targeted_methylation_summary_rastair2", "targeted_panels_methylation_summary", "picard_collecthsmetrics", "picard_collecthsmetrics_alt", "picard_collecthsmetrics_bwamem3", "picard_collecthsmetrics_panels", "filter_cov_targets", "filter_cov_panels", "bedtools_intersect", "bedtools_intersect_bwameth", "bedtools_intersect_bwameth_chg", "bedtools_intersect_bwameth_chh", "bedtools_intersect_rastair", "bedtools_intersect_rastair2", "filter_bedgraph_panels", "fgumi_extract", "fgumi_fastq", "fgumi_fastq_se", "fgumi_runall", "fgumi_zipper", "fgumi_dedup", "fgumi_dedup_bwamem3", "fgumi_sort_coordinate", "fgumi_sort_bwamem3", "fgumi_sort_bwamem3_nodedup", "bismark_unmapped", "bismark_unmapped_se", "target_panels_multiqc_config"]
 # "any": run when at least one branch's files exist — a single-end sample has
 # no paired-end files and vice versa, and skip_* flags remove whole groups
 optional = "any"
@@ -5517,6 +8077,98 @@ if [ "{config.taps_caller}" = "rastair2" ] && { [ "{config.taps}" = "true" ] || 
         [ -d "{config.out_dir}/rastair2/summary/$s" ] && ln -sf "$out_dir_abs/rastair2/summary/$s" multiqc_work/
     done
 fi
+# ------------------------------------------------------- Phase 3 extras
+# fgumi dedup custom content (UMI routes with duplicate marking)
+if [ "{config.with_umi}" = "true" ] && [ "{config.skip_deduplication}" != "true" ] && [ "{config.aligner}" != "bismark" ] && [ "{config.aligner}" != "bismark_hisat" ]; then
+    {
+        printf '%s\\n' "# id: 'fgumi_dedup'" "# section_name: 'fgumi dedup'" "# description: 'UMI-aware duplicate marking by fgumi dedup, from the All Reads row of each metrics file. Template counts include unmapped templates; % duplication is over mapped reads.'" "# plot_type: 'table'" "# pconfig:" "#     id: 'fgumi_dedup'" "#     namespace: 'fgumi dedup'" "# headers:" "#     templates:" "#         title: 'Templates'" "#         format: '{:,.0f}'" "#     unique:" "#         title: 'Unique'" "#         format: '{:,.0f}'" "#     duplicates:" "#         title: 'Duplicates'" "#         format: '{:,.0f}'" "#     percent_duplication:" "#         title: '% duplication'" "#         format: '{:,.2f}'" "#         suffix: '%'" "#         min: 0" "#         max: 100" "#     missing_umi:" "#         title: 'Missing UMI'" "#         format: '{:,.0f}'" "#     umi_with_n:" "#         title: 'UMI with N'" "#         format: '{:,.0f}'" "#     dropped:" "#         title: 'Dropped'" "#         format: '{:,.0f}'"
+        printf 'Sample\\ttemplates\\tunique\\tduplicates\\tpercent_duplication\\tmissing_umi\\tumi_with_n\\tdropped\\n'
+        for s in $(echo {config.samples_list} | tr ',' ' '); do
+            f="{config.out_dir}/{config.aligner}/deduplicated/fgumi_metrics/$s.markdup.metrics.txt"
+            [ -f "$f" ] || continue
+            awk -F '\\t' -v s="$s" '
+                NR == 1 { for (i = 1; i <= NF; i++) c[$i] = i; next }
+                $c["library"] == "All Reads" {
+                    printf "%s\\t%s\\t%s\\t%s\\t%.2f\\t%s\\t%s\\t%s\\n", s, $c["total_templates"], $c["unique_templates"], $c["duplicate_templates"], $c["percent_duplication"] * 100, $c["filtered_missing_umi"], $c["filtered_ns_in_umi"], $c["filtered_templates"]
+                }
+            ' "$f"
+        done
+    } > multiqc_work/fgumi_dedup_mqc.tsv
+fi
+# Bismark alignment mode table (combined CT+GA index or per strand)
+if [ "{config.aligner}" = "bismark" ] || [ "{config.aligner}" = "bismark_hisat" ]; then
+    if [ "{config.taps}" != "true" ] && [ "{config.illumina_5base}" != "true" ]; then
+        {
+            printf '%s\\n' "# id: 'bismark_alignment_mode'" "# section_name: 'Bismark alignment mode'" "# description: 'Whether Bismark aligned each sample against the combined CT+GA index or per strand (--combined_index).'" "# plot_type: 'table'"
+            printf 'Sample\\tAlignment mode\\n' 
+            for s in $(echo {config.samples_list} | tr ',' ' '); do
+                report="{config.out_dir}/bismark/alignments/logs/${s}_1_val_1_bismark_bt2_PE_report.txt"
+                [ -f "$report" ] || report="{config.out_dir}/bismark/alignments/logs/${s}_trimmed_bismark_bt2_SE_report.txt"
+                [ -f "$report" ] || continue
+                mode="per strand"
+                grep -q 'Combined-index mode' "$report" && mode="combined index"
+                printf '%s\\t%s\\n' "$s" "$mode"
+            done
+        } > multiqc_work/bismark_alignment_mode_mqc.tsv
+    fi
+fi
+# General methylation summary tables (per sample, written by
+# methylation_summary with their own custom-content headers)
+if { [ "{config.run_methylation_summary}" = "true" ] || [ "{config.control_contigs}" != "" ] || [ "{config.control_fasta}" != "" ]; }; then
+    for s in $(echo {config.samples_list} | tr ',' ' '); do
+        [ -d "{config.out_dir}/methylation_summary/$s" ] && ln -sf "$out_dir_abs/methylation_summary/$s" "multiqc_work/methylation_summary_$s"
+    done
+fi
+# methylsieve whole-BAM and region tables
+if [ "{config.run_methylsieve}" = "true" ]; then
+    for s in $(echo {config.samples_list} | tr ',' ' '); do
+        [ -d "{config.out_dir}/methylsieve/$s" ] && ln -sf "$out_dir_abs/methylsieve/$s" "multiqc_work/methylsieve_$s"
+        [ -d "{config.out_dir}/methylsieve/regions/$s" ] && ln -sf "$out_dir_abs/methylsieve/regions/$s" "multiqc_work/methylsieve_regions_$s"
+    done
+fi
+# riker txt tables (MultiQC 1.35 parses them natively)
+if [ "{config.run_riker}" = "true" ]; then
+    for f in {config.out_dir}/riker/*.txt; do
+        [ -f "$f" ] && ln -sf "$out_dir_abs/riker/$(basename "$f")" multiqc_work/
+    done
+fi
+# methurator custom content: a compact table from each summary YAML (upstream
+# publishes only the HTML plots and does not feed MultiQC)
+if [ "{config.run_methurator}" = "true" ]; then
+    {
+        printf '%s\\n' "# id: 'methurator'" "# section_name: 'methurator'" "# description: 'Genome-wide methylation saturation estimate from methurator gt-estimator: reads analysed and the estimated asymptote at 1000x sequencing depth, per minimum coverage.'" "# plot_type: 'table'" "# headers:" "#     minimum_coverage:" "#         title: 'Min coverage'" "#         format: '{:,.0f}'" "#     reads:" "#         title: 'Reads'" "#         format: '{:,.0f}'" "#     asymptote:" "#         title: 'Asymptote'" "#         format: '{:,.0f}'"
+        printf 'Sample\\tminimum_coverage\\treads\\tasymptote\\n' 
+        for s in $(echo {config.samples_list} | tr ',' ' '); do
+            yml="{config.out_dir}/methurator/summaries/$s.yml"
+            [ -f "$yml" ] || continue
+            awk -v s="$s" '
+                /minimum_coverage:/ { cov = $NF; reads = ""; asym = ""; next }
+                /^ *reads:/ { reads = $2; next }
+                /asymptote.1000t.:/ { asym = $2; next }
+                /^ *data:/ { if (cov != "") printf "%s\\t%s\\t%s\\t%s\\n", s, cov, reads, asym; cov = "" }
+            ' "$yml"
+        done
+    } > multiqc_work/methurator_mqc.tsv
+fi
+# Multi-panel targeted sequencing: per-panel HsMetrics directories + the
+# generated per-panel MultiQC config, and per-panel methylation summaries
+panels_config=""
+if [ "{config.run_targeted_sequencing}" = "true" ] && [ -n "{config.target_panels_manifest}" ]; then
+    if [ "{config.collecthsmetrics}" = "true" ] && [ -f "{config.out_dir}/targeted/panels/multiqc_config_target_panels.yml" ]; then
+        panels_config="--config {config.out_dir}/targeted/panels/multiqc_config_target_panels.yml"
+        for s in $(echo {config.samples_list} | tr ',' ' '); do
+            [ -d "{config.out_dir}/targeted/panels/enrichment_metrics/$s" ] && ln -sf "$out_dir_abs/targeted/panels/enrichment_metrics/$s" "multiqc_work/panels_hsmetrics_$s"
+        done
+    fi
+    for s in $(echo {config.samples_list} | tr ',' ' '); do
+        [ -d "{config.out_dir}/targeted/panels/methylation_summary/$s" ] && ln -sf "$out_dir_abs/targeted/panels/methylation_summary/$s" "multiqc_work/panels_summary_$s"
+    done
+fi
+if [ "{config.run_targeted_sequencing}" = "true" ]; then
+    for s in $(echo {config.samples_list} | tr ',' ' '); do
+        [ -d "{config.out_dir}/targeted/panel_summary/$s" ] && ln -sf "$out_dir_abs/targeted/panel_summary/$s" "multiqc_work/panel_summary_$s"
+    done
+fi
 args=""
 [ -n "{config.multiqc_title}" ] && args="--title \"{config.multiqc_title}\""
 # Upstream 5.0.0: with Trim Galore writing both FastQC sets, a second config
@@ -5529,6 +8181,7 @@ multiqc \\
     --force \\
     $args \\
     $cfg \\
+    $panels_config \\
     multiqc_work/
 mkdir -p {config.out_dir}/multiqc/{config.aligner}
 # Relative deletion: absolute out_dir values would otherwise trigger the
@@ -5579,6 +8232,7 @@ output = [
 ]
 description = "Collate all reports with MultiQC (bwamem branch)"
 when = "!config.skip_multiqc && config.aligner == \"bwamem\""
+depends_on = ["config_guard", "riker_multi", "riker_multi_se", "methurator_plot", "methylsieve", "methylsieve_regions", "methylation_summary", "targeted_methylation_summary_rastair2", "targeted_panels_methylation_summary", "picard_collecthsmetrics", "picard_collecthsmetrics_alt", "picard_collecthsmetrics_bwamem3", "picard_collecthsmetrics_panels", "filter_cov_targets", "filter_cov_panels", "bedtools_intersect", "bedtools_intersect_bwameth", "bedtools_intersect_bwameth_chg", "bedtools_intersect_bwameth_chh", "bedtools_intersect_rastair", "bedtools_intersect_rastair2", "filter_bedgraph_panels", "fgumi_extract", "fgumi_fastq", "fgumi_fastq_se", "fgumi_runall", "fgumi_zipper", "fgumi_dedup", "fgumi_dedup_bwamem3", "fgumi_sort_coordinate", "fgumi_sort_bwamem3", "fgumi_sort_bwamem3_nodedup", "bismark_unmapped", "bismark_unmapped_se", "target_panels_multiqc_config"]
 # "any": run when at least one branch's files exist — a single-end sample has
 # no paired-end files and vice versa, and skip_* flags remove whole groups
 optional = "any"
@@ -5626,6 +8280,98 @@ if [ "{config.taps_caller}" = "rastair2" ]; then
         [ -d "{config.out_dir}/rastair2/summary/$s" ] && ln -sf "$out_dir_abs/rastair2/summary/$s" multiqc_work/
     done
 fi
+# ------------------------------------------------------- Phase 3 extras
+# fgumi dedup custom content (UMI routes with duplicate marking)
+if [ "{config.with_umi}" = "true" ] && [ "{config.skip_deduplication}" != "true" ] && [ "{config.aligner}" != "bismark" ] && [ "{config.aligner}" != "bismark_hisat" ]; then
+    {
+        printf '%s\\n' "# id: 'fgumi_dedup'" "# section_name: 'fgumi dedup'" "# description: 'UMI-aware duplicate marking by fgumi dedup, from the All Reads row of each metrics file. Template counts include unmapped templates; % duplication is over mapped reads.'" "# plot_type: 'table'" "# pconfig:" "#     id: 'fgumi_dedup'" "#     namespace: 'fgumi dedup'" "# headers:" "#     templates:" "#         title: 'Templates'" "#         format: '{:,.0f}'" "#     unique:" "#         title: 'Unique'" "#         format: '{:,.0f}'" "#     duplicates:" "#         title: 'Duplicates'" "#         format: '{:,.0f}'" "#     percent_duplication:" "#         title: '% duplication'" "#         format: '{:,.2f}'" "#         suffix: '%'" "#         min: 0" "#         max: 100" "#     missing_umi:" "#         title: 'Missing UMI'" "#         format: '{:,.0f}'" "#     umi_with_n:" "#         title: 'UMI with N'" "#         format: '{:,.0f}'" "#     dropped:" "#         title: 'Dropped'" "#         format: '{:,.0f}'"
+        printf 'Sample\\ttemplates\\tunique\\tduplicates\\tpercent_duplication\\tmissing_umi\\tumi_with_n\\tdropped\\n'
+        for s in $(echo {config.samples_list} | tr ',' ' '); do
+            f="{config.out_dir}/{config.aligner}/deduplicated/fgumi_metrics/$s.markdup.metrics.txt"
+            [ -f "$f" ] || continue
+            awk -F '\\t' -v s="$s" '
+                NR == 1 { for (i = 1; i <= NF; i++) c[$i] = i; next }
+                $c["library"] == "All Reads" {
+                    printf "%s\\t%s\\t%s\\t%s\\t%.2f\\t%s\\t%s\\t%s\\n", s, $c["total_templates"], $c["unique_templates"], $c["duplicate_templates"], $c["percent_duplication"] * 100, $c["filtered_missing_umi"], $c["filtered_ns_in_umi"], $c["filtered_templates"]
+                }
+            ' "$f"
+        done
+    } > multiqc_work/fgumi_dedup_mqc.tsv
+fi
+# Bismark alignment mode table (combined CT+GA index or per strand)
+if [ "{config.aligner}" = "bismark" ] || [ "{config.aligner}" = "bismark_hisat" ]; then
+    if [ "{config.taps}" != "true" ] && [ "{config.illumina_5base}" != "true" ]; then
+        {
+            printf '%s\\n' "# id: 'bismark_alignment_mode'" "# section_name: 'Bismark alignment mode'" "# description: 'Whether Bismark aligned each sample against the combined CT+GA index or per strand (--combined_index).'" "# plot_type: 'table'"
+            printf 'Sample\\tAlignment mode\\n' 
+            for s in $(echo {config.samples_list} | tr ',' ' '); do
+                report="{config.out_dir}/bismark/alignments/logs/${s}_1_val_1_bismark_bt2_PE_report.txt"
+                [ -f "$report" ] || report="{config.out_dir}/bismark/alignments/logs/${s}_trimmed_bismark_bt2_SE_report.txt"
+                [ -f "$report" ] || continue
+                mode="per strand"
+                grep -q 'Combined-index mode' "$report" && mode="combined index"
+                printf '%s\\t%s\\n' "$s" "$mode"
+            done
+        } > multiqc_work/bismark_alignment_mode_mqc.tsv
+    fi
+fi
+# General methylation summary tables (per sample, written by
+# methylation_summary with their own custom-content headers)
+if { [ "{config.run_methylation_summary}" = "true" ] || [ "{config.control_contigs}" != "" ] || [ "{config.control_fasta}" != "" ]; }; then
+    for s in $(echo {config.samples_list} | tr ',' ' '); do
+        [ -d "{config.out_dir}/methylation_summary/$s" ] && ln -sf "$out_dir_abs/methylation_summary/$s" "multiqc_work/methylation_summary_$s"
+    done
+fi
+# methylsieve whole-BAM and region tables
+if [ "{config.run_methylsieve}" = "true" ]; then
+    for s in $(echo {config.samples_list} | tr ',' ' '); do
+        [ -d "{config.out_dir}/methylsieve/$s" ] && ln -sf "$out_dir_abs/methylsieve/$s" "multiqc_work/methylsieve_$s"
+        [ -d "{config.out_dir}/methylsieve/regions/$s" ] && ln -sf "$out_dir_abs/methylsieve/regions/$s" "multiqc_work/methylsieve_regions_$s"
+    done
+fi
+# riker txt tables (MultiQC 1.35 parses them natively)
+if [ "{config.run_riker}" = "true" ]; then
+    for f in {config.out_dir}/riker/*.txt; do
+        [ -f "$f" ] && ln -sf "$out_dir_abs/riker/$(basename "$f")" multiqc_work/
+    done
+fi
+# methurator custom content: a compact table from each summary YAML (upstream
+# publishes only the HTML plots and does not feed MultiQC)
+if [ "{config.run_methurator}" = "true" ]; then
+    {
+        printf '%s\\n' "# id: 'methurator'" "# section_name: 'methurator'" "# description: 'Genome-wide methylation saturation estimate from methurator gt-estimator: reads analysed and the estimated asymptote at 1000x sequencing depth, per minimum coverage.'" "# plot_type: 'table'" "# headers:" "#     minimum_coverage:" "#         title: 'Min coverage'" "#         format: '{:,.0f}'" "#     reads:" "#         title: 'Reads'" "#         format: '{:,.0f}'" "#     asymptote:" "#         title: 'Asymptote'" "#         format: '{:,.0f}'"
+        printf 'Sample\\tminimum_coverage\\treads\\tasymptote\\n' 
+        for s in $(echo {config.samples_list} | tr ',' ' '); do
+            yml="{config.out_dir}/methurator/summaries/$s.yml"
+            [ -f "$yml" ] || continue
+            awk -v s="$s" '
+                /minimum_coverage:/ { cov = $NF; reads = ""; asym = ""; next }
+                /^ *reads:/ { reads = $2; next }
+                /asymptote.1000t.:/ { asym = $2; next }
+                /^ *data:/ { if (cov != "") printf "%s\\t%s\\t%s\\t%s\\n", s, cov, reads, asym; cov = "" }
+            ' "$yml"
+        done
+    } > multiqc_work/methurator_mqc.tsv
+fi
+# Multi-panel targeted sequencing: per-panel HsMetrics directories + the
+# generated per-panel MultiQC config, and per-panel methylation summaries
+panels_config=""
+if [ "{config.run_targeted_sequencing}" = "true" ] && [ -n "{config.target_panels_manifest}" ]; then
+    if [ "{config.collecthsmetrics}" = "true" ] && [ -f "{config.out_dir}/targeted/panels/multiqc_config_target_panels.yml" ]; then
+        panels_config="--config {config.out_dir}/targeted/panels/multiqc_config_target_panels.yml"
+        for s in $(echo {config.samples_list} | tr ',' ' '); do
+            [ -d "{config.out_dir}/targeted/panels/enrichment_metrics/$s" ] && ln -sf "$out_dir_abs/targeted/panels/enrichment_metrics/$s" "multiqc_work/panels_hsmetrics_$s"
+        done
+    fi
+    for s in $(echo {config.samples_list} | tr ',' ' '); do
+        [ -d "{config.out_dir}/targeted/panels/methylation_summary/$s" ] && ln -sf "$out_dir_abs/targeted/panels/methylation_summary/$s" "multiqc_work/panels_summary_$s"
+    done
+fi
+if [ "{config.run_targeted_sequencing}" = "true" ]; then
+    for s in $(echo {config.samples_list} | tr ',' ' '); do
+        [ -d "{config.out_dir}/targeted/panel_summary/$s" ] && ln -sf "$out_dir_abs/targeted/panel_summary/$s" "multiqc_work/panel_summary_$s"
+    done
+fi
 args=""
 [ -n "{config.multiqc_title}" ] && args="--title \"{config.multiqc_title}\""
 # Upstream 5.0.0: with Trim Galore writing both FastQC sets, a second config
@@ -5638,6 +8384,7 @@ multiqc \\
     --force \\
     $args \\
     $cfg \\
+    $panels_config \\
     multiqc_work/
 mkdir -p {config.out_dir}/multiqc/{config.aligner}
 # Relative deletion: absolute out_dir values would otherwise trigger the
@@ -5687,6 +8434,7 @@ output = [
 ]
 description = "Collate all reports with MultiQC (bwamem3 branch)"
 when = "!config.skip_multiqc && config.aligner == \"bwamem3\""
+depends_on = ["config_guard", "riker_multi", "riker_multi_se", "methurator_plot", "methylsieve", "methylsieve_regions", "methylation_summary", "targeted_methylation_summary_rastair2", "targeted_panels_methylation_summary", "picard_collecthsmetrics", "picard_collecthsmetrics_alt", "picard_collecthsmetrics_bwamem3", "picard_collecthsmetrics_panels", "filter_cov_targets", "filter_cov_panels", "bedtools_intersect", "bedtools_intersect_bwameth", "bedtools_intersect_bwameth_chg", "bedtools_intersect_bwameth_chh", "bedtools_intersect_rastair", "bedtools_intersect_rastair2", "filter_bedgraph_panels", "fgumi_extract", "fgumi_fastq", "fgumi_fastq_se", "fgumi_runall", "fgumi_zipper", "fgumi_dedup", "fgumi_dedup_bwamem3", "fgumi_sort_coordinate", "fgumi_sort_bwamem3", "fgumi_sort_bwamem3_nodedup", "bismark_unmapped", "bismark_unmapped_se", "target_panels_multiqc_config"]
 optional = "any"
 shell = """
 rm -rf multiqc_work multiqc_data
@@ -5742,6 +8490,98 @@ if [ "{config.taps_caller}" = "rastair2" ]; then
         [ -d "{config.out_dir}/rastair2/summary/$s" ] && ln -sf "$out_dir_abs/rastair2/summary/$s" multiqc_work/
     done
 fi
+# ------------------------------------------------------- Phase 3 extras
+# fgumi dedup custom content (UMI routes with duplicate marking)
+if [ "{config.with_umi}" = "true" ] && [ "{config.skip_deduplication}" != "true" ] && [ "{config.aligner}" != "bismark" ] && [ "{config.aligner}" != "bismark_hisat" ]; then
+    {
+        printf '%s\\n' "# id: 'fgumi_dedup'" "# section_name: 'fgumi dedup'" "# description: 'UMI-aware duplicate marking by fgumi dedup, from the All Reads row of each metrics file. Template counts include unmapped templates; % duplication is over mapped reads.'" "# plot_type: 'table'" "# pconfig:" "#     id: 'fgumi_dedup'" "#     namespace: 'fgumi dedup'" "# headers:" "#     templates:" "#         title: 'Templates'" "#         format: '{:,.0f}'" "#     unique:" "#         title: 'Unique'" "#         format: '{:,.0f}'" "#     duplicates:" "#         title: 'Duplicates'" "#         format: '{:,.0f}'" "#     percent_duplication:" "#         title: '% duplication'" "#         format: '{:,.2f}'" "#         suffix: '%'" "#         min: 0" "#         max: 100" "#     missing_umi:" "#         title: 'Missing UMI'" "#         format: '{:,.0f}'" "#     umi_with_n:" "#         title: 'UMI with N'" "#         format: '{:,.0f}'" "#     dropped:" "#         title: 'Dropped'" "#         format: '{:,.0f}'"
+        printf 'Sample\\ttemplates\\tunique\\tduplicates\\tpercent_duplication\\tmissing_umi\\tumi_with_n\\tdropped\\n'
+        for s in $(echo {config.samples_list} | tr ',' ' '); do
+            f="{config.out_dir}/{config.aligner}/deduplicated/fgumi_metrics/$s.markdup.metrics.txt"
+            [ -f "$f" ] || continue
+            awk -F '\\t' -v s="$s" '
+                NR == 1 { for (i = 1; i <= NF; i++) c[$i] = i; next }
+                $c["library"] == "All Reads" {
+                    printf "%s\\t%s\\t%s\\t%s\\t%.2f\\t%s\\t%s\\t%s\\n", s, $c["total_templates"], $c["unique_templates"], $c["duplicate_templates"], $c["percent_duplication"] * 100, $c["filtered_missing_umi"], $c["filtered_ns_in_umi"], $c["filtered_templates"]
+                }
+            ' "$f"
+        done
+    } > multiqc_work/fgumi_dedup_mqc.tsv
+fi
+# Bismark alignment mode table (combined CT+GA index or per strand)
+if [ "{config.aligner}" = "bismark" ] || [ "{config.aligner}" = "bismark_hisat" ]; then
+    if [ "{config.taps}" != "true" ] && [ "{config.illumina_5base}" != "true" ]; then
+        {
+            printf '%s\\n' "# id: 'bismark_alignment_mode'" "# section_name: 'Bismark alignment mode'" "# description: 'Whether Bismark aligned each sample against the combined CT+GA index or per strand (--combined_index).'" "# plot_type: 'table'"
+            printf 'Sample\\tAlignment mode\\n' 
+            for s in $(echo {config.samples_list} | tr ',' ' '); do
+                report="{config.out_dir}/bismark/alignments/logs/${s}_1_val_1_bismark_bt2_PE_report.txt"
+                [ -f "$report" ] || report="{config.out_dir}/bismark/alignments/logs/${s}_trimmed_bismark_bt2_SE_report.txt"
+                [ -f "$report" ] || continue
+                mode="per strand"
+                grep -q 'Combined-index mode' "$report" && mode="combined index"
+                printf '%s\\t%s\\n' "$s" "$mode"
+            done
+        } > multiqc_work/bismark_alignment_mode_mqc.tsv
+    fi
+fi
+# General methylation summary tables (per sample, written by
+# methylation_summary with their own custom-content headers)
+if { [ "{config.run_methylation_summary}" = "true" ] || [ "{config.control_contigs}" != "" ] || [ "{config.control_fasta}" != "" ]; }; then
+    for s in $(echo {config.samples_list} | tr ',' ' '); do
+        [ -d "{config.out_dir}/methylation_summary/$s" ] && ln -sf "$out_dir_abs/methylation_summary/$s" "multiqc_work/methylation_summary_$s"
+    done
+fi
+# methylsieve whole-BAM and region tables
+if [ "{config.run_methylsieve}" = "true" ]; then
+    for s in $(echo {config.samples_list} | tr ',' ' '); do
+        [ -d "{config.out_dir}/methylsieve/$s" ] && ln -sf "$out_dir_abs/methylsieve/$s" "multiqc_work/methylsieve_$s"
+        [ -d "{config.out_dir}/methylsieve/regions/$s" ] && ln -sf "$out_dir_abs/methylsieve/regions/$s" "multiqc_work/methylsieve_regions_$s"
+    done
+fi
+# riker txt tables (MultiQC 1.35 parses them natively)
+if [ "{config.run_riker}" = "true" ]; then
+    for f in {config.out_dir}/riker/*.txt; do
+        [ -f "$f" ] && ln -sf "$out_dir_abs/riker/$(basename "$f")" multiqc_work/
+    done
+fi
+# methurator custom content: a compact table from each summary YAML (upstream
+# publishes only the HTML plots and does not feed MultiQC)
+if [ "{config.run_methurator}" = "true" ]; then
+    {
+        printf '%s\\n' "# id: 'methurator'" "# section_name: 'methurator'" "# description: 'Genome-wide methylation saturation estimate from methurator gt-estimator: reads analysed and the estimated asymptote at 1000x sequencing depth, per minimum coverage.'" "# plot_type: 'table'" "# headers:" "#     minimum_coverage:" "#         title: 'Min coverage'" "#         format: '{:,.0f}'" "#     reads:" "#         title: 'Reads'" "#         format: '{:,.0f}'" "#     asymptote:" "#         title: 'Asymptote'" "#         format: '{:,.0f}'"
+        printf 'Sample\\tminimum_coverage\\treads\\tasymptote\\n' 
+        for s in $(echo {config.samples_list} | tr ',' ' '); do
+            yml="{config.out_dir}/methurator/summaries/$s.yml"
+            [ -f "$yml" ] || continue
+            awk -v s="$s" '
+                /minimum_coverage:/ { cov = $NF; reads = ""; asym = ""; next }
+                /^ *reads:/ { reads = $2; next }
+                /asymptote.1000t.:/ { asym = $2; next }
+                /^ *data:/ { if (cov != "") printf "%s\\t%s\\t%s\\t%s\\n", s, cov, reads, asym; cov = "" }
+            ' "$yml"
+        done
+    } > multiqc_work/methurator_mqc.tsv
+fi
+# Multi-panel targeted sequencing: per-panel HsMetrics directories + the
+# generated per-panel MultiQC config, and per-panel methylation summaries
+panels_config=""
+if [ "{config.run_targeted_sequencing}" = "true" ] && [ -n "{config.target_panels_manifest}" ]; then
+    if [ "{config.collecthsmetrics}" = "true" ] && [ -f "{config.out_dir}/targeted/panels/multiqc_config_target_panels.yml" ]; then
+        panels_config="--config {config.out_dir}/targeted/panels/multiqc_config_target_panels.yml"
+        for s in $(echo {config.samples_list} | tr ',' ' '); do
+            [ -d "{config.out_dir}/targeted/panels/enrichment_metrics/$s" ] && ln -sf "$out_dir_abs/targeted/panels/enrichment_metrics/$s" "multiqc_work/panels_hsmetrics_$s"
+        done
+    fi
+    for s in $(echo {config.samples_list} | tr ',' ' '); do
+        [ -d "{config.out_dir}/targeted/panels/methylation_summary/$s" ] && ln -sf "$out_dir_abs/targeted/panels/methylation_summary/$s" "multiqc_work/panels_summary_$s"
+    done
+fi
+if [ "{config.run_targeted_sequencing}" = "true" ]; then
+    for s in $(echo {config.samples_list} | tr ',' ' '); do
+        [ -d "{config.out_dir}/targeted/panel_summary/$s" ] && ln -sf "$out_dir_abs/targeted/panel_summary/$s" "multiqc_work/panel_summary_$s"
+    done
+fi
 args=""
 [ -n "{config.multiqc_title}" ] && args="--title \"{config.multiqc_title}\""
 cfg="--config config/multiqc_config.yml"
@@ -5752,6 +8592,7 @@ multiqc \\
     --force \\
     $args \\
     $cfg \\
+    $panels_config \\
     multiqc_work/
 mkdir -p {config.out_dir}/multiqc/{config.aligner}
 (cd {config.out_dir}/multiqc/{config.aligner} && rm -rf multiqc_data)
