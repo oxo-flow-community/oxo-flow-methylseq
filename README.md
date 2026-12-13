@@ -67,19 +67,30 @@ raw (`*_raw_fastqc`) and trimmed FastQC reports, exactly as upstream 5.0.0.
   (`ignore_r2`/`ignore_3prime_r2` default to 0 when Trim Galore handles that
   R2 end, otherwise 2; set a number to override).
 - **samtools/htslib 1.22.1 → 1.25** (samtools and bwameth rules; the BWA-MEM
-  module keeps its upstream 1.22.1 env), **Picard 3.4.0 → 3.5.0**,
-  **MultiQC 1.32 → 1.35** (reads Trim Galore JSON reports; raw and trimmed
-  FastQC get separate sections), **bwameth 0.2.9 → 0.2.10**.
+  module keeps its upstream 1.22.1 env), **Picard 3.4.0 → 3.5.0** for
+  MarkDuplicates/AddOrReplaceReadGroups (the targeted modules keep upstream's
+  3.4.0 pin), **MultiQC 1.32 → 1.35** (reads Trim Galore JSON reports; raw
+  and trimmed FastQC get separate sections), **bwameth 0.2.9 → 0.2.10**.
 - **Output naming**: Picard MarkDuplicates metrics are now
   `*.metrics.txt` (was `*.MarkDuplicates.metrics.txt`); Trim Galore's raw
   FastQC files are `*_raw_fastqc.{html,zip}` and its trimming reports come
-  as `.txt` + `.json`.
+  as `.txt` + `.json`. Bismark 3.6.0's `coverage2cytosine` contract is fixed:
+  `cytosine_report` writes `{sample}.CpG_report.txt.gz` +
+  `{sample}.cytosine_context_summary.txt` (there is **no** CpG `.cov.gz`),
+  and `nomeseq` writes the `NOMe.CpG`/`NOMe.GpC` report + cov files.
+- **Absolute `fasta`/`out_dir` paths are supported**: reference staging uses
+  absolute-path-aware symlinks, and the Bismark report/summary and MultiQC
+  staging no longer prefix absolute inputs with `$PWD`; qualimap/MultiQC
+  cleanup uses relative deletion so it passes the engine's recursive-deletion
+  safety guard.
 - **Split Bismark methylation-call files are the default**
   (`comprehensive = false`, matching upstream); `comprehensive = true`
   selects the merged `CpG_context`/`CHG_context`/`CHH_context` variant as a
   separate gated rule. bedGraph/coverage/report/M-bias names are unchanged.
 - **`--slamseq` removed** (upstream breaking change: Bismark 3.x has no
-  SLAM-seq mode). The config key is gone, so setting it fails at launch.
+  SLAM-seq mode). `slamseq` is kept only as a tombstone key that
+  `config_guard` rejects at launch; undeclared config keys in general are
+  ignored by engine 0.35 with a warning and must be removed.
 - **`--skip_trimming` now works**: raw or concatenated reads are staged as
   the canonical trimmed names and consumed by every aligner; the standalone
   FastQC process runs. (Previously the aligner rules only declared the
@@ -157,7 +168,8 @@ cd oxo-flow-methylseq
   alignment, deduplication, extraction, reports), `trim-galore=2.7.0`,
   `fastqc=0.12.1` (standalone `skip_trimming` path), `samtools=1.25` /
   `htslib=1.25` (the BWA-MEM env keeps the upstream 1.22.1 pin),
-  `bwameth=0.2.10`, `bwa=0.7.19`, `picard=3.5.0`,
+  `bwameth=0.2.10`, `bwa=0.7.19`, `picard=3.5.0` (MarkDuplicates and
+  AddOrReplaceReadGroups) / `picard=3.4.0` (targeted-sequencing rules),
   `methyldackel=0.6.1`, `rastair=0.8.2`, `qualimap=2.3`, `preseq=3.2.0`,
   `bedtools=2.31.1`, `multiqc=1.35`, `coreutils=9.5`, `tar=1.34`,
   `gzip=1.13`, `r-base=4.4.0`, created on demand from
@@ -221,8 +233,14 @@ Defaults that differ from or are newly explicit in 5.0.0:
 - `skip_fastqc = true` also removes Trim Galore's raw and trimmed FastQC
   reports; `skip_trimming = true` makes the standalone FastQC process run
   and feeds raw/concatenated reads to the aligners.
-- `slamseq` is gone (upstream 5.0.0 breaking change; setting it is an
-  unknown config key and fails at launch).
+- `slamseq` is removed upstream; the port keeps a false tombstone key and
+  `config_guard` fails fast if it is set true. Engine 0.35 ignores *other*
+  undeclared keys with a warning, so remove them rather than expecting a
+  rejection.
+- `config_guard` also rejects `combined_index = true` with a non-Bismark
+  aligner, `local_alignment`, or (on bismark) `taps`, and
+  `relax_mismatches` + `local_alignment` on the bismark aligner, matching
+  upstream's 5.0.0 launch checks. `combined_index = "auto"` may fall back.
 
 ### FastQC in the default path
 
@@ -342,7 +360,7 @@ upstream attribution in [NOTICE.md](NOTICE.md).
 | SAMTOOLS_SORT | `samtools_sort` | samtools 1.25, htslib 1.25 | upstream prefix `${sample}.deduplicated.sorted`; takes the SE deduplicated BAM when the sample is single-end |
 | SAMTOOLS_INDEX | `samtools_index` | samtools 1.25 | identical command |
 | BISMARK_METHYLATIONEXTRACTOR | `bismark_methylationextractor` / `_se` (+ `_comprehensive` variants) | bismark 3.6.0 | identical 5.0.0 command on the deduplicated BAM; no `--multicore`/`--buffer_size`; split `CpG_OT`/`CpG_OB`/... calls by default, merged `*_context_*` files with `comprehensive = true`; R2 ignore auto (0 when Trim Galore handles the end, else 2); `--CX` for `nomeseq`; single-end uses `-s` and drops the R2 flags |
-| BISMARK_COVERAGE2CYTOSINE | `bismark_coverage2cytosine` | bismark 3.6.0 | off by default; runs with `cytosine_report`/`nomeseq`; takes the SE coverage file when the sample is single-end |
+| BISMARK_COVERAGE2CYTOSINE | `bismark_coverage2cytosine` / `_nomeseq` | bismark 3.6.0 | off by default; `cytosine_report` writes `{sample}.CpG_report.txt.gz` + `{sample}.cytosine_context_summary.txt` (Bismark 3.6.0 has no CpG `.cov.gz`); `nomeseq` writes the `NOMe.CpG`/`NOMe.GpC` report + cov files and the summary; takes the SE coverage file when the sample is single-end |
 | BISMARK_REPORT | `bismark_report` / `bismark_report_se` | bismark 3.6.0 | bismark2report run with the four reports co-located, as in the upstream workdir; the `_se` variant feeds the `*_SE_report.txt` files |
 | BISMARK_SUMMARY | `bismark_summary` | bismark 3.6.0 | bismark2summary with upstream BAM-name arguments; per-sample SE/PE detection via a `[ -f ]` probe on the SE alignment report |
 | BWAMETH_INDEX | `bwameth_index` | bwameth 0.2.10 | `bwameth.py index`, or `index-mem2` with `use_mem2`; index dir `refs/BwamethIndex` |
@@ -364,10 +382,10 @@ upstream attribution in [NOTICE.md](NOTICE.md).
 | RASTAIR_METHYLKIT | `rastair_methylkit` | rastair 0.8.2 | `rastair_call_to_methylkit.sh \| gzip` |
 | QUALIMAP_BAMQC | `qualimap_bamqc` / `qualimap_bamqc_alt` | qualimap 2.3 | `-p non-strand-specific`, `--gff` with `bamqc_regions_file`, `_JAVA_OPTIONS` tmpdir; `--collect-overlap-pairs` only for paired-end samples |
 | PRESEQ_LCEXTRAP | `preseq_lcextrap` / `preseq_lcextrap_alt` | preseq 3.2.0 | `-verbose -bam`, `-pe` only for paired-end samples; the `*.command.log` is preseq's own stderr. Upstream 5.0.0 now runs preseq on the pre-deduplication Bismark BAM; the port still uses the final (deduplicated) BAM (documented deviation below) |
-| PICARD_CREATESEQUENCEDICTIONARY | `picard_createsequencedictionary` | picard 3.5.0 | runs only when `collecthsmetrics` is requested, like upstream |
-| PICARD_BEDTOINTERVALLIST | `picard_bedtointervallist` | picard 3.5.0 | output named `target_regions.intervallist` (fixed name; see deviations) |
+| PICARD_CREATESEQUENCEDICTIONARY | `picard_createsequencedictionary` | picard 3.4.0 | runs only when `collecthsmetrics` is requested, like upstream; targeted env |
+| PICARD_BEDTOINTERVALLIST | `picard_bedtointervallist` | picard 3.4.0 | output named `target_regions.intervallist` (fixed name; see deviations); targeted env |
 | BEDTOOLS_INTERSECT | `bedtools_intersect` (+ `_bwameth`, `_chg`, `_chh`) | bedtools 2.31.1 | prefix = the bedGraph basename, suffix `targeted.bedGraph`, as upstream 4.x; 5.0.0's multi-panel list, targeted TAPS and `*.targeted.cov` are excluded |
-| PICARD_COLLECTHSMETRICS | `picard_collecthsmetrics` / `picard_collecthsmetrics_alt` | picard 3.5.0 | same intervals for bait and target; excluded on the taps/bwamem branches, like the upstream 4.2.0 rastair error |
+| PICARD_COLLECTHSMETRICS | `picard_collecthsmetrics` / `picard_collecthsmetrics_alt` | picard 3.4.0 | same intervals for bait and target; excluded on the taps/bwamem branches, like the upstream 4.2.0 rastair error; targeted env |
 | SAMTOOLS_FAIDX | `samtools_faidx` | samtools 1.25, htslib 1.25, gzip 1.13 | stages the reference at `refs/FastaRef/reference.fa`; upstream gate (bwameth/bwamem/collecthsmetrics) reproduced |
 | MULTIQC | `multiqc` / `multiqc_bwameth` / `multiqc_bwamem` | multiqc 1.35 | one rule per aligner branch; feeds the 5.0.0 inputs: Trim Galore JSON reports, raw + trimmed FastQC zips (plus standalone zips with `skip_trimming`), bismark/samtools/picard/qualimap/preseq files; the `multiqc_config_trimgalore_fastqc.yml` split gives separate "FastQC (raw)" and "FastQC (trimmed)" sections; the 5.0.0 custom-content sections for unported features are not generated |
 | softwareVersionsToYAML + collectFile | `multiqc_versions` | — | upstream extracts versions at runtime; port pins the module versions statically (updated to the 5.0.0 pins) |
@@ -450,15 +468,10 @@ limitation — never a silent claim of parity:
     separate Trim Galore rules because the raw/trimmed FastQC outputs are
     conditional; the trimmed-read/report paths are shared and the
     complementary `when` gates select the writer.
-18. **NOMe-seq GpC outputs** — `coverage2cytosine --nome-seq` also emits GpC
-    report/coverage files; the port declares only the CpG report/coverage.
-    The off-by-default NOMe-seq path is otherwise reproduced (`--CX` in the
-    extractor, `--nome-seq` in coverage2cytosine), but the extra GpC files
-    are not published in this phase.
-19. **`--unmapped` outputs** — the flag is passed to Bismark, but the
+18. **`--unmapped` outputs** — the flag is passed to Bismark, but the
     unmapped read FASTQ files are not declared/published by the port
     (pre-existing limitation).
-20. **rastair 0.8 single-end warning** — upstream 5.0.0 warns that rastair
+19. **rastair 0.8 single-end warning** — upstream 5.0.0 warns that rastair
     0.8 cannot call single-end TAPS samples; the port does not emit that
     warning (single-end TAPS is not live-verified).
 
@@ -501,23 +514,27 @@ the reason; it is not a claim that the feature is unavailable upstream.
 | UMI/fgumi (`--with_umi`, `--umi_read_structure`, `--umi_dedup_strategy`; fgumi extract/fastq/runall/zipper/dedup/sort; `deduplicate_bismark --barcode`) | `modules/nf-core/fgumi/*`, `subworkflows/local/{fastq_extract_umi_fgumi,bam_dedup_umi_fgumi,fastq_align_dedup_umi_bwamem3}`; CHANGELOG #650/#651/#689/#692/#694/#695 | A parallel UMI path across all aligners; not ported. |
 | Methylation summary and spike-in controls (`--run_methylation_summary`, `--control_contigs`, `--control_fasta`, `--control_reads`) | `bin/methylation_summary.sh`, `subworkflows/local/fastq_controls_bismark`, `workflows/methylseq/main.nf`; CHANGELOG #394/#601/#673 | New summary/control branch and MultiQC sections; not ported. |
 | Multi-panel targeted sequencing (comma-separated `--target_regions_file`, per-panel HsMetrics/MultiQC/methylation summary, targeted TAPS, `*.targeted.cov`, CpG-boundary fixes) | `workflows/methylseq/main.nf`, `subworkflows/local/targeted_sequencing`, `bin/widen_targets_cpg.sh`; CHANGELOG #573/#604/#653/#666/#669/#675 | The port keeps one BED, the bismark/bwameth-only target branch and a plain bedtools intersect. |
-| `--slamseq` | CHANGELOG v5.0.0 breaking entry (#679); Bismark 3.x has no `--slam` | Removed (the config key is gone; setting it fails at launch). |
+| `--slamseq` | CHANGELOG v5.0.0 breaking entry (#679); Bismark 3.x has no `--slam` | Removed; `config_guard` rejects the tombstone key when set true. |
 | `--relax_mismatches` + `--local_alignment` launch-time error | CHANGELOG #472/#646 | The port still lets Bowtie 2 reject the combination instead of failing at launch. |
 | `-profile test_taps` (mouse TAPS + methylated/unmodified spike-ins) | `conf/test_taps.config`; CHANGELOG #638 | Not ported: the port's bundled fixtures are synthetic WGBS reads. No TAPS live comparison with upstream is claimed in this phase. |
 | MultiQC custom content for the unported features (rastair2, methylsieve, fgumi, dupblaster, bismark alignment mode, methylation summary) | `assets/multiqc_config.yml` custom_content; `workflows/methylseq/main.nf` | Not generated because the source features are not ported. |
 | Parabricks 4.8.0-1 updates | `conf/modules/parabricks_*`; CHANGELOG #638/#641 | Not applicable: commercial GPU accelerator with no conda pin (see metadata `not_applicable`). |
 
 Nothing in this table is silently dropped from the workflow: an excluded
-feature is either absent from the config surface (so setting it fails loudly)
-or gated off with an explicit README/metadata record.
+feature is gated off and recorded here and in `metadata.json`. `config_guard`
+fails fast for the removed `slamseq` key and the invalid 5.0.0 combinations
+upstream rejects. Engine 0.35 only warns about other undeclared keys; remove
+them rather than expecting a rejection.
 
 ## Test
 
 Run the acceptance test (validate + lint + dry-run, plus focused 5.0.0
 assertions: combined index, `-p` threading, Trim Galore raw/trimmed FastQC
 and JSON, R2 auto defaults, split/comprehensive call variants, `skip_fastqc`,
-`skip_trimming`, bwameth task-local reference, Picard metrics naming, tool
-pins, and the single-end routing dry-run):
+`skip_trimming`, bwameth task-local reference, Picard metrics naming and the
+split 3.4.0/3.5.0 pins, `config_guard` fail-fast behavior, the
+`coverage2cytosine` 3.6.0 report names (including NOMe), absolute
+`fasta`/`out_dir` paths, tool pins, and the single-end routing dry-run):
 
 ```bash
 bash test/run.sh

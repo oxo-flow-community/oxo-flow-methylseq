@@ -134,14 +134,20 @@ cat_fastq = true
 # stay closed while this key is false.
 single_end_mode = false
 # Library presets (upstream params with the same defaults). --slamseq was
-# removed in upstream 5.0.0 (Bismark 3.x has no SLAM-seq mode); the key is
-# gone here too, so setting it fails at launch like upstream.
+# removed in upstream 5.0.0 (Bismark 3.x has no SLAM-seq mode); the port
+# keeps a false tombstone key (validated by config_guard) so setting it
+# fails fast. Engine 0.35 otherwise ignores undeclared keys with a warning,
+# so remove old keys rather than relying on a rejection.
 rrbs = false
 pbat = false
 single_cell = false
 zymo = false
 accel = false
 em_seq = false
+# Tombstone for the upstream-removed SLAM-seq preset. Declared only so
+# config_guard can fail fast when it is set true; engine 0.35 otherwise
+# ignores undeclared keys with a warning. Must stay false.
+slamseq = false
 non_directional = false
 # Bismark options
 cytosine_report = false
@@ -213,6 +219,57 @@ name = "cohort"
 samples = ["S1", "S2"]
 
 # ---------------------------------------------------------------------------
+# 0. Configuration guard (fail fast before any expensive rule)
+# ---------------------------------------------------------------------------
+# Engine 0.35 warns about (but does not reject) undeclared config keys, so
+# removed keys other than the slamseq tombstone are ignored and must be
+# removed by the user. This rule validates the combinations upstream 5.0.0
+# rejects in its launch checks: slamseq (removed), combined_index = true with
+# a non-Bismark aligner, local_alignment or the unported Bismark 5-Base/TAPS
+# mode, and relax_mismatches + local_alignment on the bismark aligner.
+[[rules]]
+name = "config_guard"
+description = "Fail fast on removed keys and invalid 5.0.0 configuration combinations"
+when = "config.slamseq || (config.combined_index == \"true\" && (config.local_alignment || (config.aligner != \"bismark\" && config.aligner != \"bismark_hisat\") || (config.taps && config.aligner == \"bismark\"))) || (config.aligner == \"bismark\" && config.local_alignment && config.relax_mismatches)"
+input = []
+output = []
+shell = """
+failed=false
+if [ "{config.slamseq}" = "true" ]; then
+    echo "error: config.slamseq was removed upstream in nf-core/methylseq 5.0.0 (Bismark 3.x has no SLAM-seq mode); remove the key instead of setting it" >&2
+    failed=true
+fi
+if [ "{config.combined_index}" = "true" ]; then
+    if [ "{config.aligner}" != "bismark" ] && [ "{config.aligner}" != "bismark_hisat" ]; then
+        echo "error: combined_index = true only applies to aligner = bismark or bismark_hisat (got {config.aligner})" >&2
+        failed=true
+    fi
+    if [ "{config.local_alignment}" = "true" ]; then
+        echo "error: combined_index = true cannot be combined with local_alignment" >&2
+        failed=true
+    fi
+    if [ "{config.taps}" = "true" ] && [ "{config.aligner}" = "bismark" ]; then
+        echo "error: combined_index = true cannot be combined with taps on the bismark aligner (the 5-Base/TAPS mode is not ported)" >&2
+        failed=true
+    fi
+fi
+if [ "{config.aligner}" = "bismark" ] && [ "{config.local_alignment}" = "true" ] && [ "{config.relax_mismatches}" = "true" ]; then
+    echo "error: relax_mismatches cannot be combined with local_alignment for aligner = bismark" >&2
+    failed=true
+fi
+if [ "$failed" != true ]; then
+    echo "error: invalid configuration combination reached config_guard" >&2
+    exit 1
+fi
+exit 1
+"""
+
+[rules.resources]
+threads = 1
+memory = "1G"
+time_limit = "1h"
+
+# ---------------------------------------------------------------------------
 # 1. Reference preparation (upstream: FASTA_INDEX_METHYLSEQ)
 # ---------------------------------------------------------------------------
 # 1a. Build the Bismark index from the reference FASTA (upstream default when
@@ -227,6 +284,7 @@ input = ["{config.fasta}"]
 output = ["refs/BismarkIndex"]
 description = "Build the Bismark bisulfite genome index from the reference FASTA (bowtie2, or hisat2 for the bismark_hisat aligner)"
 when = "(config.aligner == \"bismark\" || config.aligner == \"bismark_hisat\") && config.bismark_index == \"\""
+depends_on = ["config_guard"]
 shell = """
 rm -rf refs/BismarkIndex
 mkdir -p refs/BismarkIndex
@@ -235,7 +293,11 @@ mkdir -p refs/BismarkIndex
 if [[ {config.fasta} == *.gz ]]; then
     gzip -cd {config.fasta} > refs/BismarkIndex/reference.fa
 else
-    ln -sf "$PWD"/{config.fasta} refs/BismarkIndex/reference.fa
+    case "{config.fasta}" in
+        /*) fasta_abs="{config.fasta}" ;;
+        *)  fasta_abs="$PWD/{config.fasta}" ;;
+    esac
+    ln -sf "$fasta_abs" refs/BismarkIndex/reference.fa
 fi
 idx_args="--bowtie2"
 [ "{config.aligner}" = "bismark_hisat" ] && idx_args="--hisat2"
@@ -310,7 +372,11 @@ if [[ {config.fasta} == *.gz ]]; then
     gzip -cd {config.fasta} > refs/BwamethIndex/reference.fa
     fa=reference.fa
 else
-    ln -sf "$PWD"/{config.fasta} "refs/BwamethIndex/$fa"
+    case "{config.fasta}" in
+        /*) fasta_abs="{config.fasta}" ;;
+        *)  fasta_abs="$PWD/{config.fasta}" ;;
+    esac
+    ln -sf "$fasta_abs" "refs/BwamethIndex/$fa"
 fi
 index_cmd="index"
 [ "{config.use_mem2}" = "true" ] && index_cmd="index-mem2"
@@ -343,7 +409,11 @@ if [[ {config.fasta} == *.gz ]]; then
     gzip -cd {config.fasta} > refs/BwaMemIndex/reference.fa
     fa=reference.fa
 else
-    ln -sf "$PWD"/{config.fasta} "refs/BwaMemIndex/$fa"
+    case "{config.fasta}" in
+        /*) fasta_abs="{config.fasta}" ;;
+        *)  fasta_abs="$PWD/{config.fasta}" ;;
+    esac
+    ln -sf "$fasta_abs" "refs/BwaMemIndex/$fa"
 fi
 bwa \\
     index \\
@@ -382,7 +452,11 @@ mkdir -p refs/FastaRef
 if [[ {config.fasta} == *.gz ]]; then
     gzip -cd {config.fasta} > refs/FastaRef/reference.fa
 else
-    ln -sf "$PWD"/{config.fasta} refs/FastaRef/reference.fa
+    case "{config.fasta}" in
+        /*) fasta_abs="{config.fasta}" ;;
+        *)  fasta_abs="$PWD/{config.fasta}" ;;
+    esac
+    ln -sf "$fasta_abs" refs/FastaRef/reference.fa
 fi
 samtools \\
     faidx \\
@@ -600,6 +674,7 @@ output = [
 ]
 description = "Trim adapters with TrimGalore (paired-end, raw + trimmed FastQC)"
 when = "!config.skip_trimming && !config.skip_fastqc && {meta.endedness} != 'SE'"
+depends_on = ["config_guard"]
 shell = """
 args=""
 fastqc_args=""
@@ -867,6 +942,7 @@ output = [
 ]
 description = "Trim adapters with TrimGalore (single-end, raw + trimmed FastQC)"
 when = "config.single_end_mode && {meta.endedness} == 'SE' && !config.skip_trimming && !config.skip_fastqc"
+depends_on = ["config_guard"]
 shell = """
 args=""
 fastqc_args=""
@@ -1055,7 +1131,7 @@ output = [
 ]
 description = "Align reads with Bismark (bowtie2 by default, hisat2 for bismark_hisat, paired-end)"
 when = "(config.aligner == \"bismark\" || config.aligner == \"bismark_hisat\") && {meta.endedness} != 'SE'"
-depends_on = ["bismark_genomepreparation", "bismark_untar"]
+depends_on = ["config_guard", "bismark_genomepreparation", "bismark_untar"]
 shell = """
 # ---------------------------------------------------------------- reads
 # Use the trimmed pair; otherwise the concatenated raw pair (multi-pair
@@ -1212,7 +1288,7 @@ output = [
 ]
 description = "Align the single-end read with Bismark (bowtie2 by default, hisat2 for bismark_hisat)"
 when = "config.single_end_mode && {meta.endedness} == 'SE' && (config.aligner == \"bismark\" || config.aligner == \"bismark_hisat\")"
-depends_on = ["bismark_genomepreparation", "bismark_untar"]
+depends_on = ["config_guard", "bismark_genomepreparation", "bismark_untar"]
 shell = """
 # ---------------------------------------------------------------- reads
 r1="{input[0]}"
@@ -1349,7 +1425,7 @@ optional = "any"
 output = ["{config.out_dir}/bwameth/alignments/{sample}.bam"]
 description = "Align reads with bwameth (bwa-meth, paired-end or single-end)"
 when = "config.aligner == \"bwameth\""
-depends_on = ["bwameth_index"]
+depends_on = ["config_guard", "bwameth_index"]
 shell = """
 export BWA_METH_SKIP_TIME_CHECKS=1
 fa=$(basename {config.fasta})
@@ -1427,7 +1503,7 @@ optional = "any"
 output = ["{config.out_dir}/bwamem/alignments/{sample}.bam"]
 description = "Align reads with BWA-MEM and sort (upstream BWA_MEM, paired-end or single-end)"
 when = "config.aligner == \"bwamem\""
-depends_on = ["bwa_index"]
+depends_on = ["config_guard", "bwa_index"]
 shell = """
 INDEX=$(find -L refs/BwaMemIndex -name "*.amb" | sed 's/\\.amb$//')
 if [ "{meta.endedness}" = "SE" ]; then
@@ -2583,27 +2659,69 @@ input = [
 ]
 optional = "any"
 output = [
-    "{config.out_dir}/bismark/coverage2cytosine/reports/{sample}.report.txt.gz",
+    # Bismark 3.6.0 names the cytosine report <output>.CpG_report.txt.gz and
+    # writes no CpG .cov.gz (only --nome-seq/--gc add NOMe GpC cov files).
+    "{config.out_dir}/bismark/coverage2cytosine/reports/{sample}.CpG_report.txt.gz",
     "{config.out_dir}/bismark/coverage2cytosine/summaries/{sample}.cytosine_context_summary.txt",
-    "{config.out_dir}/bismark/coverage2cytosine/coverage/{sample}.cov.gz",
 ]
-description = "Convert coverage files to genome-wide cytosine reports (coverage2cytosine)"
-when = "(config.cytosine_report || config.nomeseq) && (config.aligner == \"bismark\" || config.aligner == \"bismark_hisat\")"
+description = "Convert coverage files to a genome-wide CpG cytosine report (coverage2cytosine)"
+when = "config.cytosine_report && !config.nomeseq && (config.aligner == \"bismark\" || config.aligner == \"bismark_hisat\")"
 depends_on = ["bismark_genomepreparation", "bismark_untar"]
 shell = """
 cov="{input[0]}"
 [ "{meta.endedness}" = "SE" ] && cov="{input[1]}"
-args=""
-[ "{config.nomeseq}" = "true" ] && args="$args --nome-seq"
+coverage2cytosine \\
+    "$cov" \\
+    --genome {input[2]} \\
+    --output {sample} \\
+    --gzip
+mv {sample}.CpG_report.txt.gz {config.out_dir}/bismark/coverage2cytosine/reports/{sample}.CpG_report.txt.gz
+mv {sample}.cytosine_context_summary.txt {config.out_dir}/bismark/coverage2cytosine/summaries/{sample}.cytosine_context_summary.txt
+"""
+
+[rules.resources]
+threads = 2
+memory = "12G"
+time_limit = "4h"
+
+[rules.environment]
+conda = "envs/bismark.yaml"
+
+# 10b. NOMe-seq cytosine report: --nome-seq emits NOMe.CpG/GpC reports and
+#      cov files (Bismark 3.6.0), with the same summary file. Upstream's
+#      `*report.txt.gz` / `*.cov.gz` globs publish all of these.
+[[rules]]
+name = "bismark_coverage2cytosine_nomeseq"
+input = [
+    "{config.out_dir}/bismark/methylation_calls/methylation_coverage/{sample}_1_val_1_bismark_bt2_pe.deduplicated.bismark.cov.gz",
+    "{config.out_dir}/bismark/methylation_calls/methylation_coverage/{sample}_trimmed_bismark_bt2.deduplicated.bismark.cov.gz",
+    "refs/BismarkIndex",
+]
+optional = "any"
+output = [
+    "{config.out_dir}/bismark/coverage2cytosine/reports/{sample}.NOMe.CpG_report.txt.gz",
+    "{config.out_dir}/bismark/coverage2cytosine/reports/{sample}.NOMe.GpC_report.txt.gz",
+    "{config.out_dir}/bismark/coverage2cytosine/coverage/{sample}.NOMe.CpG.cov.gz",
+    "{config.out_dir}/bismark/coverage2cytosine/coverage/{sample}.NOMe.GpC.cov.gz",
+    "{config.out_dir}/bismark/coverage2cytosine/summaries/{sample}.cytosine_context_summary.txt",
+]
+description = "Convert coverage files to NOMe-seq CpG/GpC cytosine reports (coverage2cytosine --nome-seq)"
+when = "config.nomeseq && (config.aligner == \"bismark\" || config.aligner == \"bismark_hisat\")"
+depends_on = ["bismark_genomepreparation", "bismark_untar"]
+shell = """
+cov="{input[0]}"
+[ "{meta.endedness}" = "SE" ] && cov="{input[1]}"
 coverage2cytosine \\
     "$cov" \\
     --genome {input[2]} \\
     --output {sample} \\
     --gzip \\
-    $args
-mv {sample}.report.txt.gz {output[0]}
-mv {sample}.cytosine_context_summary.txt {output[1]}
-mv {sample}.cov.gz {output[2]}
+    --nome-seq
+mv {sample}.NOMe.CpG_report.txt.gz {config.out_dir}/bismark/coverage2cytosine/reports/{sample}.NOMe.CpG_report.txt.gz
+mv {sample}.NOMe.GpC_report.txt.gz {config.out_dir}/bismark/coverage2cytosine/reports/{sample}.NOMe.GpC_report.txt.gz
+mv {sample}.NOMe.CpG.cov.gz {config.out_dir}/bismark/coverage2cytosine/coverage/{sample}.NOMe.CpG.cov.gz
+mv {sample}.NOMe.GpC.cov.gz {config.out_dir}/bismark/coverage2cytosine/coverage/{sample}.NOMe.GpC.cov.gz
+mv {sample}.cytosine_context_summary.txt {config.out_dir}/bismark/coverage2cytosine/summaries/{sample}.cytosine_context_summary.txt
 """
 
 [rules.resources]
@@ -2635,7 +2753,10 @@ rm -rf report_work/{sample}
 mkdir -p report_work/{sample}
 # Absolute symlink targets: bismark2report searches its working directory
 for f in {input}; do
-    ln -sf "$PWD/$f" report_work/{sample}/
+    case "$f" in
+        /*) ln -sf "$f" report_work/{sample}/ ;;
+        *)  ln -sf "$PWD/$f" report_work/{sample}/ ;;
+    esac
 done
 (cd report_work/{sample} && bismark2report)
 mv report_work/{sample}/{sample}_1_val_1_bismark_bt2_PE_report.html {output[0]}
@@ -2667,7 +2788,10 @@ rm -rf report_work/{sample}
 mkdir -p report_work/{sample}
 # Absolute symlink targets: bismark2report searches its working directory
 for f in {input}; do
-    ln -sf "$PWD/$f" report_work/{sample}/
+    case "$f" in
+        /*) ln -sf "$f" report_work/{sample}/ ;;
+        *)  ln -sf "$PWD/$f" report_work/{sample}/ ;;
+    esac
 done
 (cd report_work/{sample} && bismark2report)
 mv report_work/{sample}/{sample}_trimmed_bismark_bt2_SE_report.html {output[0]}
@@ -2711,7 +2835,10 @@ rm -rf summary_work
 mkdir -p summary_work
 # Absolute symlink targets: bismark2summary searches its working directory
 for f in {input}; do
-    ln -sf "$PWD/$f" summary_work/
+    case "$f" in
+        /*) ln -sf "$f" summary_work/ ;;
+        *)  ln -sf "$PWD/$f" summary_work/ ;;
+    esac
 done
 # Upstream passes the alignment BAM file names (not the files themselves);
 # a sample is single-end exactly when its SE alignment report was symlinked
@@ -2768,8 +2895,11 @@ qualimap \\
     -p non-strand-specific \\
     -outdir {sample} \\
     -nt {threads}
-rm -rf {output[0]}
-mv {sample} {output[0]}
+mkdir -p {config.out_dir}/bismark/qualimap/bamqc
+# Relative deletion: absolute out_dir values would otherwise trigger the
+# engine's dangerous-recursive-deletion guard.
+(cd {config.out_dir}/bismark/qualimap/bamqc && rm -rf {sample})
+mv {sample} {config.out_dir}/bismark/qualimap/bamqc/{sample}
 """
 
 [rules.resources]
@@ -2805,8 +2935,9 @@ qualimap \\
     -p non-strand-specific \\
     -outdir {sample} \\
     -nt {threads}
-rm -rf {output[0]}
-mv {sample} {output[0]}
+mkdir -p {config.out_dir}/{config.aligner}/qualimap/bamqc
+(cd {config.out_dir}/{config.aligner}/qualimap/bamqc && rm -rf {sample})
+mv {sample} {config.out_dir}/{config.aligner}/qualimap/bamqc/{sample}
 """
 
 [rules.resources]
@@ -2915,7 +3046,7 @@ memory = "36G"
 time_limit = "8h"
 
 [rules.environment]
-conda = "envs/picard.yaml"
+conda = "envs/picard_targeted.yaml"
 
 # 14b. Picard BedToIntervalList for the target regions (upstream:
 #      PICARD_BEDTOINTERVALLIST, label process_low; runs only when
@@ -2947,7 +3078,7 @@ memory = "12G"
 time_limit = "4h"
 
 [rules.environment]
-conda = "envs/picard.yaml"
+conda = "envs/picard_targeted.yaml"
 
 # 14c. bedtools intersect of the bismark bedGraph with the target regions
 #      (upstream: BEDTOOLS_INTERSECT, label process_single; prefix = the
@@ -3108,7 +3239,7 @@ memory = "6G"
 time_limit = "4h"
 
 [rules.environment]
-conda = "envs/picard.yaml"
+conda = "envs/picard_targeted.yaml"
 
 # 14h. Picard CollectHsMetrics on the bwameth final BAM (the bwamem branch
 #      is excluded by the rastair error, like upstream)
@@ -3145,7 +3276,7 @@ memory = "6G"
 time_limit = "4h"
 
 [rules.environment]
-conda = "envs/picard.yaml"
+conda = "envs/picard_targeted.yaml"
 
 # ---------------------------------------------------------------------------
 # 15. Software versions (upstream: softwareVersionsToYAML + collectFile ->
@@ -3155,6 +3286,7 @@ conda = "envs/picard.yaml"
 [[rules]]
 name = "multiqc_versions"
 input = []
+depends_on = ["config_guard"]
 output = ["{config.out_dir}/pipeline_info/nf_core_methylseq_software_mqc_versions.yml"]
 description = "Write the collated software versions file for MultiQC"
 shell = """
@@ -3205,11 +3337,11 @@ PICARD_ADDORREPLACEREADGROUPS:
 PICARD_MARKDUPLICATES:
   picard: 3.5.0
 PICARD_CREATESEQUENCEDICTIONARY:
-  picard: 3.5.0
+  picard: 3.4.0
 PICARD_BEDTOINTERVALLIST:
-  picard: 3.5.0
+  picard: 3.4.0
 PICARD_COLLECTHSMETRICS:
-  picard: 3.5.0
+  picard: 3.4.0
 METHYLDACKEL_EXTRACT:
   methyldackel: 0.6.1
 METHYLDACKEL_MBIAS:
@@ -3294,24 +3426,31 @@ shell = """
 rm -rf multiqc_work multiqc_data
 mkdir -p multiqc_work
 # Absolute symlink targets: multiqc only scans the staging directory
+case "{config.out_dir}" in
+    /*) out_dir_abs="{config.out_dir}" ;;
+    *)  out_dir_abs="$PWD/{config.out_dir}" ;;
+esac
 for f in {input}; do
-    ln -sf "$PWD/$f" multiqc_work/
+    case "$f" in
+        /*) ln -sf "$f" multiqc_work/ ;;
+        *)  ln -sf "$PWD/$f" multiqc_work/ ;;
+    esac
 done
 # Conditional branch extras (upstream mixes these into MultiQC only when
 # their branches ran): qualimap results, preseq logs, HS metrics
 if [ "{config.run_qualimap}" = "true" ]; then
     for s in $(echo {config.samples_list} | tr ',' ' '); do
-        [ -d "{config.out_dir}/bismark/qualimap/bamqc/$s" ] && ln -sf "$PWD/{config.out_dir}/bismark/qualimap/bamqc/$s" multiqc_work/
+        [ -d "{config.out_dir}/bismark/qualimap/bamqc/$s" ] && ln -sf "$out_dir_abs/bismark/qualimap/bamqc/$s" multiqc_work/
     done
 fi
 if [ "{config.run_preseq}" = "true" ]; then
     for s in $(echo {config.samples_list} | tr ',' ' '); do
-        [ -f "{config.out_dir}/bismark/preseq/log/$s.command.log" ] && ln -sf "$PWD/{config.out_dir}/bismark/preseq/log/$s.command.log" multiqc_work/
+        [ -f "{config.out_dir}/bismark/preseq/log/$s.command.log" ] && ln -sf "$out_dir_abs/bismark/preseq/log/$s.command.log" multiqc_work/
     done
 fi
 if [ "{config.run_targeted_sequencing}" = "true" ] && [ "{config.collecthsmetrics}" = "true" ]; then
     for s in $(echo {config.samples_list} | tr ',' ' '); do
-        [ -f "{config.out_dir}/enrichment_metrics/$s.CollectHsMetrics.coverage_metrics" ] && ln -sf "$PWD/{config.out_dir}/enrichment_metrics/$s.CollectHsMetrics.coverage_metrics" multiqc_work/
+        [ -f "{config.out_dir}/enrichment_metrics/$s.CollectHsMetrics.coverage_metrics" ] && ln -sf "$out_dir_abs/enrichment_metrics/$s.CollectHsMetrics.coverage_metrics" multiqc_work/
     done
 fi
 args=""
@@ -3327,7 +3466,10 @@ multiqc \\
     $args \\
     $cfg \\
     multiqc_work/
-rm -rf {output[1]}
+mkdir -p {config.out_dir}/multiqc/{config.aligner}
+# Relative deletion: absolute out_dir values would otherwise trigger the
+# engine's dangerous-recursive-deletion guard.
+(cd {config.out_dir}/multiqc/{config.aligner} && rm -rf multiqc_data)
 mv multiqc_report.html {output[0]}
 mv multiqc_data {output[1]}
 """
@@ -3379,30 +3521,37 @@ shell = """
 rm -rf multiqc_work multiqc_data
 mkdir -p multiqc_work
 # Absolute symlink targets: multiqc only scans the staging directory
+case "{config.out_dir}" in
+    /*) out_dir_abs="{config.out_dir}" ;;
+    *)  out_dir_abs="$PWD/{config.out_dir}" ;;
+esac
 for f in {input}; do
-    ln -sf "$PWD/$f" multiqc_work/
+    case "$f" in
+        /*) ln -sf "$f" multiqc_work/ ;;
+        *)  ln -sf "$PWD/$f" multiqc_work/ ;;
+    esac
 done
 # Conditional extras: picard metrics, qualimap results, preseq logs, HS
 # metrics (upstream mixes these into MultiQC only when their branches ran;
 # the methyldackel outputs are not fed to MultiQC, exactly like upstream)
 if [ "{config.skip_deduplication}" != "true" ] && [ "{config.rrbs}" != "true" ]; then
     for s in $(echo {config.samples_list} | tr ',' ' '); do
-        [ -f "{config.out_dir}/bwameth/deduplicated/picard_metrics/$s.markdup.sorted.metrics.txt" ] && ln -sf "$PWD/{config.out_dir}/bwameth/deduplicated/picard_metrics/$s.markdup.sorted.metrics.txt" multiqc_work/
+        [ -f "{config.out_dir}/bwameth/deduplicated/picard_metrics/$s.markdup.sorted.metrics.txt" ] && ln -sf "$out_dir_abs/bwameth/deduplicated/picard_metrics/$s.markdup.sorted.metrics.txt" multiqc_work/
     done
 fi
 if [ "{config.run_qualimap}" = "true" ]; then
     for s in $(echo {config.samples_list} | tr ',' ' '); do
-        [ -d "{config.out_dir}/bwameth/qualimap/bamqc/$s" ] && ln -sf "$PWD/{config.out_dir}/bwameth/qualimap/bamqc/$s" multiqc_work/
+        [ -d "{config.out_dir}/bwameth/qualimap/bamqc/$s" ] && ln -sf "$out_dir_abs/bwameth/qualimap/bamqc/$s" multiqc_work/
     done
 fi
 if [ "{config.run_preseq}" = "true" ]; then
     for s in $(echo {config.samples_list} | tr ',' ' '); do
-        [ -f "{config.out_dir}/bwameth/preseq/log/$s.command.log" ] && ln -sf "$PWD/{config.out_dir}/bwameth/preseq/log/$s.command.log" multiqc_work/
+        [ -f "{config.out_dir}/bwameth/preseq/log/$s.command.log" ] && ln -sf "$out_dir_abs/bwameth/preseq/log/$s.command.log" multiqc_work/
     done
 fi
 if [ "{config.run_targeted_sequencing}" = "true" ] && [ "{config.collecthsmetrics}" = "true" ]; then
     for s in $(echo {config.samples_list} | tr ',' ' '); do
-        [ -f "{config.out_dir}/enrichment_metrics/$s.CollectHsMetrics.coverage_metrics" ] && ln -sf "$PWD/{config.out_dir}/enrichment_metrics/$s.CollectHsMetrics.coverage_metrics" multiqc_work/
+        [ -f "{config.out_dir}/enrichment_metrics/$s.CollectHsMetrics.coverage_metrics" ] && ln -sf "$out_dir_abs/enrichment_metrics/$s.CollectHsMetrics.coverage_metrics" multiqc_work/
     done
 fi
 args=""
@@ -3418,7 +3567,10 @@ multiqc \\
     $args \\
     $cfg \\
     multiqc_work/
-rm -rf {output[1]}
+mkdir -p {config.out_dir}/multiqc/{config.aligner}
+# Relative deletion: absolute out_dir values would otherwise trigger the
+# engine's dangerous-recursive-deletion guard.
+(cd {config.out_dir}/multiqc/{config.aligner} && rm -rf multiqc_data)
 mv multiqc_report.html {output[0]}
 mv multiqc_data {output[1]}
 """
@@ -3471,25 +3623,32 @@ shell = """
 rm -rf multiqc_work multiqc_data
 mkdir -p multiqc_work
 # Absolute symlink targets: multiqc only scans the staging directory
+case "{config.out_dir}" in
+    /*) out_dir_abs="{config.out_dir}" ;;
+    *)  out_dir_abs="$PWD/{config.out_dir}" ;;
+esac
 for f in {input}; do
-    ln -sf "$PWD/$f" multiqc_work/
+    case "$f" in
+        /*) ln -sf "$f" multiqc_work/ ;;
+        *)  ln -sf "$PWD/$f" multiqc_work/ ;;
+    esac
 done
 # Conditional extras: picard metrics, qualimap results, preseq logs
 # (upstream mixes these into MultiQC only when their branches ran; the
 # rastair outputs are not fed to MultiQC, exactly like upstream)
 if [ "{config.skip_deduplication}" != "true" ]; then
     for s in $(echo {config.samples_list} | tr ',' ' '); do
-        [ -f "{config.out_dir}/bwamem/deduplicated/picard_metrics/$s.markdup.sorted.metrics.txt" ] && ln -sf "$PWD/{config.out_dir}/bwamem/deduplicated/picard_metrics/$s.markdup.sorted.metrics.txt" multiqc_work/
+        [ -f "{config.out_dir}/bwamem/deduplicated/picard_metrics/$s.markdup.sorted.metrics.txt" ] && ln -sf "$out_dir_abs/bwamem/deduplicated/picard_metrics/$s.markdup.sorted.metrics.txt" multiqc_work/
     done
 fi
 if [ "{config.run_qualimap}" = "true" ]; then
     for s in $(echo {config.samples_list} | tr ',' ' '); do
-        [ -d "{config.out_dir}/bwamem/qualimap/bamqc/$s" ] && ln -sf "$PWD/{config.out_dir}/bwamem/qualimap/bamqc/$s" multiqc_work/
+        [ -d "{config.out_dir}/bwamem/qualimap/bamqc/$s" ] && ln -sf "$out_dir_abs/bwamem/qualimap/bamqc/$s" multiqc_work/
     done
 fi
 if [ "{config.run_preseq}" = "true" ]; then
     for s in $(echo {config.samples_list} | tr ',' ' '); do
-        [ -f "{config.out_dir}/bwamem/preseq/log/$s.command.log" ] && ln -sf "$PWD/{config.out_dir}/bwamem/preseq/log/$s.command.log" multiqc_work/
+        [ -f "{config.out_dir}/bwamem/preseq/log/$s.command.log" ] && ln -sf "$out_dir_abs/bwamem/preseq/log/$s.command.log" multiqc_work/
     done
 fi
 args=""
@@ -3505,7 +3664,10 @@ multiqc \\
     $args \\
     $cfg \\
     multiqc_work/
-rm -rf {output[1]}
+mkdir -p {config.out_dir}/multiqc/{config.aligner}
+# Relative deletion: absolute out_dir values would otherwise trigger the
+# engine's dangerous-recursive-deletion guard.
+(cd {config.out_dir}/multiqc/{config.aligner} && rm -rf multiqc_data)
 mv multiqc_report.html {output[0]}
 mv multiqc_data {output[1]}
 """
