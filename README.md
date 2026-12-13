@@ -129,9 +129,8 @@ the raw (`*_raw_fastqc`) and trimmed FastQC reports, exactly as upstream
 - Not changed by Phase 1: the four 4.2.0-era aligners, rastair 0.8 TAPS,
   MethylDackel, QualiMap, preseq, single-panel targeted sequencing, and the
   single-end metadata binding. Phase 2 adds bwa-mem3, Bismark 5-Base/TAPS,
-  rastair 2, explicit TAPS trims and the 5.0.0 targeted filters; the
-  remaining Phase 3 features are excluded explicitly — see the inventory
-  below.
+  rastair 2, explicit TAPS trims and the 5.0.0 targeted filters; Phase 3
+  (below) completes the remaining 5.0.0 surface — see the inventory below.
 
 ### Phase 2 additions
 
@@ -162,7 +161,8 @@ the raw (`*_raw_fastqc`) and trimmed FastQC reports, exactly as upstream
   header-preserving 5.0.0 logic; Bismark coverage gains `*.targeted.cov`;
   rastair 0.8 and rastair 2 calls gain strand-aware `*.targeted.bed`; Picard
   CollectHsMetrics runs on the final BAM of every aligner, including TAPS.
-  Multi-panel targets remain Phase 3 (see inventory).
+  Multi-panel targets are implemented in Phase 3 through
+  `target_panels_manifest` (see Phase 3 additions and deviation 30).
 - **New pins**: bwa-mem3 0.18.0, dupblaster 0.3.1, fg-mako 0.1.8,
   rastair 2.2.0 (htslib 1.24), bcftools/htslib 1.25, gawk 5.3.1. The Bismark
   env now also carries bwa-mem3 0.18.0, matching the upstream 5.0.0 module
@@ -586,7 +586,7 @@ upstream attribution in [NOTICE.md](NOTICE.md).
 | BISMARK_ALIGN (5-Base/TAPS) | `bismark_align_5base` | bismark 3.6.0, bwa-mem3 0.18.0 | `--taps --bwamem3` or `--illumina_5base --bwamem3`, `--five_base_index <prefix>` from `refs/Bwamem3Index`, `--genome refs/FastaRef`, `--five_base_baseq` when set, `-p max(2, cpus)`; writes the normal downstream names (the upstream `_bismark_bwamem3_` infix is renamed, see deviations) |
 | BISMARK_COVERAGE2CYTOSINE (5-Base/TAPS) | `bismark_coverage2cytosine_5base` | bismark 3.6.0 | `coverage2cytosine --genome refs/FastaRef` (no Bismark index in this mode); same CpG report + context summary outputs |
 | BWAMEM3 downstream | `methyldackel_*_bwamem3`, `rastair_*_bwamem3`, `rastair2_*_bwamem3`, `samtools_*_bwamem3`, `qualimap_bamqc_bwamem3`, `preseq_lcextrap_bwamem3` | as their upstream tools | final BAM is the deduplicated `*.markdup.sorted.bam` or, with `skip_deduplication`/`rrbs`, `*.sorted.bam`; MethylDackel files use canonical `*.markdup.sorted_*` names in both modes (deviation) |
-| BISMARK_DEDUPLICATE | `bismark_deduplicate` / `bismark_deduplicate_se` | bismark 3.6.0 | identical command plus `--parallel min(cpus, 8)` (5.0.0 BGZF decode/encode threads); `-s`/`-p`; skipped with `skip_deduplication`/`rrbs` like upstream (see Excluded limitations) |
+| BISMARK_DEDUPLICATE | `bismark_deduplicate` / `bismark_deduplicate_se` | bismark 3.6.0 | identical command plus `--parallel min(cpus, 8)` (5.0.0 BGZF decode/encode threads); `-s`/`-p`; skipped with `skip_deduplication`/`rrbs` like upstream (the alignment BAM is staged canonically instead; see deviation 9 and the `bismark_stage_skipdedup` rules) |
 | SAMTOOLS_SORT | `samtools_sort` | samtools 1.25, htslib 1.25 | upstream prefix `${sample}.deduplicated.sorted`; takes the SE deduplicated BAM when the sample is single-end |
 | SAMTOOLS_INDEX | `samtools_index` | samtools 1.25 | identical command |
 | BISMARK_METHYLATIONEXTRACTOR | `bismark_methylationextractor` / `_se` (+ `_comprehensive` variants) | bismark 3.6.0 | identical 5.0.0 command on the deduplicated BAM; no `--multicore`/`--buffer_size`; split `CpG_OT`/`CpG_OB`/... calls by default, merged `*_context_*` files with `comprehensive = true`; R2 ignore auto (0 when Trim Galore handles the end, else 2); `--CX` for `nomeseq`; single-end uses `-s` and drops the R2 flags |
@@ -690,12 +690,17 @@ limitation — never a silent claim of parity:
 8. **`bwa_index` resources** — upstream requests `5.37 x fasta.size()`
    memory dynamically; the port uses a fixed 4 threads / 24G / 24h budget.
 9. **`skip_deduplication`/`rrbs`** — upstream passes the *alignment* BAM
-   downstream when deduplication is skipped, and preseq now runs on the
-   pre-dedup BAM. The port's downstream rules consume the deduplicated BAM,
-   so the bismark and bwa branches require deduplication in this phase
-   (recorded exclusion, not a silent fallback). The R2-ignore auto rule
-   still treats `rrbs` as an R2-handling mode, matching the upstream
-   estimation.
+   downstream when deduplication is skipped, and preseq therefore runs on
+   the pre-dedup BAM. The port publishes a canonical
+   `<sample>...deduplicated.bam` (Bismark) or `<sample>.markdup.sorted.bam`
+   (bwameth/bwamem) symlink to that alignment BAM via
+   `bismark_stage_skipdedup`/`bismark_stage_skipdedup_se` and
+   `bwa_stage_skipdedup`. Extraction, coverage2cytosine, reports,
+   MethylDackel, qualimap, preseq, riker and methurator all consume the same
+   pre-dedup bytes under the deduplicated name, matching upstream's
+   downstream input but not its file name (naming/staging deviation 28).
+   This is not a missing path. The R2-ignore auto rule still treats `rrbs`
+   as an R2-handling mode, matching the upstream estimation.
 10. **MethylDackel `--methylKit`** — the tool emits only `*.methylKit` files
     when the flag is given, so the port runs
     `methyldackel_extract_methylkit` as a separate gated rule in addition to
@@ -727,12 +732,23 @@ limitation — never a silent claim of parity:
     separate Trim Galore rules because the raw/trimmed FastQC outputs are
     conditional; the trimmed-read/report paths are shared and the
     complementary `when` gates select the writer.
-18. **`--unmapped` outputs** — the flag is passed to Bismark, but the
-    unmapped read FASTQ files are not declared/published by the port
-    (pre-existing limitation).
+18. **`--unmapped` outputs** — the flag is passed to Bismark and the
+    `bismark_unmapped`/`bismark_unmapped_se` rules publish the files Bismark
+    writes: paired-end
+    `<sample>_1_val_1.fq.gz_unmapped_reads_1.fq.gz` and
+    `<sample>_2_val_2.fq.gz_unmapped_reads_2.fq.gz`, single-end
+    `<sample>_trimmed.fq.gz_unmapped_reads.fq.gz`, under
+    `results/bismark/alignments/unmapped/<sample>/` (see deviation 34).
+    With zero unmapped reads the per-sample directory is empty, matching
+    upstream's glob that publishes nothing. Applies to the plain
+    bismark/bismark_hisat routes, including 5-Base/TAPS mode.
 19. **rastair 0.8 single-end warning** — upstream 5.0.0 warns that rastair
-    0.8 cannot call single-end TAPS samples; the port does not emit that
-    warning (single-end TAPS is not live-verified).
+    0.8 cannot call single-end TAPS samples. The three rastair 0.8 call
+    rules (`rastair_call_bwameth`, `rastair_call_bwamem`,
+    `rastair_call_bwamem3`) emit the same warning on single-end samples and
+    continue without failing; single-end TAPS users should use
+    `taps_caller = "rastair2"`. The warning branch is asserted in the
+    acceptance suite.
 20. **`taps` does not change `aligner`** — upstream's config default
     `aligner = params.taps ? 'bwamem3' : 'bismark'` is dynamic; oxo-flow
     config values are literal, so `taps = true` alone keeps `bismark`
@@ -759,12 +775,14 @@ limitation — never a silent claim of parity:
     `results/bwamem3/deduplicated/dupblaster/<sample>.markdup.bam` so the
     oxo-flow DAG has a concrete intermediate. The dupblaster
     `sequencing-units`/`spectrum`/PDF outputs are not declared.
-25. **Targeted multi-panel and coverage naming** — multi-panel
-    `--target_regions_file` remains Phase 3 (rejected by config_guard rather
-    than mis-read as one path); single-panel `*.targeted.cov` and
+25. **Targeted panel input and coverage naming** — multi-panel runs use the
+    explicit `target_panels_manifest` TSV instead of upstream's
+    comma-separated `--target_regions_file` list; config_guard rejects a
+    comma list rather than mis-reading it as one path (see deviation 30 for
+    the manifest and output layout). Per-panel files keep the upstream
+    `<source>.<panel>.targeted.*` names; single-panel `*.targeted.cov` and
     `*.targeted.bedGraph` keep the port's canonical sample names, while
-    upstream prefixes them with the input file's basename and (for several
-    panels) the panel label.
+    upstream prefixes them with the input file's basename.
 26. **rastair 2 M-bias report on macOS** — rastair's `QC_report.Rmd` calls
     `zcat`; macOS `/usr/bin/zcat` is BSD and refuses `.gz` files. The rule
     prepends a GNU-compatible `zcat` shim (`gzip -cd`) to PATH for that call,
