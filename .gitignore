@@ -4,6 +4,7 @@
 # test/run.sh materializes variant workflows from main.oxoflow
 .se-tmp.oxoflow
 .phase2-*.oxoflow
+.phase3-*.oxoflow
 
 # Rule workdir staging symlinks (Trim Galore/FastQC naming, raw-read fallback)
 *_1.fastq.gz
@@ -32,3 +33,28 @@
 /intersected.bedGraph
 /*_OT.svg
 /*_OB.svg
+
+# Phase 3 per-rule scratch files (rules run in the project cwd)
+/.methylsieve-*/
+/.methylsieve-region-*/
+/.targeted-panel-*/
+/.targeted-panels-*/
+/.methylation-summary-*/
+/.targeted-panel-summary-*/
+/.targeted-panel-rastair2-*/
+/.methurator-*/
+/.riker-*/
+/.control-bismark-*/
+/.fgumi-runall-*/
+/.filter-cov-panels-*/
+/.picard-panels-*/
+/panel_beds.txt
+/panels.tsv
+/panels.txt
+/contigs.txt
+/merged_targets.bed
+/summary_calls/
+/reference/
+/plots/
+/collate_tmp*
+/bwameth_ref/

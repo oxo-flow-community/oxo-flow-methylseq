@@ -4,6 +4,7 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 OXO=${OXO:-oxo-flow}
+REPO_ROOT=$PWD
 
 # The suite asserts `[run` plan states, but oxo-flow's freshness gate skips a
 # rule when its complete output set already exists on disk. results/ is
@@ -20,13 +21,38 @@ expanded_to() {
     local workflow=${2:-main.oxoflow}
     local out=$3
     "$OXO" debug "$workflow" -r "$1" 2>&1 \
-        | sed -n '/Shell (expanded):/,$p' \
+        | awk '
+            /Shell \(expanded\):/ { sub(/^.*Shell \(expanded\): */, ""); if ($0 != "") print; f = 1; next }
+            /^── Rule:/ { f = 0 }
+            /^  (Description|Outputs|Dependencies):/ { f = 0 }
+            f { print }
+          ' \
         | sed '/^[[:space:]]*#/d' > "$out"
 }
 
 fail() {
     echo "FAIL: $*" >&2
     exit 1
+}
+
+# Expanded shell for one rule instance (e.g. bob_cohort_S1), comments kept so
+# block markers can be sliced out (LOW 11).
+expanded_instance() {
+    local rule=$1 inst=$2 workflow=$3 out=$4
+    "$OXO" debug "$workflow" -r "$rule" 2>&1 \
+        | awk -v want="── Rule: $inst ──" '
+            $0 == want { f = 1; next }
+            f && /^── Rule:/ { f = 0 }
+            f && /Shell \(expanded\):/ { sub(/^.*Shell \(expanded\): */, ""); if ($0 != "") print; c = 1; next }
+            f && c && /^  (Description|Outputs|Dependencies):/ { c = 0; next }
+            f && c { print }
+          ' > "$out"
+}
+
+make_stub() {
+    mkdir -p "$(dirname "$1")"
+    cat > "$1"
+    chmod +x "$1"
 }
 
 assert_runs() {
@@ -69,6 +95,22 @@ grep -q '"tag": "5.0.0"' metadata.json \
     || fail "metadata.json source tag is not 5.0.0"
 grep -q '"sha": "46c8b0a474ec379d4bd6b20d7f496c7d32455cc5"' metadata.json \
     || fail "metadata.json source sha is not the 5.0.0 tag"
+python3 - <<'PY' || fail "metadata scope does not equal the actual rule names / rule_count"
+import json, re, sys
+meta = json.load(open("metadata.json"))
+text = open("main.oxoflow").read()
+rules = re.findall(r'(?m)^name = "([^"]+)"', text)
+# The first two name= entries are [workflow] and [[sample_groups]].
+rules = [r for r in rules if r not in ("oxo-flow-methylseq", "cohort")]
+if sorted(meta["scope"]) != sorted(rules):
+    missing = sorted(set(rules) - set(meta["scope"]))
+    extra = sorted(set(meta["scope"]) - set(rules))
+    print("scope missing:", missing, "scope extra:", extra, file=sys.stderr)
+    sys.exit(1)
+if meta["rule_count"] != len(rules):
+    print("rule_count", meta["rule_count"], "!= actual", len(rules), file=sys.stderr)
+    sys.exit(1)
+PY
 grep -q 'bioconda::bwa-mem3=0.18.0' envs/bwamem3.yaml envs/bwamem3_index.yaml envs/bismark.yaml \
     || fail "bwa-mem3 is not pinned to 0.18.0"
 grep -q 'bioconda::dupblaster=0.3.1' envs/dupblaster.yaml \
@@ -81,7 +123,22 @@ grep -q 'bioconda::bcftools=1.25' envs/bcftools.yaml \
     || fail "bcftools is not pinned to 1.25"
 grep -q 'conda-forge::gawk=5.3.1' envs/methylation_summary.yaml \
     || fail "the rastair2 summary gawk is not pinned to 5.3.1"
-for entry in BWAMEM3_INDEX BWAMEM3_MEM DUPBLASTER MAKO RASTAIR2_MBIAS RASTAIR2_CALL RASTAIR2_SUMMARY BCFTOOLS_STATS; do
+grep -q 'bioconda::riker=0.5.0' envs/riker.yaml \
+    || fail "riker is not pinned to 0.5.0"
+grep -q 'bioconda::methurator=2.2.0' envs/methurator.yaml \
+    || fail "methurator is not pinned to 2.2.0"
+grep -q 'bioconda::methylsieve=0.3.0' envs/methylsieve.yaml \
+    || fail "methylsieve is not pinned to 0.3.0"
+grep -q 'bioconda::samtools=1.25' envs/methylsieve.yaml \
+    || fail "the methylsieve region env does not pin samtools 1.25"
+grep -q 'bioconda::fgumi=0.9.0' envs/fgumi.yaml envs/fgumi_runall.yaml \
+    || fail "fgumi is not pinned to 0.9.0"
+grep -q 'bioconda::bwa-mem3=0.18.0' envs/fgumi_runall.yaml \
+    || fail "the fgumi runall env does not pin bwa-mem3 0.18.0"
+grep -q 'conda-forge::gzip=1.14' envs/fgumi.yaml \
+    || fail "the fgumi fastq gzip is not pinned to 1.14"
+for entry in BWAMEM3_INDEX BWAMEM3_MEM DUPBLASTER MAKO RASTAIR2_MBIAS RASTAIR2_CALL RASTAIR2_SUMMARY BCFTOOLS_STATS \
+    RIKER_MULTI METHURATOR_GTESTIMATOR METHYLSIEVE FGUMI_RUNALL FGUMI_DEDUP METHYLATION_SUMMARY; do
     grep -q "^$entry:" main.oxoflow || fail "software-versions file has no $entry entry"
 done
 
@@ -102,6 +159,10 @@ awk '
 if grep -q '{sample}' "$TMPDIR_TEST/debug-shells.txt"; then
     fail "unexpanded wildcards in debug shell output"
 fi
+
+# The Phase 3 rules are inactive under the default config, so their expanded
+# shells are checked from branch-specific variant workflows below (see
+# "every Phase 3 branch expands to valid bash").
 
 echo "==> 5.0.0 default path: combined index + Bismark 3.6 threading"
 expanded_to bismark_genomepreparation main.oxoflow "$TMPDIR_TEST/genomeprep.shell"
@@ -265,7 +326,7 @@ guard_run() {
         fail "config_guard did not reject: $name"
     fi
     grep -q "$expected" "$TMPDIR_TEST/guard-$name.txt" \
-        || fail "config_guard rejection for $name does not explain: $expected"
+        || { cat "$TMPDIR_TEST/guard-$name.txt" >&2; fail "config_guard rejection for $name does not explain: $expected"; }
 }
 guard_run taps5base 'taps and --illumina_5base' taps=true illumina_5base=true
 guard_run hisat5base 'not supported with aligner = bismark_hisat' aligner=bismark_hisat taps=true
@@ -305,7 +366,20 @@ make_variant() {
         mv "$out.tmp" "$out"
     done
 }
-trap 'rm -f .phase2-*.oxoflow .se-tmp.oxoflow; rm -rf "$TMPDIR_TEST"' EXIT
+# Single-end variant: enable the metadata lookup, select S3 (SE in
+# metadata/samples.tsv), then apply the requested key=value pairs.
+make_se_variant() {
+    local out=$1
+    shift
+    make_variant "$out" "$@"
+    sed -E \
+        -e 's|^single_end_mode = false$|single_end_mode = true|' \
+        -e 's|^# metadata_file = "metadata/samples.tsv"$|metadata_file = "metadata/samples.tsv"|' \
+        -e 's|^samples = \["S1", "S2"\]$|samples = ["S3"]|' \
+        "$out" > "$out.tmp"
+    mv "$out.tmp" "$out"
+}
+trap 'rm -f .phase2-*.oxoflow .phase3-*.oxoflow .se-tmp.oxoflow; rm -rf "$TMPDIR_TEST"' EXIT
 make_variant .phase2-b3.oxoflow aligner=bwamem3
 expanded_to bwamem3_align_unsorted .phase2-b3.oxoflow "$TMPDIR_TEST/b3-align.shell"
 grep -q 'meth="--meth"' "$TMPDIR_TEST/b3-align.shell" \
@@ -504,6 +578,262 @@ expanded_to bedtools_intersect_rastair2 .phase2-targettaps.oxoflow "$TMPDIR_TEST
 grep -q -- '.targeted.bed' "$TMPDIR_TEST/rastair2target.shell" \
     || fail "targeted rastair2 calls are not written to *.targeted.bed"
 
+echo "==> Phase 3: riker multi"
+"$OXO" dry-run main.oxoflow --samples first:1 run_riker=true > "$TMPDIR_TEST/riker.txt" 2>&1
+assert_runs "$TMPDIR_TEST/riker.txt" riker_multi "run_riker does not run riker_multi"
+grep -q 'results/riker/S1.alignment-metrics.txt' "$TMPDIR_TEST/riker.txt" \
+    || fail "run_riker does not declare the alignment metrics"
+grep -q 'results/riker/S1.isize-metrics.txt' "$TMPDIR_TEST/riker.txt" \
+    || fail "run_riker does not declare the paired-end insert-size metrics"
+make_variant .phase3-riker.oxoflow run_riker=true run_targeted_sequencing=true target_regions_file=test/fixtures/refs/targets.bed collecthsmetrics=true
+expanded_to riker_multi .phase3-riker.oxoflow "$TMPDIR_TEST/riker.shell"
+grep -q -- '--tools alignment basic isize wgs gcbias' "$TMPDIR_TEST/riker.shell" \
+    || fail "riker does not request the upstream tools"
+grep -q -- 'args="\$args hybcap"' "$TMPDIR_TEST/riker.shell" \
+    || fail "riker does not add the hybcap collector with targeted sequencing"
+grep -q -- '--hybcap::near-distance 500' "$TMPDIR_TEST/riker.shell" \
+    || fail "riker does not pass --hybcap::near-distance 500"
+grep -q -- '--reference "\$root/refs/FastaRef/reference.fa"' "$TMPDIR_TEST/riker.shell" \
+    || fail "riker does not get the FASTA"
+grep -q -- '--hybcap::baits' "$TMPDIR_TEST/riker.shell" \
+    || fail "riker does not get the targets as baits"
+
+echo "==> Phase 3: methurator"
+"$OXO" dry-run main.oxoflow --samples first:1 run_methurator=true > "$TMPDIR_TEST/methurator.txt" 2>&1
+for rule in methurator_gtestimator methurator_plot; do
+    assert_runs "$TMPDIR_TEST/methurator.txt" "$rule" "run_methurator does not run $rule"
+done
+grep -q 'results/methurator/summaries/S1.yml' "$TMPDIR_TEST/methurator.txt" \
+    || fail "methurator does not declare the per-sample summary YAML"
+make_variant .phase3-methurator.oxoflow run_methurator=true methurator_compute_ci=true methurator_minimum_coverage=2,20 methurator_t_max=4 rrbs=true
+expanded_to methurator_gtestimator .phase3-methurator.oxoflow "$TMPDIR_TEST/methurator.shell"
+for flag in '--compute_ci' '--rrbs' '--minimum-coverage 2,20' '--t-max 4' '--fasta "$root/refs/FastaRef/reference.fa"'; do
+    grep -q -- "$flag" "$TMPDIR_TEST/methurator.shell" \
+        || fail "methurator gtestimator does not pass $flag"
+done
+if grep -q 'for cand in .*reference.fa' "$TMPDIR_TEST/methurator.shell"; then
+    fail "methurator treats the reference FASTA as a candidate BAM"
+fi
+
+echo "==> Phase 3: methylsieve (rastair route, whole BAM + regions)"
+"$OXO" dry-run main.oxoflow --samples first:1 aligner=bwamem3 taps=true run_methylsieve=true \
+    run_targeted_sequencing=true target_regions_file=test/fixtures/refs/targets.bed control_contigs=chr1 \
+    > "$TMPDIR_TEST/methylsieve.txt" 2>&1
+for rule in methylsieve_collate methylsieve methylsieve_regions; do
+    assert_runs "$TMPDIR_TEST/methylsieve.txt" "$rule" "run_methylsieve does not run $rule"
+done
+make_variant .phase3-sieve.oxoflow aligner=bwamem3 taps=true run_methylsieve=true run_targeted_sequencing=true target_regions_file=test/fixtures/refs/targets.bed control_contigs=chr1
+expanded_to methylsieve .phase3-sieve.oxoflow "$TMPDIR_TEST/methylsieve.shell"
+for flag in 'chem="taps"' '--chemistry "$chem"' '--mbias-mask' '--compression-level 1' '--sample S1' '--control-contig "$contig"'; do
+    grep -q -- "$flag" "$TMPDIR_TEST/methylsieve.shell" \
+        || fail "methylsieve does not pass $flag"
+done
+grep -q 'contig_args\[@\]+' "$TMPDIR_TEST/methylsieve.shell" \
+    || fail "methylsieve expands an empty array unguarded (breaks under bash 3.2 set -u)"
+expanded_to methylsieve_regions .phase3-sieve.oxoflow "$TMPDIR_TEST/sieve-regions.shell"
+grep -q -- '-F 0xD04 -M -L' "$TMPDIR_TEST/sieve-regions.shell" \
+    || fail "methylsieve region selection does not use the upstream template filter"
+grep -q -- '-P -L "$scratch/region.bed" -F 0xD00 -N' "$TMPDIR_TEST/sieve-regions.shell" \
+    || fail "methylsieve region selection does not use the upstream pair filter"
+grep -q -- 'no read pairs of sample S1 overlap the' "$TMPDIR_TEST/sieve-regions.shell" \
+    || fail "methylsieve region selection has no zero-template warning"
+make_variant .phase3-sieve5.oxoflow aligner=bwamem3 illumina_5base=true run_methylsieve=true
+expanded_to methylsieve .phase3-sieve5.oxoflow "$TMPDIR_TEST/methylsieve5.shell"
+grep -q 'chem="illumina-5base"' "$TMPDIR_TEST/methylsieve5.shell" \
+    || fail "methylsieve does not select illumina-5base chemistry"
+# absent FASTA index / non-rastair route are rejected at launch
+guard_run sievebismark 'run_methylsieve only applies to the rastair route' run_methylsieve=true
+make_variant .phase3-sieveidx.oxoflow aligner=bwamem3 taps=true run_methylsieve=true
+"$OXO" debug .phase3-sieveidx.oxoflow -r methylsieve > "$TMPDIR_TEST/sieve-index.shell" 2>&1
+grep -q 'samtools_faidx' "$TMPDIR_TEST/sieve-index.shell" \
+    || fail "methylsieve does not depend on the FASTA index"
+
+echo "==> Phase 3: general methylation summary and spike-in controls"
+"$OXO" dry-run main.oxoflow --samples first:1 run_methylation_summary=true \
+    control_fasta=test/fixtures/refs/controls.fa > "$TMPDIR_TEST/summary.txt" 2>&1
+for rule in methylation_summary control_bismark_genomepreparation control_bismark_calls; do
+    assert_runs "$TMPDIR_TEST/summary.txt" "$rule" "run_methylation_summary/control_fasta does not run $rule"
+done
+make_variant .phase3-summary.oxoflow run_methylation_summary=true control_fasta=test/fixtures/refs/controls.fa control_contigs=chr1
+expanded_to methylation_summary .phase3-summary.oxoflow "$TMPDIR_TEST/summary.shell"
+grep -q -- '-f bedgraph -n bismark' "$TMPDIR_TEST/summary.shell" \
+    || fail "the Bismark summary does not use the bedgraph/bismark modes"
+grep -q -- '-c chr1' "$TMPDIR_TEST/summary.shell" \
+    || fail "the methylation summary does not pass control_contigs"
+grep -q 'controls.S1_report.txt' "$TMPDIR_TEST/summary.shell" \
+    || fail "the methylation summary does not stage the control alignment report"
+expanded_to control_bismark_calls .phase3-summary.oxoflow "$TMPDIR_TEST/controls.shell"
+grep -q -- '--CX' "$TMPDIR_TEST/controls.shell" \
+    || fail "the control extractor/caller does not request --CX"
+grep -q -- '--upto' "$TMPDIR_TEST/controls.shell" \
+    || fail "the control alignment has no control_reads --upto slice"
+grep -q 'aligned uniquely to the controls, too few' "$TMPDIR_TEST/controls.shell" \
+    || fail "the control alignment has no low-read warning"
+# control_fasta is a plain-Bismark feature only
+guard_run controltaps 'control_fasta is not available in Bismark' aligner=bismark taps=true control_fasta=test/fixtures/refs/controls.fa
+guard_run controlnome 'control_fasta is not available with nomeseq' nomeseq=true control_fasta=test/fixtures/refs/controls.fa
+guard_run controlbwa 'control_fasta (Bismark spike-in control alignment)' aligner=bwameth control_fasta=test/fixtures/refs/controls.fa
+
+echo "==> Phase 3: UMI / fgumi"
+"$OXO" dry-run main.oxoflow --samples first:1 with_umi=true umi_read_structure='8M+T 8M+T' \
+    > "$TMPDIR_TEST/umi-bismark.txt" 2>&1
+for rule in umi_check fgumi_extract fgumi_fastq bismark_deduplicate; do
+    assert_runs "$TMPDIR_TEST/umi-bismark.txt" "$rule" "the Bismark UMI route does not run $rule"
+done
+make_variant .phase3-umi.oxoflow with_umi=true umi_read_structure='8M+T 8M+T' umi_dedup_strategy=identity
+expanded_to bismark_deduplicate .phase3-umi.oxoflow "$TMPDIR_TEST/umi-dedup.shell"
+grep -q -- '--barcode --umi_mismatches \$mismatches' "$TMPDIR_TEST/umi-dedup.shell" \
+    || fail "Bismark UMI dedup does not pass --barcode/--umi_mismatches"
+grep -q '\[ "identity" = "identity" \] && mismatches=0' "$TMPDIR_TEST/umi-dedup.shell" \
+    || fail "Bismark UMI dedup does not use identity mismatches for umi_dedup_strategy = identity"
+grep -q 'with_umi needs the fgumi-fastq reads' "$TMPDIR_TEST/umi-bismark.txt" \
+    || fail "Trim Galore/FastQC has no UMI-read guard"
+expanded_to fgumi_fastq .phase3-umi.oxoflow "$TMPDIR_TEST/umi-fastq.shell"
+grep -q -- '--annotate-read-names' "$TMPDIR_TEST/umi-fastq.shell" \
+    || fail "fgumi fastq does not annotate read names for Bismark"
+grep -q -- '--read-structures 8M+T 8M+T' "$TMPDIR_TEST/umi-bismark.txt" \
+    || fail "fgumi extract does not receive the read structures"
+# bwa-mem3 route: fgumi runall then dedup + coordinate sort
+"$OXO" dry-run main.oxoflow --samples first:1 aligner=bwamem3 with_umi=true umi_read_structure='8M+T 8M+T' \
+    > "$TMPDIR_TEST/umi-b3.txt" 2>&1
+for rule in umi_check fgumi_runall fgumi_dedup_bwamem3 fgumi_sort_bwamem3; do
+    assert_runs "$TMPDIR_TEST/umi-b3.txt" "$rule" "the bwa-mem3 UMI route does not run $rule"
+done
+if grep -qE 'bwamem3_align_unsorted_cohort_S1 +\[run:' "$TMPDIR_TEST/umi-b3.txt"; then
+    fail "the bwa-mem3 UMI route still runs the plain bwa-mem3 alignment"
+fi
+make_variant .phase3-umi-b3.oxoflow aligner=bwamem3 taps=true with_umi=true umi_read_structure='8M+T 8M+T'
+expanded_to fgumi_runall .phase3-umi-b3.oxoflow "$TMPDIR_TEST/umi-runall.shell"
+grep -q -- '--meth=taps' "$TMPDIR_TEST/umi-runall.shell" \
+    || fail "fgumi runall does not select bwa-mem3 --meth=taps"
+grep -q -- '--start-from extract' "$TMPDIR_TEST/umi-runall.shell" \
+    || fail "fgumi runall does not start from extract"
+grep -q -- '--stop-after sort' "$TMPDIR_TEST/umi-runall.shell" \
+    || fail "fgumi runall does not stop after sort"
+# skip_deduplication keeps the fgumi runall BAM, coordinate-sorted
+"$OXO" dry-run main.oxoflow --samples first:1 aligner=bwamem3 with_umi=true skip_deduplication=true \
+    > "$TMPDIR_TEST/umi-b3-nodedup.txt" 2>&1
+assert_runs "$TMPDIR_TEST/umi-b3-nodedup.txt" fgumi_sort_bwamem3_nodedup "skip_deduplication + UMI does not sort the runall BAM"
+if grep -qE 'fgumi_dedup_bwamem3_cohort_S1 +\[run:' "$TMPDIR_TEST/umi-b3-nodedup.txt"; then
+    fail "skip_deduplication + UMI still runs fgumi dedup"
+fi
+# UMI validation failures (umi_check runs per sample)
+umi_check_run() {
+    local name=$1 expected=$2
+    shift 2
+    rm -rf .oxo-flow
+    if "$OXO" run main.oxoflow --samples first:1 -t umi_check with_umi=true "$@" > "$TMPDIR_TEST/umi-$name.txt" 2>&1; then
+        fail "umi_check did not reject: $name"
+    fi
+    grep -q "$expected" "$TMPDIR_TEST/umi-$name.txt" \
+        || { cat "$TMPDIR_TEST/umi-$name.txt" >&2; fail "umi_check rejection for $name does not explain: $expected"; }
+}
+umi_check_run rrbs 'would remove the start of an inline read 2 UMI' aligner=bwamem3 rrbs=true umi_read_structure='8M+T 8M+T'
+umi_check_run m 'gives sample S1 no UMI' umi_read_structure='8T 8T'
+umi_check_run count 'has 3 read structure(s)' umi_read_structure='8M+T 8M+T 4M+T'
+guard_run umistrategy 'umi_dedup_strategy must be' with_umi=true umi_dedup_strategy=bogus
+
+echo "==> Phase 3: multi-panel targeted sequencing (manifest)"
+"$OXO" dry-run main.oxoflow --samples first:1 run_targeted_sequencing=true \
+    target_panels_manifest=test/fixtures/refs/panels.tsv collecthsmetrics=true run_methylation_summary=true \
+    > "$TMPDIR_TEST/panels.txt" 2>&1
+for rule in widen_targets_cpg_panels filter_bedgraph_panels filter_cov_panels picard_collecthsmetrics_panels \
+    target_panels_multiqc_config targeted_panels_methylation_summary; do
+    assert_runs "$TMPDIR_TEST/panels.txt" "$rule" "the multi-panel branch does not run $rule"
+done
+if grep -qE 'widen_targets_cpg_cohort_S1 +\[run:' "$TMPDIR_TEST/panels.txt"; then
+    fail "the multi-panel branch still runs the single-panel widen rule"
+fi
+if grep -qE 'picard_collecthsmetrics_cohort_S1 +\[run:' "$TMPDIR_TEST/panels.txt"; then
+    fail "the multi-panel branch still runs the single-panel HsMetrics rule"
+fi
+make_variant .phase3-panels.oxoflow run_targeted_sequencing=true target_panels_manifest=test/fixtures/refs/panels.tsv collecthsmetrics=true run_methylation_summary=true
+expanded_to filter_cov_panels .phase3-panels.oxoflow "$TMPDIR_TEST/panels-cov.shell"
+grep -q 'panels/widened/\$panel.widened.bed' "$TMPDIR_TEST/panels-cov.shell" \
+    || fail "the per-panel coverage filter does not use the widened BED"
+grep -q '\.\$panel\.targeted\.cov' "$TMPDIR_TEST/panels-cov.shell" \
+    || fail "the per-panel coverage filter does not use the panel label"
+expanded_to picard_collecthsmetrics_panels .phase3-panels.oxoflow "$TMPDIR_TEST/panels-picard.shell"
+grep -q '\.\$panel\.CollectHsMetrics\.coverage_metrics' "$TMPDIR_TEST/panels-picard.shell" \
+    || fail "per-panel CollectHsMetrics does not use the upstream <sample>.<panel> name"
+expanded_to target_panels_multiqc_config .phase3-panels.oxoflow "$TMPDIR_TEST/panels-mqc.shell"
+grep -q 'picard_hsmetrics_%s' "$TMPDIR_TEST/panels-mqc.shell" \
+    || fail "the generated MultiQC config has no per-panel anchors"
+expanded_to targeted_panels_methylation_summary .phase3-panels.oxoflow "$TMPDIR_TEST/panels-summary.shell"
+grep -q -- '-l \$panel -H' "$TMPDIR_TEST/panels-summary.shell" \
+    || fail "the per-panel summary does not use the methylation_summary -l label"
+# manifest validation: duplicates, missing/empty BEDs, mixed modes
+printf 'panel\tbed\npanel_a\ttest/fixtures/refs/panel_a.bed\npanel_a\ttest/fixtures/refs/panel_b.bed\n' > "$TMPDIR_TEST/dup.tsv"
+printf 'panel\tbed\npanel_a\ttest/fixtures/refs/does-not-exist.bed\n' > "$TMPDIR_TEST/missing.tsv"
+: > "$TMPDIR_TEST/empty.bed"
+printf 'panel\tbed\npanel_a\t%s\n' "$TMPDIR_TEST/empty.bed" > "$TMPDIR_TEST/empty.tsv"
+printf 'panel\tbed\n' > "$TMPDIR_TEST/no-rows.tsv"
+for bad in "dup:$TMPDIR_TEST/dup.tsv" "missing:$TMPDIR_TEST/missing.tsv" "empty:$TMPDIR_TEST/empty.tsv" "norows:$TMPDIR_TEST/no-rows.tsv"; do
+    name=${bad%%:*}; path=${bad#*:}
+    guard_run "panel-$name" 'target_panels_manifest' run_targeted_sequencing=true "target_panels_manifest=$path"
+done
+guard_run panelboth 'mutually exclusive' run_targeted_sequencing=true \
+    target_regions_file=test/fixtures/refs/targets.bed target_panels_manifest=test/fixtures/refs/panels.tsv
+guard_run panelnoflag 'requires run_targeted_sequencing' target_panels_manifest=test/fixtures/refs/panels.tsv
+# single-panel rastair 2 targeted summary (the genome-wide summary is skipped)
+"$OXO" dry-run main.oxoflow --samples first:1 aligner=bwamem3 taps=true \
+    taps_caller=rastair2 accept_rastair2_license=true run_targeted_sequencing=true \
+    target_regions_file=test/fixtures/refs/targets.bed run_methylation_summary=true \
+    > "$TMPDIR_TEST/panel-r2.txt" 2>&1
+assert_runs "$TMPDIR_TEST/panel-r2.txt" targeted_methylation_summary_rastair2 \
+    "the single-panel rastair 2 targeted summary does not run"
+if grep -qE 'methylation_summary_cohort_S1 +\[run:' "$TMPDIR_TEST/panel-r2.txt"; then
+    fail "the rastair 2 route still runs the genome-wide methylation summary"
+fi
+
+echo "==> Phase 3: --unmapped publication"
+"$OXO" dry-run main.oxoflow --samples first:1 unmapped=true > "$TMPDIR_TEST/unmapped.txt" 2>&1
+assert_runs "$TMPDIR_TEST/unmapped.txt" bismark_unmapped "unmapped=true does not publish the unmapped FASTQs"
+grep -q 'S1_1_val_1.fq.gz_unmapped_reads_1.fq.gz' "$TMPDIR_TEST/unmapped.txt" \
+    || fail "the unmapped FASTQ 1 is not declared"
+grep -q 'S1_2_val_2.fq.gz_unmapped_reads_2.fq.gz' "$TMPDIR_TEST/unmapped.txt" \
+    || fail "the unmapped FASTQ 2 is not declared"
+if grep -qE 'bismark_unmapped_cohort_S1 +\[run:' "$TMPDIR_TEST/default.txt"; then
+    fail "the default run publishes unmapped FASTQs without --unmapped"
+fi
+
+echo "==> Phase 3: skip_deduplication/rrbs canonical staging"
+"$OXO" dry-run main.oxoflow --samples first:1 skip_deduplication=true > "$TMPDIR_TEST/skipdedup.txt" 2>&1
+assert_runs "$TMPDIR_TEST/skipdedup.txt" bismark_stage_skipdedup "skip_deduplication does not stage the Bismark alignment BAM"
+assert_runs "$TMPDIR_TEST/skipdedup.txt" bismark_methylationextractor "skip_deduplication leaves the extractor without its BAM"
+if grep -qE 'bismark_deduplicate_cohort_S1 +\[run:' "$TMPDIR_TEST/skipdedup.txt"; then
+    fail "skip_deduplication still runs deduplicate_bismark"
+fi
+"$OXO" dry-run main.oxoflow --samples first:1 aligner=bwameth rrbs=true > "$TMPDIR_TEST/rrbs-bwameth.txt" 2>&1
+assert_runs "$TMPDIR_TEST/rrbs-bwameth.txt" bwa_stage_skipdedup "rrbs does not stage the bwameth alignment BAM"
+if grep -qE 'picard_markduplicates_cohort_S1 +\[run:' "$TMPDIR_TEST/rrbs-bwameth.txt"; then
+    fail "rrbs still runs Picard MarkDuplicates on bwameth"
+fi
+# with UMIs, rrbs keeps deduplication (upstream: the UMI makes the reads unique)
+"$OXO" dry-run main.oxoflow --samples first:1 rrbs=true with_umi=true umi_read_structure='8M+T 8M+T' > "$TMPDIR_TEST/rrbs-umi.txt" 2>&1
+assert_runs "$TMPDIR_TEST/rrbs-umi.txt" bismark_deduplicate "rrbs + UMI does not deduplicate with the barcode"
+if grep -qE 'bismark_stage_skipdedup_cohort_S1 +\[run:' "$TMPDIR_TEST/rrbs-umi.txt"; then
+    fail "rrbs + UMI still stages the skipped-dedup BAM"
+fi
+
+echo "==> Phase 3: rastair 0.8 single-end warning"
+expanded_to rastair_call_bwamem3 main.oxoflow "$TMPDIR_TEST/rastair-se.shell"
+grep -q 'only calls properly paired reads' "$TMPDIR_TEST/rastair-se.shell" \
+    || fail "rastair 0.8 call has no single-end warning"
+grep -q 'Use --taps_caller rastair2 for single-end TAPS data' "$TMPDIR_TEST/rastair-se.shell" \
+    || fail "the rastair 0.8 single-end warning does not name the alternative"
+
+echo "==> Phase 3: NOMe GpC audit"
+make_variant .phase3-nome.oxoflow nomeseq=true cytosine_report=true
+expanded_to bismark_methylationextractor .phase3-nome.oxoflow "$TMPDIR_TEST/nome-extract.shell"
+grep -q -- '--CX' "$TMPDIR_TEST/nome-extract.shell" \
+    || fail "NOMe extraction does not pass --CX"
+expanded_to bismark_coverage2cytosine_nomeseq .phase3-nome.oxoflow "$TMPDIR_TEST/nome-cov.shell"
+grep -q -- '--nome-seq' "$TMPDIR_TEST/nome-cov.shell" \
+    || fail "NOMe coverage2cytosine does not pass --nome-seq"
+grep -q 'NOMe.CpG' "$TMPDIR_TEST/nome-cov.shell" \
+    || fail "NOMe coverage2cytosine does not produce the NOMe.CpG files"
+
 echo "==> absolute fasta and out_dir paths"
 FASTA_ABS="$PWD/test/fixtures/refs/genome.fa"
 OUT_ABS="$PWD/abs-results"
@@ -544,7 +874,7 @@ else
     sed -e 's|^# metadata_file = "metadata/samples.tsv"|metadata_file = "metadata/samples.tsv"|' \
         -e 's/^single_end_mode = false$/single_end_mode = true/' \
         main.oxoflow > .se-tmp.oxoflow
-    trap 'rm -f .se-tmp.oxoflow; rm -rf "$TMPDIR_TEST"' EXIT
+    trap 'rm -f .phase2-*.oxoflow .phase3-*.oxoflow .se-tmp.oxoflow; rm -rf "$TMPDIR_TEST"' EXIT
     "$OXO" dry-run .se-tmp.oxoflow --samples @test/fixtures/samples_se.tsv > "$TMPDIR_TEST/sedry.txt" 2>&1
     grep -qE "would (run|execute)" "$TMPDIR_TEST/sedry.txt"
     # the single-end chain runs for S3 ...
@@ -575,5 +905,625 @@ else
         fail "single-end sample still runs the paired-end Bismark 5-Base alignment"
     fi
 fi
+
+echo "==> review MEDIUM 7: every Phase 3 branch expands to non-empty, valid bash"
+cp main.oxoflow .phase3-check-default.oxoflow
+make_variant .phase3-check-bis5.oxoflow aligner=bismark taps=true
+make_variant .phase3-check-bwameth.oxoflow aligner=bwameth all_contexts=true with_umi=true skip_deduplication=true umi_read_structure='8M+T 8M+T'
+make_variant .phase3-check-bwamem.oxoflow aligner=bwamem with_umi=true umi_read_structure='8M+T 8M+T'
+make_variant .phase3-check-rrbs.oxoflow aligner=bwameth rrbs=true
+make_variant .phase3-check-skipdedup.oxoflow skip_deduplication=true
+make_variant .phase3-check-umi.oxoflow with_umi=true umi_read_structure='8M+T 8M+T'
+make_variant .phase3-check-umi-b3.oxoflow aligner=bwamem3 taps=true with_umi=true umi_read_structure='8M+T 8M+T'
+make_variant .phase3-check-umi-b3n.oxoflow aligner=bwamem3 taps=true with_umi=true skip_deduplication=true umi_read_structure='8M+T 8M+T'
+make_variant .phase3-check-sieve.oxoflow aligner=bwamem3 taps=true taps_caller=rastair2 accept_rastair2_license=true \
+    run_methylsieve=true run_targeted_sequencing=true target_regions_file=test/fixtures/refs/targets.bed \
+    collecthsmetrics=true run_riker=true run_methurator=true run_methylation_summary=true
+make_variant .phase3-check-panels.oxoflow aligner=bwamem3 taps=true taps_caller=rastair2 accept_rastair2_license=true \
+    run_targeted_sequencing=true target_panels_manifest=test/fixtures/refs/panels.tsv collecthsmetrics=true \
+    run_methylation_summary=true run_riker=true run_methurator=true run_methylsieve=true
+make_variant .phase3-check-control.oxoflow run_methylation_summary=true \
+    control_fasta=test/fixtures/refs/controls.fa control_contigs=chr1
+make_variant .phase3-check-unmapped.oxoflow unmapped=true
+make_se_variant .phase3-check-se.oxoflow aligner=bismark skip_deduplication=true unmapped=true \
+    run_targeted_sequencing=true target_regions_file=test/fixtures/refs/targets.bed run_riker=true collecthsmetrics=true
+make_se_variant .phase3-check-se-umi.oxoflow aligner=bismark with_umi=true umi_read_structure='8M+T'
+for variant in default bis5 bwameth bwamem rrbs skipdedup umi umi-b3 umi-b3n sieve panels control unmapped se se-umi; do
+    "$OXO" debug ".phase3-check-$variant.oxoflow" > "$TMPDIR_TEST/check-$variant.debug" 2>&1 \
+        || fail "debug failed for the $variant branch variant"
+done
+python3 -I test/check_expanded_shells.py "$TMPDIR_TEST"/check-*.debug \
+    || fail "a Phase 3 rule has no non-empty, syntactically valid expanded shell"
+
+echo "==> review HIGH 1: UMI + skip_trimming aligns the fgumi-stripped reads"
+make_variant .phase3-reg-umi-skip.oxoflow with_umi=true skip_trimming=true \
+    umi_read_structure='8M+T 8M+T' combined_index=false
+"$OXO" dry-run .phase3-reg-umi-skip.oxoflow --samples first:1 > "$TMPDIR_TEST/reg-h1-plan.txt" 2>&1
+for rule in umi_check fgumi_extract fgumi_fastq; do
+    assert_runs "$TMPDIR_TEST/reg-h1-plan.txt" "$rule" "UMI + skip_trimming does not run $rule"
+done
+for aligner in bwameth bwamem; do
+    make_variant ".phase3-reg-umi-skip-$aligner.oxoflow" aligner="$aligner" with_umi=true \
+        skip_trimming=true umi_read_structure='8M+T 8M+T'
+    "$OXO" dry-run ".phase3-reg-umi-skip-$aligner.oxoflow" --samples first:1 \
+        > "$TMPDIR_TEST/reg-h1-$aligner.txt" 2>&1
+    assert_runs "$TMPDIR_TEST/reg-h1-$aligner.txt" fgumi_fastq \
+        "UMI + skip_trimming on $aligner does not run fgumi_fastq"
+done
+expanded_instance bismark_align bismark_align_cohort_S1 .phase3-reg-umi-skip.oxoflow "$TMPDIR_TEST/reg-h1.sh"
+SB="$TMPDIR_TEST/reg-h1-sb"
+mkdir -p "$SB/refs/BismarkIndex" "$SB/results/fgumi" "$SB/results/trimgalore" \
+    "$SB/results/bismark/alignments/logs" "$SB/test/fixtures/raw" "$SB/stubs"
+: > "$SB/results/fgumi/S1.umi_extract_1.fastq.gz"
+: > "$SB/results/fgumi/S1.umi_extract_2.fastq.gz"
+: > "$SB/test/fixtures/raw/S1_R1.fastq.gz"
+: > "$SB/test/fixtures/raw/S1_R2.fastq.gz"
+make_stub "$SB/stubs/bismark" <<'STUB'
+#!/usr/bin/env bash
+printf '%s\n' "$*" >> "$STUB_LOG"
+touch S1_1_val_1_bismark_bt2_pe.bam S1_1_val_1_bismark_bt2_PE_report.txt
+STUB
+( cd "$SB" && PATH="$SB/stubs:$PATH" STUB_LOG="$SB/bismark.log" bash "$TMPDIR_TEST/reg-h1.sh" ) \
+    > "$TMPDIR_TEST/reg-h1-run.txt" 2>&1 \
+    || { cat "$TMPDIR_TEST/reg-h1-run.txt" >&2; fail "the UMI + skip_trimming Bismark shell failed"; }
+[ "$(readlink "$SB/S1_1_val_1.fq.gz")" = "results/fgumi/S1.umi_extract_1.fastq.gz" ] \
+    || fail "UMI + skip_trimming stages R1 from the raw pair, not the fgumi FASTQ"
+[ "$(readlink "$SB/S1_2_val_2.fq.gz")" = "results/fgumi/S1.umi_extract_2.fastq.gz" ] \
+    || fail "UMI + skip_trimming stages R2 from the raw pair, not the fgumi FASTQ"
+grep -q -- '-1 S1_1_val_1.fq.gz -2 S1_2_val_2.fq.gz' "$SB/bismark.log" \
+    || fail "Bismark is not invoked on the fgumi-stripped staged reads"
+
+# bwameth and bwa-mem must use the same fgumi fallbacks (indices 7/8 for the
+# pair, 9 for the single-end read) and bwa-mem must emit a real BAM.
+for aligner in bwameth bwamem; do
+    if [ "$aligner" = bwameth ]; then
+        rule=bwameth_align
+        tool=bwameth.py
+    else
+        rule=bwa_mem
+        tool=bwa
+    fi
+    expanded_instance "$rule" "${rule}_cohort_S1" \
+        ".phase3-reg-umi-skip-$aligner.oxoflow" "$TMPDIR_TEST/reg-h1-$aligner.sh"
+    SB="$TMPDIR_TEST/reg-h1-$aligner-sb"
+    mkdir -p "$SB/results/fgumi" "$SB/results/trimgalore" "$SB/results/$aligner/alignments" \
+        "$SB/test/fixtures/raw" "$SB/test/fixtures/refs" "$SB/stubs"
+    : > "$SB/results/fgumi/S1.umi_extract_1.fastq.gz"
+    : > "$SB/results/fgumi/S1.umi_extract_2.fastq.gz"
+    : > "$SB/test/fixtures/raw/S1_R1.fastq.gz"
+    : > "$SB/test/fixtures/raw/S1_R2.fastq.gz"
+    : > "$SB/test/fixtures/refs/genome.fa"
+    if [ "$aligner" = bwameth ]; then
+        mkdir -p "$SB/refs/BwamethIndex"
+        : > "$SB/refs/BwamethIndex/genome.fa"
+    else
+        mkdir -p "$SB/refs/BwaMemIndex"
+        : > "$SB/refs/BwaMemIndex/genome.amb"
+    fi
+    make_stub "$SB/stubs/$tool" <<'STUB'
+#!/usr/bin/env bash
+printf '%s
+' "$*" >> "$STUB_LOG"
+printf '@HD\tVN:1.6\n@SQ\tSN:chr1\tLN:1000\nr1\t0\tchr1\t1\t60\t10M\t*\t0\t0\tACGTACGTAC\t**********\n'
+STUB
+    make_stub "$SB/stubs/samtools" <<'STUB'
+#!/usr/bin/env bash
+printf 'samtools %s\n' "$*" >> "$STUB_LOG"
+if [ "$1" = view ] || [ "$1" = sort ]; then
+    out=""
+    args=("$@")
+    for ((i = 0; i < ${#args[@]}; i++)); do
+        [ "${args[$i]}" = "-o" ] && out=${args[$((i + 1))]}
+    done
+    cat > /dev/null
+    [ -n "$out" ] && printf 'BAM\001' > "$out"
+fi
+STUB
+    ( cd "$SB" && PATH="$SB/stubs:$PATH" STUB_LOG="$SB/calls.log" \
+        bash "$TMPDIR_TEST/reg-h1-$aligner.sh" ) > "$TMPDIR_TEST/reg-h1-$aligner-run.txt" 2>&1 \
+        || { cat "$TMPDIR_TEST/reg-h1-$aligner-run.txt" >&2; fail "the UMI + skip_trimming $aligner shell failed"; }
+    grep -q 'results/fgumi/S1.umi_extract_1.fastq.gz' "$SB/calls.log" \
+        || fail "UMI + skip_trimming $aligner does not align the fgumi R1"
+    grep -q 'results/fgumi/S1.umi_extract_2.fastq.gz' "$SB/calls.log" \
+        || fail "UMI + skip_trimming $aligner does not align the fgumi R2"
+    [ "$(od -An -t x1 -N4 "$SB/results/$aligner/alignments/S1.bam" | tr -d ' \n')" = "42414d01" ] \
+        || fail "the UMI + skip_trimming $aligner output is not a BAM"
+done
+
+echo "==> review HIGH 2: the bwa-mem UMI route leaves alignments in input order"
+make_variant .phase3-reg-bwamem-umi.oxoflow aligner=bwamem with_umi=true umi_read_structure='8M+T 8M+T'
+make_variant .phase3-reg-bwamem.oxoflow aligner=bwamem
+expanded_instance bwa_mem bwa_mem_cohort_S1 .phase3-reg-bwamem-umi.oxoflow "$TMPDIR_TEST/reg-h2-umi.sh"
+expanded_instance bwa_mem bwa_mem_cohort_S1 .phase3-reg-bwamem.oxoflow "$TMPDIR_TEST/reg-h2-plain.sh"
+for mode in umi plain; do
+    SB="$TMPDIR_TEST/reg-h2-$mode"
+    mkdir -p "$SB/refs/BwaMemIndex" "$SB/results/trimgalore" "$SB/results/bwamem/alignments" "$SB/stubs"
+    : > "$SB/refs/BwaMemIndex/genome.amb"
+    : > "$SB/results/trimgalore/S1_1_val_1.fq.gz"
+    : > "$SB/results/trimgalore/S1_2_val_2.fq.gz"
+    make_stub "$SB/stubs/bwa" <<'STUB'
+#!/usr/bin/env bash
+printf 'bwa %s\n' "$*" >> "$STUB_LOG"
+printf '@HD\tVN:1.6\n@SQ\tSN:chr1\tLN:1000\nr1\t0\tchr1\t1\t60\t10M\t*\t0\t0\tACGTACGTAC\t**********\n'
+STUB
+    make_stub "$SB/stubs/samtools" <<'STUB'
+#!/usr/bin/env bash
+printf 'samtools %s\n' "$*" >> "$STUB_LOG"
+if [ "$1" = view ] || [ "$1" = sort ]; then
+    out=""
+    args=("$@")
+    for ((i = 0; i < ${#args[@]}; i++)); do
+        [ "${args[$i]}" = "-o" ] && out=${args[$((i + 1))]}
+    done
+    cat > /dev/null
+    [ -n "$out" ] && printf 'BAM\001' > "$out"
+fi
+STUB
+    ( cd "$SB" && PATH="$SB/stubs:$PATH" STUB_LOG="$SB/calls.log" bash "$TMPDIR_TEST/reg-h2-$mode.sh" ) \
+        > "$TMPDIR_TEST/reg-h2-$mode.txt" 2>&1 \
+        || { cat "$TMPDIR_TEST/reg-h2-$mode.txt" >&2; fail "the bwa-mem $mode shell failed"; }
+done
+grep -q '^bwa ' "$TMPDIR_TEST/reg-h2-umi/calls.log" || fail "the bwa-mem UMI route did not run bwa"
+if grep -q '^samtools sort ' "$TMPDIR_TEST/reg-h2-umi/calls.log"; then
+    fail "the bwa-mem UMI route coordinate-sorts before fgumi zipper"
+fi
+grep -q '^samtools view ' "$TMPDIR_TEST/reg-h2-umi/calls.log" \
+    || fail "the bwa-mem UMI route does not emit BAM through samtools view"
+[ "$(od -An -t x1 -N4 "$TMPDIR_TEST/reg-h2-umi/results/bwamem/alignments/S1.bam" | tr -d ' \n')" = "42414d01" ] \
+    || fail "the bwa-mem UMI route writes SAM text, not a BAM"
+if ! grep -q '^samtools sort ' "$TMPDIR_TEST/reg-h2-plain/calls.log"; then
+    fail "the non-UMI bwa-mem route no longer sorts its alignment"
+fi
+
+echo "==> review HIGH 3: UMI + skip_deduplication still stages the bwameth BAM"
+make_variant .phase3-reg-umi-skipdedup.oxoflow aligner=bwameth with_umi=true \
+    skip_deduplication=true umi_read_structure='8M+T 8M+T'
+"$OXO" dry-run .phase3-reg-umi-skipdedup.oxoflow --samples first:1 \
+    > "$TMPDIR_TEST/reg-h3-plan.txt" 2>&1
+for rule in bwa_stage_skipdedup methyldackel_extract methyldackel_mbias; do
+    assert_runs "$TMPDIR_TEST/reg-h3-plan.txt" "$rule" \
+        "UMI + skip_deduplication prunes $rule"
+done
+if grep -qE 'picard_markduplicates_cohort_S1 +\[run:' "$TMPDIR_TEST/reg-h3-plan.txt"; then
+    fail "UMI + skip_deduplication still runs Picard MarkDuplicates"
+fi
+expanded_instance bwa_stage_skipdedup bwa_stage_skipdedup_cohort_S1 \
+    .phase3-reg-umi-skipdedup.oxoflow "$TMPDIR_TEST/reg-h3.sh"
+SB="$TMPDIR_TEST/reg-h3-sb"
+mkdir -p "$SB/results/bwameth/alignments"
+: > "$SB/results/bwameth/alignments/S1.sorted.bam"
+: > "$SB/results/bwameth/alignments/S1.sorted.bam.bai"
+( cd "$SB" && bash "$TMPDIR_TEST/reg-h3.sh" ) > "$TMPDIR_TEST/reg-h3-run.txt" 2>&1 \
+    || { cat "$TMPDIR_TEST/reg-h3-run.txt" >&2; fail "the UMI + skip_deduplication staging shell failed"; }
+[ -L "$SB/results/bwameth/deduplicated/S1.markdup.sorted.bam" ] \
+    || fail "UMI + skip_deduplication does not publish the canonical markdup BAM"
+[ -L "$SB/results/bwameth/deduplicated/S1.markdup.sorted.bam.bai" ] \
+    || fail "UMI + skip_deduplication does not publish the canonical markdup BAI"
+
+echo "==> review HIGH 4: riker tolerates the absent hybcap per-target table"
+make_variant .phase3-reg-riker.oxoflow run_riker=true run_targeted_sequencing=true \
+    target_regions_file=test/fixtures/refs/targets.bed
+expanded_instance riker_multi riker_multi_cohort_S1 .phase3-reg-riker.oxoflow "$TMPDIR_TEST/reg-h4.sh"
+SB="$TMPDIR_TEST/reg-h4-sb"
+mkdir -p "$SB/refs/FastaRef" "$SB/results/bismark/deduplicated" "$SB/results/riker" "$SB/stubs"
+: > "$SB/refs/FastaRef/reference.fa"
+: > "$SB/results/bismark/deduplicated/S1.deduplicated.sorted.bam"
+make_stub "$SB/stubs/riker" <<'STUB'
+#!/usr/bin/env bash
+printf 'riker %s\n' "$*" >> "$STUB_LOG"
+for out in alignment-metrics base-distribution-by-cycle mean-quality-by-cycle \
+           quality-score-distribution gcbias-detail gcbias-summary \
+           isize-histogram isize-metrics wgs-metrics wgs-coverage; do
+    printf 'x\n' > "S1.$out.txt"
+done
+printf 'x\n' > S1.hybcap-metrics.txt
+# riker 0.5.0 writes no per-target table for BED3 targets: absent on purpose.
+STUB
+( cd "$SB" && PATH="$SB/stubs:$PATH" STUB_LOG="$SB/calls.log" bash "$TMPDIR_TEST/reg-h4.sh" ) \
+    > "$TMPDIR_TEST/reg-h4-run.txt" 2>&1 \
+    || { cat "$TMPDIR_TEST/reg-h4-run.txt" >&2; fail "riker + targeted failed on the absent hybcap per-target file"; }
+for out in alignment-metrics base-distribution-by-cycle mean-quality-by-cycle \
+           quality-score-distribution gcbias-detail gcbias-summary \
+           isize-histogram isize-metrics wgs-metrics wgs-coverage hybcap-metrics; do
+    [ -f "$SB/results/riker/S1.$out.txt" ] \
+        || fail "riker + targeted did not publish S1.$out.txt"
+done
+[ ! -e "$SB/results/riker/S1.hybcap-per-target.txt" ] \
+    || fail "the optional hybcap per-target table unexpectedly exists"
+grep -q -- '--hybcap::targets' "$SB/calls.log" \
+    || fail "riker did not receive the target BED for hybcap metrics"
+
+echo "==> review MEDIUM: absolute out_dir keeps staged input paths absolute"
+ABS_OUT="$TMPDIR_TEST/abs-out"
+make_variant .phase3-reg-abs-sieve.oxoflow aligner=bwamem3 taps=true run_methylsieve=true \
+    "out_dir=$ABS_OUT"
+expanded_instance methylsieve methylsieve_cohort_S1 .phase3-reg-abs-sieve.oxoflow \
+    "$TMPDIR_TEST/reg-abs-sieve.sh"
+SB="$TMPDIR_TEST/reg-abs-sieve-sb"
+mkdir -p "$SB/refs/FastaRef" "$ABS_OUT/methylsieve/collate" "$SB/stubs" "$SB/bin"
+cp -R bin/. "$SB/bin/"
+: > "$SB/refs/FastaRef/reference.fa"
+: > "$SB/refs/FastaRef/reference.fa.fai"
+: > "$ABS_OUT/methylsieve/collate/S1.collated.bam"
+make_stub "$SB/stubs/methylsieve" <<'STUB'
+#!/usr/bin/env bash
+printf '%s\n' "$*" >> "$STUB_LOG"
+in=""; ref=""
+args=("$@")
+for ((i = 0; i < ${#args[@]}; i++)); do
+    [ "${args[$i]}" = "--input" ] && in=${args[$((i + 1))]}
+    [ "${args[$i]}" = "--reference" ] && ref=${args[$((i + 1))]}
+done
+[ -f "$in" ] || { echo "methylsieve input does not exist: $in" >&2; exit 1; }
+[ -f "$ref" ] || { echo "methylsieve reference does not exist: $ref" >&2; exit 1; }
+printf 'x\n' > S1.masked.bam
+printf 'x\n' > S1.summary.tsv
+printf 'x\n' > S1.methylsieve_mqc.tsv
+STUB
+( cd "$SB" && PATH="$SB/stubs:$PATH" STUB_LOG="$SB/calls.log" bash "$TMPDIR_TEST/reg-abs-sieve.sh" ) \
+    > "$TMPDIR_TEST/reg-abs-sieve.log" 2>&1 \
+    || { cat "$TMPDIR_TEST/reg-abs-sieve.log" >&2; fail "methylsieve failed with an absolute out_dir"; }
+[ -f "$ABS_OUT/methylsieve/S1/S1.summary.tsv" ] \
+    || fail "methylsieve did not publish metrics under an absolute out_dir"
+grep -q -- "$ABS_OUT/methylsieve/collate/S1.collated.bam" "$SB/calls.log" \
+    || fail "methylsieve did not receive the absolute input path"
+
+ABS_PLOT="$TMPDIR_TEST/abs-plot"
+make_variant .phase3-reg-abs-methurator.oxoflow run_methurator=true "out_dir=$ABS_PLOT"
+expanded_instance methurator_plot methurator_plot_cohort_S1 \
+    .phase3-reg-abs-methurator.oxoflow "$TMPDIR_TEST/reg-abs-methurator.sh"
+SB="$TMPDIR_TEST/reg-abs-methurator-sb"
+mkdir -p "$SB/stubs" "$ABS_PLOT/methurator/summaries"
+printf 'x\n' > "$ABS_PLOT/methurator/summaries/S1.yml"
+make_stub "$SB/stubs/methurator" <<'STUB'
+#!/usr/bin/env bash
+printf '%s\n' "$*" >> "$STUB_LOG"
+summary=""
+args=("$@")
+for ((i = 0; i < ${#args[@]}; i++)); do
+    [ "${args[$i]}" = "--summary" ] && summary=${args[$((i + 1))]}
+done
+[ -f "$summary" ] || { echo "methurator summary does not exist: $summary" >&2; exit 1; }
+mkdir -p plots
+printf '<html>\n' > plots/S1.html
+STUB
+( cd "$SB" && PATH="$SB/stubs:$PATH" STUB_LOG="$SB/calls.log" bash "$TMPDIR_TEST/reg-abs-methurator.sh" ) \
+    > "$TMPDIR_TEST/reg-abs-methurator.log" 2>&1 \
+    || { cat "$TMPDIR_TEST/reg-abs-methurator.log" >&2; fail "methurator plot failed with an absolute out_dir"; }
+[ -f "$ABS_PLOT/methurator/plots/S1/S1.html" ] \
+    || fail "methurator plot did not publish its report under an absolute out_dir"
+grep -q -- "$ABS_PLOT/methurator/summaries/S1.yml" "$SB/calls.log" \
+    || fail "methurator plot did not receive the absolute summary path"
+
+echo "==> review HIGH 5: multi-panel MethylDackel files keep their context names"
+make_variant .phase3-reg-panels.oxoflow aligner=bwameth all_contexts=true \
+    run_targeted_sequencing=true target_panels_manifest=test/fixtures/refs/panels.tsv \
+    run_methylation_summary=true
+expanded_instance filter_bedgraph_panels filter_bedgraph_panels_cohort_S1 \
+    .phase3-reg-panels.oxoflow "$TMPDIR_TEST/reg-h5.sh"
+SB="$TMPDIR_TEST/reg-h5-sb"
+mkdir -p "$SB/results/methyldackel" "$SB/results/targeted/panels/widened" "$SB/stubs" \
+    "$SB/test/fixtures/refs"
+cp test/fixtures/refs/panels.tsv test/fixtures/refs/panel_a.bed test/fixtures/refs/panel_b.bed \
+    "$SB/test/fixtures/refs/"
+for ctx in CpG CHG CHH; do
+    printf 'chr1\t500\t501\t50\t1\t1\n' > "$SB/results/methyldackel/S1.markdup.sorted_$ctx.bedGraph"
+done
+mkdir -p "$SB/results/bismark/methylation_calls/bedGraph"
+printf 'chr1\t500\t501\t50\t1\t1\n' \
+    | gzip > "$SB/results/bismark/methylation_calls/bedGraph/S1_1_val_1_bismark_bt2_pe.deduplicated.bedGraph.gz"
+: > "$SB/results/targeted/panels/widened/panel_a.widened.bed"
+: > "$SB/results/targeted/panels/widened/panel_b.widened.bed"
+make_stub "$SB/stubs/bedtools" <<'STUB'
+#!/usr/bin/env bash
+a=""
+prev=""
+for arg in "$@"; do
+    [ "$prev" = "-a" ] && a=$arg
+    prev=$arg
+done
+if [ "$a" = stdin ]; then cat; else cat "$a"; fi
+STUB
+( cd "$SB" && PATH="$SB/stubs:$PATH" bash "$TMPDIR_TEST/reg-h5.sh" ) \
+    > "$TMPDIR_TEST/reg-h5-run.txt" 2>&1 \
+    || { cat "$TMPDIR_TEST/reg-h5-run.txt" >&2; fail "the multi-panel bedGraph filter failed"; }
+PANEL_OUT="$SB/results/targeted/panels/bedgraph/S1"
+for ctx in CpG CHG CHH; do
+    [ -f "$PANEL_OUT/S1.markdup.sorted_$ctx.panel_a.targeted.bedGraph" ] \
+        || fail "the panel filter does not name the $ctx file <base>.<panel>.targeted.bedGraph"
+done
+if ls "$PANEL_OUT"/S1.markdup.sorted_*.bedGraph.panel_a.targeted.bedGraph > /dev/null 2>&1; then
+    fail "the panel filter keeps the MethylDackel .bedGraph extension in the prefix"
+fi
+[ -f "$PANEL_OUT/S1_1_val_1_bismark_bt2_pe.deduplicated.bedGraph.panel_a.targeted.bedGraph" ] \
+    || fail "a gzipped Bismark bedGraph does not keep the upstream .bedGraph prefix"
+( cd "$SB" && "$REPO_ROOT/bin/methylation_summary.sh" -f bedgraph -n methyldackel -l panel_a -- S1 \
+    results/targeted/panels/bedgraph/S1/*.panel_a.targeted.bedGraph ) > /dev/null 2>&1 \
+    || fail "the methylation summary cannot read the filtered panel files from the sandbox"
+awk -F '\t' '$1 == "S1" && $3 == 2 && $5 != "" && $6 != "" { ok = 1 } END { exit ok ? 0 : 1 }' \
+    "$SB/S1.methyldackel_panel_a_generalstats_mqc.tsv" \
+    || fail "CHG/CHH panel calls are summarised as CpG (CpG sites should be 2, CHG/CHH non-empty)"
+
+echo "==> review HIGH 6: two samples cannot steal each other's summary scratch files"
+expanded_instance methylation_summary methylation_summary_cohort_S1 main.oxoflow "$TMPDIR_TEST/reg-h6-s1.sh"
+expanded_instance methylation_summary methylation_summary_cohort_S2 main.oxoflow "$TMPDIR_TEST/reg-h6-s2.sh"
+SB="$TMPDIR_TEST/reg-h6-sb"
+mkdir -p "$SB/bin" "$SB/results/bismark/methylation_calls/methylation_coverage" \
+    "$SB/results/methylation_summary"
+cp -R bin/. "$SB/bin/"
+for sample in S1 S2; do
+    { printf 'chr1\t500\t501\t50\t1\t1\n'; printf 'chr1\t600\t601\t100\t2\t0\n'; } \
+        | gzip > "$SB/results/bismark/methylation_calls/methylation_coverage/${sample}_1_val_1_bismark_bt2_pe.deduplicated.bismark.cov.gz"
+done
+( cd "$SB" && OXO_TEST_SUMMARY_SLEEP=2 bash "$TMPDIR_TEST/reg-h6-s1.sh" ) \
+    > "$TMPDIR_TEST/reg-h6-s1.log" 2>&1 &
+H6_PID1=$!
+( cd "$SB" && OXO_TEST_SUMMARY_SLEEP=2 bash "$TMPDIR_TEST/reg-h6-s2.sh" ) \
+    > "$TMPDIR_TEST/reg-h6-s2.log" 2>&1 &
+H6_PID2=$!
+H6_RC=0
+wait "$H6_PID1" || H6_RC=1
+wait "$H6_PID2" || H6_RC=1
+if [ "$H6_RC" -ne 0 ]; then
+    cat "$TMPDIR_TEST/reg-h6-s1.log" "$TMPDIR_TEST/reg-h6-s2.log" >&2
+    fail "concurrent per-sample methylation summaries failed"
+fi
+for sample in S1 S2; do
+    [ -f "$SB/results/methylation_summary/$sample/$sample.bismark_generalstats_mqc.tsv" ] \
+        || fail "concurrent summaries lost $sample's MultiQC table"
+    [ -f "$SB/results/methylation_summary/$sample/$sample.bismark_beta_hist_mqc.tsv" ] \
+        || fail "concurrent summaries lost $sample's beta histogram"
+done
+if find "$SB" -maxdepth 1 -name '.methylation-summary*' | grep -q .; then
+    fail "a per-sample methylation summary left a shared scratch directory behind"
+fi
+
+echo "==> review MEDIUM 8: methylsieve region tables are collected case-insensitively"
+SB="$TMPDIR_TEST/reg-m8"
+mkdir -p "$SB/scratch" "$SB/out"
+printf 'a\n' > "$SB/scratch/S1.methylsieve_panel_emptyregion_mqc.tsv"
+printf 'b\n' > "$SB/scratch/S1.methylsieve_panel_emptyregion_mqc.yaml"
+bin/collect_mqc_outputs.sh "$SB/out" "$SB/scratch" \
+    || fail "the MultiQC collector rejects a lowercase region id"
+[ -f "$SB/out/S1.methylsieve_panel_emptyregion_mqc.tsv" ] \
+    || fail "the uppercase region label lost its MultiQC TSV"
+[ -f "$SB/out/S1.methylsieve_panel_emptyregion_mqc.yaml" ] \
+    || fail "the uppercase region label lost its MultiQC YAML"
+expanded_instance methylsieve_regions methylsieve_regions_cohort_S1 \
+    .phase3-check-sieve.oxoflow "$TMPDIR_TEST/reg-m8-sieve.sh"
+grep -q 'collect_mqc_outputs.sh' "$TMPDIR_TEST/reg-m8-sieve.sh" \
+    || fail "the methylsieve region rule does not use the case-insensitive collector"
+
+echo "==> review MEDIUM 9: control FASTA validation (checkControlFasta)"
+printf '>dup\nACGT\n>dup\nACGT\n' > "$TMPDIR_TEST/control-dup.fa"
+printf '>bad!name\nACGT\n' > "$TMPDIR_TEST/control-bad.fa"
+printf '>empty\n>ok\nACGT\n' > "$TMPDIR_TEST/control-emptyrec.fa"
+: > "$TMPDIR_TEST/control-none.fa"
+{ printf '>big\n'; head -c 10000001 /dev/zero | tr '\0' 'A'; } > "$TMPDIR_TEST/control-big.fa"
+control_check_run() {
+    local name=$1 expected=$2 file=$3 rc
+    rm -rf .oxo-flow
+    rm -f refs/control_fasta.checked
+    rc=0
+    "$OXO" run main.oxoflow --samples first:1 -t control_fasta_check \
+        "control_fasta=$file" > "$TMPDIR_TEST/control-$name.log" 2>&1 || rc=$?
+    if [ "$rc" -eq 0 ]; then
+        fail "control_fasta_check accepted: $name"
+    fi
+    grep -q "$expected" "$TMPDIR_TEST/control-$name.log" \
+        || { cat "$TMPDIR_TEST/control-$name.log" >&2; fail "control_fasta_check rejection for $name lacks: $expected"; }
+}
+control_check_run dup 'name dup appears more than once' "$TMPDIR_TEST/control-dup.fa"
+control_check_run bad 'may only hold letters, digits' "$TMPDIR_TEST/control-bad.fa"
+control_check_run empty 'record empty has no sequence' "$TMPDIR_TEST/control-emptyrec.fa"
+control_check_run none 'the FASTA holds no sequences' "$TMPDIR_TEST/control-none.fa"
+rm -rf .oxo-flow
+rm -f refs/control_fasta.checked
+"$OXO" run main.oxoflow --samples first:1 -t control_fasta_check \
+    control_fasta=test/fixtures/refs/controls.fa > "$TMPDIR_TEST/control-valid.log" 2>&1 \
+    || fail "control_fasta_check rejected the valid control FASTA"
+[ -f refs/control_fasta.checked ] || fail "control_fasta_check did not write its marker for a valid FASTA"
+# The engine does not surface stderr from successful rules, so run the
+# expanded (system-environment) shell directly to observe the warning.
+make_variant .phase3-reg-control-big.oxoflow "control_fasta=$TMPDIR_TEST/control-big.fa"
+expanded_instance control_fasta_check control_fasta_check \
+    .phase3-reg-control-big.oxoflow "$TMPDIR_TEST/control-big.sh"
+mkdir -p "$TMPDIR_TEST/control-big-sb"
+( cd "$TMPDIR_TEST/control-big-sb" && bash "$TMPDIR_TEST/control-big.sh" ) \
+    > "$TMPDIR_TEST/control-big.log" 2>&1 \
+    || fail "control_fasta_check rejected a large (only warned) control FASTA"
+grep -q 'is 10 MB' "$TMPDIR_TEST/control-big.log" \
+    || fail "control_fasta_check does not warn about a >10 MB control FASTA"
+[ -f "$TMPDIR_TEST/control-big-sb/refs/control_fasta.checked" ] \
+    || fail "control_fasta_check did not accept the large control FASTA"
+
+echo "==> review MEDIUM 10: raw_taps is a distinct, used TAPS fixture"
+for mate in 1 2; do
+    if cmp -s "test/fixtures/raw/S1_R$mate.fastq.gz" "test/fixtures/raw_taps/S1_R$mate.fastq.gz"; then
+        fail "test/fixtures/raw_taps/S1_R$mate.fastq.gz is still byte-identical to raw"
+    fi
+done
+gzip -cd test/fixtures/raw_taps/S1_R1.fastq.gz > "$TMPDIR_TEST/raw-taps-r1.fastq"
+head -n 1 "$TMPDIR_TEST/raw-taps-r1.fastq" | grep -q 'TAPS' \
+    || fail "the raw_taps fixture carries no TAPS read names"
+"$OXO" dry-run main.oxoflow --samples first:1 raw_dir=test/fixtures/raw_taps \
+    aligner=bwamem3 taps=true taps_caller=rastair2 accept_rastair2_license=true \
+    > "$TMPDIR_TEST/reg-m10.txt" 2>&1
+grep -q 'test/fixtures/raw_taps' "$TMPDIR_TEST/reg-m10.txt" \
+    || fail "no suite plan uses the raw_taps fixture"
+
+echo "==> review LOW 11: the methurator MultiQC table keeps every coverage row"
+make_variant .phase3-reg-methurator.oxoflow run_methurator=true
+expanded_instance multiqc multiqc .phase3-reg-methurator.oxoflow "$TMPDIR_TEST/reg-l11-all.sh"
+sed -n '/^# methurator custom content/,/^# Multi-panel targeted sequencing/p' \
+    "$TMPDIR_TEST/reg-l11-all.sh" > "$TMPDIR_TEST/reg-l11-block.sh"
+[ -s "$TMPDIR_TEST/reg-l11-block.sh" ] || fail "the methurator MultiQC block is empty"
+SB="$TMPDIR_TEST/reg-l11-sb"
+mkdir -p "$SB/multiqc_work" "$SB/results/methurator/summaries"
+cat > "$SB/results/methurator/summaries/S1.yml" <<'YML'
+- minimum_coverage: 1
+  reads: 100
+  asymptote(1000t): 0.5
+  data:
+- minimum_coverage: 10
+  reads: 500
+  asymptote(1000t): 0.7
+  data:
+- minimum_coverage: 15
+  reads: 594
+  asymptote(1000t): 0.8
+  data:
+YML
+( cd "$SB" && bash "$TMPDIR_TEST/reg-l11-block.sh" ) \
+    || fail "the methurator MultiQC staging block failed"
+for cov in 1 10 15; do
+    grep -q "S1 @${cov}x" "$SB/multiqc_work/methurator_mqc.tsv" \
+        || fail "the methurator MultiQC table dropped the ${cov}x row"
+done
+awk -F '\t' '$0 ~ /^#/ || $1 == "Sample" { next } { key = $1; if (seen[key]++) dup = 1 } END { exit dup ? 1 : 0 }' \
+    "$SB/multiqc_work/methurator_mqc.tsv" \
+    || fail "the methurator MultiQC table collapses coverage rows onto one key"
+
+echo "==> review LOW 12: the per-panel MultiQC config carries module_order/table_columns_visible"
+make_variant .phase3-reg-panelconfig.oxoflow run_targeted_sequencing=true \
+    "target_panels_manifest=$PWD/test/fixtures/refs/panels.tsv" collecthsmetrics=true
+expanded_instance target_panels_multiqc_config target_panels_multiqc_config \
+    .phase3-reg-panelconfig.oxoflow "$TMPDIR_TEST/reg-l12.sh"
+SB="$TMPDIR_TEST/reg-l12-sb"
+mkdir -p "$SB"
+( cd "$SB" && bash "$TMPDIR_TEST/reg-l12.sh" ) || fail "the per-panel MultiQC config generator failed"
+CFG="$SB/results/targeted/panels/multiqc_config_target_panels.yml"
+grep -q '^module_order:' "$CFG" || fail "the per-panel MultiQC config has no module_order"
+grep -q '^table_columns_visible:' "$CFG" || fail "the per-panel MultiQC config has no table_columns_visible"
+grep -q '"HsMetrics: panel_a: HsMetrics": false' "$CFG" \
+    || fail "the per-panel MultiQC config does not hide the merged HsMetrics columns"
+line_of() { grep -n -- "$1" "$CFG" | cut -d: -f1 | head -n 1; }
+B_ORDER=$(line_of '^  - bismark$')
+R_ORDER=$(line_of '^  - riker$')
+C_ORDER=$(line_of '^  - custom_content$')
+Q_ORDER=$(line_of '^  - qualimap$')
+P_ORDER=$(line_of '^  - preseq$')
+BC_ORDER=$(line_of '^  - bcftools$')
+S_ORDER=$(line_of '^  - samtools$')
+FR_ORDER=$(line_of 'name: "FastQC (raw)"')
+T_ORDER=$(line_of '^  - trim_galore$')
+FT_ORDER=$(line_of 'name: "FastQC (trimmed)"')
+for order in "$B_ORDER" "$R_ORDER" "$C_ORDER" "$Q_ORDER" "$P_ORDER" "$BC_ORDER" \
+             "$S_ORDER" "$FR_ORDER" "$T_ORDER" "$FT_ORDER"; do
+    [ -n "$order" ] || fail "the per-panel MultiQC module_order is incomplete"
+done
+[ "$B_ORDER" -lt "$R_ORDER" ] && [ "$R_ORDER" -lt "$C_ORDER" ] \
+    && [ "$C_ORDER" -lt "$Q_ORDER" ] && [ "$Q_ORDER" -lt "$P_ORDER" ] \
+    && [ "$P_ORDER" -lt "$BC_ORDER" ] && [ "$BC_ORDER" -lt "$S_ORDER" ] \
+    && [ "$S_ORDER" -lt "$FR_ORDER" ] && [ "$FR_ORDER" -lt "$T_ORDER" ] \
+    && [ "$T_ORDER" -lt "$FT_ORDER" ] \
+    || fail "the per-panel MultiQC module_order is not the upstream order"
+
+echo "==> review LOW 13/14: excluded scope and environment comments stay current"
+grep -q 'methurator error-ignore' metadata.json \
+    || fail "metadata.json still does not name the excluded methurator error-ignore policy"
+if grep -q 'Only the upstream mouse test_taps dataset and the riker PDF/RNA/BigWig extras remain excluded' metadata.json; then
+    fail "metadata.json still carries the stale exclusion sentence"
+fi
+if grep -q 'rastair2 summary mode only\|Phase 2 entries are wired' envs/methylation_summary.yaml config/multiqc_config.yml; then
+    fail "a stale Phase 2-only environment/report comment is still present"
+fi
+grep -q 'Phase 3' envs/methylation_summary.yaml || fail "the methylation summary env comment does not mention Phase 3"
+grep -q 'Phase 3' config/multiqc_config.yml || fail "the MultiQC config comment does not mention Phase 3"
+
+echo "==> review LOW 15: single-panel labels are sanitised and controls gate minins on PE"
+SINGLE_BED="$TMPDIR_TEST/My Panel! (v1).bed"
+: > "$SINGLE_BED"
+make_variant .phase3-reg-label.oxoflow run_targeted_sequencing=true "target_regions_file=$SINGLE_BED"
+expanded_instance methylation_summary methylation_summary_cohort_S1 \
+    .phase3-reg-label.oxoflow "$TMPDIR_TEST/reg-l15.sh"
+SB="$TMPDIR_TEST/reg-l15-sb"
+mkdir -p "$SB/bin" "$SB/results/bismark/methylation_calls/methylation_coverage" \
+    "$SB/results/methylation_summary"
+cp -R bin/. "$SB/bin/"
+printf 'chr1\t500\t501\t50\t1\t1\n' | gzip > \
+    "$SB/results/bismark/methylation_calls/methylation_coverage/S1_1_val_1_bismark_bt2_pe.deduplicated.bismark.cov.gz"
+printf 'chr1\t500\t501\t50\t1\t1\n' > \
+    "$SB/results/bismark/methylation_calls/methylation_coverage/S1.targeted.cov"
+( cd "$SB" && bash "$TMPDIR_TEST/reg-l15.sh" ) > "$TMPDIR_TEST/reg-l15.log" 2>&1 \
+    || { cat "$TMPDIR_TEST/reg-l15.log" >&2; fail "the single-panel labelled summary failed"; }
+if find "$SB/results/methylation_summary/S1" -name '*My Panel*' | grep -q .; then
+    fail "the single-panel label leaked its punctuation into the output names"
+fi
+find "$SB/results/methylation_summary/S1" -name '*my_panel*' | grep -q . \
+    || fail "the single-panel label was not sanitised into the output names"
+
+make_se_variant .phase3-reg-control-se.oxoflow control_fasta=test/fixtures/refs/controls.fa minins=100 maxins=500
+expanded_instance control_bismark_calls control_bismark_calls_cohort_S3 \
+    .phase3-reg-control-se.oxoflow "$TMPDIR_TEST/reg-l15-control.sh"
+SB="$TMPDIR_TEST/reg-l15-control-sb"
+mkdir -p "$SB/refs/ControlBismarkIndex" "$SB/results/trimgalore" \
+    "$SB/results/controls/alignments" "$SB/results/controls/methylation_calls" "$SB/stubs"
+: > "$SB/refs/ControlBismarkIndex/control.fa"
+: > "$SB/results/trimgalore/S3_trimmed.fq.gz"
+make_stub "$SB/stubs/bismark" <<'STUB'
+#!/usr/bin/env bash
+printf 'bismark %s\n' "$*" >> "$STUB_LOG"
+printf 'Sequences analysed in total:\t100\nNumber of alignments with a unique best hit from the different alignments:\t200\n' > S3.controls_bismark_bt2_SE_report.txt
+: > S3.controls_bismark_bt2.bam
+STUB
+make_stub "$SB/stubs/bismark_methylation_extractor" <<'STUB'
+#!/usr/bin/env bash
+printf 'extractor %s\n' "$*" >> "$STUB_LOG"
+for last; do :; done
+[ -f "$last" ] || { echo "missing BAM argument: $last" >&2; exit 1; }
+: > S3.controls.bismark.cov.gz
+STUB
+make_stub "$SB/stubs/coverage2cytosine" <<'STUB'
+#!/usr/bin/env bash
+printf 'cov2cyt %s\n' "$*" >> "$STUB_LOG"
+: > S3.controls.CX_report.txt.gz
+: > S3.controls.cytosine_context_summary.txt
+STUB
+( cd "$SB" && PATH="$SB/stubs:$PATH" STUB_LOG="$SB/calls.log" bash "$TMPDIR_TEST/reg-l15-control.sh" ) \
+    > "$TMPDIR_TEST/reg-l15-control.log" 2>&1 \
+    || { cat "$TMPDIR_TEST/reg-l15-control.log" >&2; fail "the single-end control alignment shell failed"; }
+if grep -q -- '--minins\|--maxins' "$SB/calls.log"; then
+    fail "the single-end control alignment still passes --minins/--maxins"
+fi
+
+# The paired-end control path must also hand the extractor a BAM that exists
+# in its scratch cwd (it used to pass a project-root-relative path).
+make_variant .phase3-reg-control-pe.oxoflow control_fasta=test/fixtures/refs/controls.fa \
+    minins=100 maxins=500
+expanded_instance control_bismark_calls control_bismark_calls_cohort_S1 \
+    .phase3-reg-control-pe.oxoflow "$TMPDIR_TEST/reg-control-pe.sh"
+SB="$TMPDIR_TEST/reg-control-pe-sb"
+mkdir -p "$SB/refs/ControlBismarkIndex" "$SB/results/trimgalore" \
+    "$SB/results/controls/alignments" "$SB/results/controls/methylation_calls" "$SB/stubs"
+: > "$SB/refs/ControlBismarkIndex/control.fa"
+: > "$SB/results/trimgalore/S1_1_val_1.fq.gz"
+: > "$SB/results/trimgalore/S1_2_val_2.fq.gz"
+make_stub "$SB/stubs/bismark" <<'STUB'
+#!/usr/bin/env bash
+printf 'bismark %s\n' "$*" >> "$STUB_LOG"
+printf 'Sequence pairs analysed in total:\t100\nNumber of paired-end alignments with a unique best hit:\t200\n' > S1.controls_bismark_bt2_PE_report.txt
+: > S1.controls_bismark_bt2.bam
+STUB
+make_stub "$SB/stubs/bismark_methylation_extractor" <<'STUB'
+#!/usr/bin/env bash
+printf 'extractor %s\n' "$*" >> "$STUB_LOG"
+for last; do :; done
+[ -f "$last" ] || { echo "missing BAM argument: $last" >&2; exit 1; }
+: > S1.controls.bismark.cov.gz
+STUB
+make_stub "$SB/stubs/coverage2cytosine" <<'STUB'
+#!/usr/bin/env bash
+printf 'cov2cyt %s\n' "$*" >> "$STUB_LOG"
+: > S1.controls.CX_report.txt.gz
+: > S1.controls.cytosine_context_summary.txt
+STUB
+( cd "$SB" && PATH="$SB/stubs:$PATH" STUB_LOG="$SB/calls.log" bash "$TMPDIR_TEST/reg-control-pe.sh" ) \
+    > "$TMPDIR_TEST/reg-control-pe.log" 2>&1 \
+    || { cat "$TMPDIR_TEST/reg-control-pe.log" >&2; fail "the paired-end control alignment shell failed"; }
+grep -q -- '--minins 100 --maxins 500' "$SB/calls.log" \
+    || fail "the paired-end control alignment dropped --minins/--maxins"
+grep -q '^extractor ' "$SB/calls.log" \
+    || fail "the paired-end control extractor did not run"
 
 echo "PASS"
