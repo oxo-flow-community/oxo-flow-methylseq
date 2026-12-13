@@ -35,5 +35,5 @@ rastair version 2 (used behind the accept_rastair2_license gate) is free
 for non-commercial research use only. Commercial use requires a license
 from Oxford University Innovation (enquiries@innovation.ox.ac.uk, reference
 24811). Publications using its results must include the notice:
-Copyright (c) 2025, University of Oxford.
+Copyright © 2025, University of Oxford.
 ---------------------------------------------------------------------

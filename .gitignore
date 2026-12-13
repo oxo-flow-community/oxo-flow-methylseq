@@ -14,8 +14,10 @@
 
 # Live-run artifacts (results/, workdirs, built indexes)
 /results/
+/results-*/
 /refs/
 /S3.fastq.gz
+/*.rastair_mbias_processed.txt
 /*_work/
 /multiqc_plots/
 
@@ -24,3 +26,9 @@
 /windows.bed
 /windows_seq.bed
 /zcat-bin/
+/.rastair2-mbias-*/
+/.targeted-*/
+/extended.bedGraph
+/intersected.bedGraph
+/*_OT.svg
+/*_OB.svg

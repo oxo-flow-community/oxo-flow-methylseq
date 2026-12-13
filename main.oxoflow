@@ -47,10 +47,12 @@
 # - All four 4.2.0-era aligners are ported: bismark (bowtie2, default),
 #   bismark_hisat, bwameth and bwamem, plus the TAPS (rastair 0.8),
 #   methyldackel, qualimap, preseq, targeted-sequencing (bedtools + picard)
-#   and prebuilt-index (untar/gunzip) branches. The 5.0.0-only bwa-mem3,
-#   rastair2, methylsieve, riker, methurator, UMI/fgumi, 5-Base and
-#   multi-panel targeted features are explicitly excluded (see README
-#   "Upstream 5.0.0 feature inventory"); they are not silently implied.
+#   and prebuilt-index (untar/gunzip) branches. Phase 2 adds bwa-mem3,
+#   Bismark 5-Base/TAPS, rastair2 and the 5.0.0 targeted filters. The
+#   remaining 5.0.0 features (methylsieve, riker, methurator, UMI/fgumi,
+#   general methylation summary, spike-in controls and multi-panel targets)
+#   are explicitly excluded (see README "Upstream 5.0.0 feature
+#   inventory"); they are not silently implied.
 # - The Bismark index is always built from the reference FASTA unless
 #   config.bismark_index points at a prebuilt archive (upstream default when
 #   no --bismark_index is given). A gzipped reference FASTA is decompressed
@@ -472,8 +474,12 @@ fi
 if [ "{config.five_base_baseq}" != "0" ] && [ "$bismark_5base" != true ]; then
     warn "--five_base_baseq only applies to Bismark's 5-Base/TAPS mode (--illumina_5base or --taps with aligner = bismark); it is ignored."
 fi
-if [ -n "{config.rastair2_ml_threshold}" ] && ! printf '%s\n' "{config.rastair2_ml_threshold}" | grep -Eq '^[0-9]+([.][0-9]+)?$'; then
-    fail "rastair2_ml_threshold must be a number between 0 and 1 (got '{config.rastair2_ml_threshold}')"
+if [ -n "{config.rastair2_ml_threshold}" ]; then
+    ml_threshold="{config.rastair2_ml_threshold}"
+    if ! printf '%s\n' "$ml_threshold" | grep -Eq '^[0-9]+([.][0-9]+)?$' \
+        || ! awk -v v="$ml_threshold" 'BEGIN { exit !(v >= 0 && v <= 1) }'; then
+        fail "rastair2_ml_threshold must be a number between 0 and 1 (got '$ml_threshold')"
+    fi
 fi
 
 # ------------------------------------------------------- rastair 2 license
@@ -482,7 +488,7 @@ if [ "{config.taps_caller}" = "rastair2" ]; then
         if [ "{config.accept_rastair2_license}" != "true" ]; then
             fail "--taps_caller rastair2 uses rastair version 2, which is free for non-commercial research use only. Commercial use requires a license from Oxford University Innovation (enquiries@innovation.ox.ac.uk, reference 24811). Run 'rastair license' for the full terms. Set --accept_rastair2_license to confirm your use complies, or use --taps_caller rastair."
         else
-            warn "rastair version 2 is free for non-commercial research use only; commercial use requires a license from Oxford University Innovation (enquiries@innovation.ox.ac.uk, reference 24811). Publications using its results must include the notice: Copyright (c) 2025, University of Oxford."
+            warn "rastair version 2 is free for non-commercial research use only; commercial use requires a license from Oxford University Innovation (enquiries@innovation.ox.ac.uk, reference 24811). Publications using its results must include the notice: Copyright © 2025, University of Oxford."
         fi
     elif [ "$bismark_5base" = true ]; then
         warn "--taps_caller only applies to rastair calls (aligner = bwamem3, bwameth or bwamem); with aligner = bismark, Bismark makes the calls. It is ignored."
@@ -3855,6 +3861,7 @@ description = "Assess C->T conversion with rastair 2 mbias (TAPS, bwameth branch
 when = "(config.taps || config.illumina_5base) && config.aligner == \"bwameth\" && config.taps_caller == \"rastair2\" && config.trim_OT == \"\" && config.trim_OB == \"\" && {meta.endedness} != 'SE'"
 depends_on = ["samtools_faidx"]
 shell = """
+set -euo pipefail
 prefix={sample}
 if [ -n "{config.rastair2_mbias_region}" ]; then
     region="{config.rastair2_mbias_region}"
@@ -3865,55 +3872,48 @@ guess=""
 if [ "{config.non_directional}" = "true" ] || [ "{config.pbat}" = "true" ] || [ "{config.zymo}" = "true" ] || [ "{config.single_cell}" = "true" ]; then
     guess="--guess-read-orientation"
 fi
+# Per-sample scratch: rastair writes qc_report.html, *_cutoffs.txt and the
+# knitr intermediates into its cwd, which is shared by concurrent samples.
+# A literal per-sample path keeps the engine's deletion-safety check happy.
+scratch="$PWD/.rastair2-mbias-{sample}"
+rm -rf ".rastair2-mbias-{sample}"
+mkdir -p "$scratch"
 rastair per-read \\
     --count-clipped \\
     --region "$region" \\
     $guess \\
     --threads {threads} \\
     --fasta-file refs/FastaRef/reference.fa \\
-    --bed $prefix.per_read.bed.gz \\
+    --bed "$scratch/per_read.bed.gz" \\
     {input[0]}
-reads_with_cpgs=$(gzip -dc $prefix.per_read.bed.gz | awk -F '\\t' '!/^#/ && $10 > 0 { n++ } END { print n + 0 }')
+reads_with_cpgs=$(gzip -dc "$scratch/per_read.bed.gz" | awk -F '\\t' '!/^#/ && $10 > 0 { n++ } END { print n + 0 }')
 # rastair's QC_report.Rmd calls `zcat`; macOS /usr/bin/zcat is BSD and
 # refuses .gz files, so provide the GNU-compatible behaviour via gzip.
-mkdir -p zcat-bin
-cat > zcat-bin/zcat <<'ZCAT'
+mkdir -p "$scratch/zcat-bin"
+cat > "$scratch/zcat-bin/zcat" <<'ZCAT'
 #!/usr/bin/env bash
 exec gzip -cd "$@"
 ZCAT
-chmod +x zcat-bin/zcat
+chmod +x "$scratch/zcat-bin/zcat"
 if [ "$reads_with_cpgs" -gt 0 ]; then
-    PATH="$PWD/zcat-bin:$PATH" rastair mbias \\
-        --r-script-dir $(dirname $(which rastair))/../share/rastair/scripts \\
+    ( cd "$scratch" && PATH="$scratch/zcat-bin:$PATH" rastair mbias \\
+        --r-script-dir "$(dirname "$(which rastair)")/../share/rastair/scripts" \\
         --no-vbias \\
         --no-gc \\
         --threads {threads} \\
-        --bed $prefix.per_read.bed.gz \\
-        --output-prefix .
-    mv qc_report.html $prefix.mbias.html
+        --bed "$scratch/per_read.bed.gz" \\
+        --output-prefix . )
+    mv "$scratch/qc_report.html" "$scratch/$prefix.mbias.html"
 else
-    echo "<html><body><p>$prefix: no reads with CpGs in range, so no M-bias estimate.</p></body></html>" > $prefix.mbias.html
+    echo "<html><body><p>$prefix: no reads with CpGs in range, so no M-bias estimate.</p></body></html>" > "$scratch/$prefix.mbias.html"
 fi
-rm -f $prefix.per_read.bed.gz $prefix.per_read.bed.gz.tbi
+rm -f "$scratch/per_read.bed.gz" "$scratch/per_read.bed.gz.tbi"
 # Choose the cutoffs for the longest contig, as upstream does in Nextflow;
 # write an empty file when there is no estimate so the call runs untrimmed.
-chosen=""
-chosen_len=0
-for cutoffs in *_cutoffs.txt; do
-    [ -e "$cutoffs" ] || continue
-    base=${cutoffs%.cutoffs.txt}
-    contig=${base#${prefix}.}
-    len=$(awk -v c="$contig" '$1 == c { print $2; exit }' "{input[3]}")
-    if [ -n "$len" ] && [ "$len" -gt "$chosen_len" ]; then
-        chosen="$cutoffs"; chosen_len=$len
-    fi
-done
-: > $prefix.cutoffs.txt
-[ -n "$chosen" ] && cat "$chosen" > $prefix.cutoffs.txt
-rm -f *_cutoffs.txt
-mv $prefix.mbias.html {output[0]}
-mv $prefix.cutoffs.txt {output[1]}
-rm -rf zcat-bin
+bin/select_mbias_cutoffs.sh "$prefix" "{input[3]}" "$scratch/$prefix.cutoffs.txt" "$scratch"/*_cutoffs.txt
+mv "$scratch/$prefix.mbias.html" {output[0]}
+mv "$scratch/$prefix.cutoffs.txt" {output[1]}
+rm -rf ".rastair2-mbias-{sample}"
 """
 
 [rules.resources]
@@ -3941,6 +3941,7 @@ description = "Assess C->T conversion with rastair 2 mbias (TAPS, bwamem branch)
 when = "config.aligner == \"bwamem\" && config.taps_caller == \"rastair2\" && config.trim_OT == \"\" && config.trim_OB == \"\" && {meta.endedness} != 'SE'"
 depends_on = ["samtools_faidx"]
 shell = """
+set -euo pipefail
 prefix={sample}
 if [ -n "{config.rastair2_mbias_region}" ]; then
     region="{config.rastair2_mbias_region}"
@@ -3951,53 +3952,48 @@ guess=""
 if [ "{config.non_directional}" = "true" ] || [ "{config.pbat}" = "true" ] || [ "{config.zymo}" = "true" ] || [ "{config.single_cell}" = "true" ]; then
     guess="--guess-read-orientation"
 fi
+# Per-sample scratch: rastair writes qc_report.html, *_cutoffs.txt and the
+# knitr intermediates into its cwd, which is shared by concurrent samples.
+# A literal per-sample path keeps the engine's deletion-safety check happy.
+scratch="$PWD/.rastair2-mbias-{sample}"
+rm -rf ".rastair2-mbias-{sample}"
+mkdir -p "$scratch"
 rastair per-read \\
     --count-clipped \\
     --region "$region" \\
     $guess \\
     --threads {threads} \\
     --fasta-file refs/FastaRef/reference.fa \\
-    --bed $prefix.per_read.bed.gz \\
+    --bed "$scratch/per_read.bed.gz" \\
     {input[0]}
-reads_with_cpgs=$(gzip -dc $prefix.per_read.bed.gz | awk -F '\\t' '!/^#/ && $10 > 0 { n++ } END { print n + 0 }')
+reads_with_cpgs=$(gzip -dc "$scratch/per_read.bed.gz" | awk -F '\\t' '!/^#/ && $10 > 0 { n++ } END { print n + 0 }')
 # rastair's QC_report.Rmd calls `zcat`; macOS /usr/bin/zcat is BSD and
 # refuses .gz files, so provide the GNU-compatible behaviour via gzip.
-mkdir -p zcat-bin
-cat > zcat-bin/zcat <<'ZCAT'
+mkdir -p "$scratch/zcat-bin"
+cat > "$scratch/zcat-bin/zcat" <<'ZCAT'
 #!/usr/bin/env bash
 exec gzip -cd "$@"
 ZCAT
-chmod +x zcat-bin/zcat
+chmod +x "$scratch/zcat-bin/zcat"
 if [ "$reads_with_cpgs" -gt 0 ]; then
-    PATH="$PWD/zcat-bin:$PATH" rastair mbias \\
-        --r-script-dir $(dirname $(which rastair))/../share/rastair/scripts \\
+    ( cd "$scratch" && PATH="$scratch/zcat-bin:$PATH" rastair mbias \\
+        --r-script-dir "$(dirname "$(which rastair)")/../share/rastair/scripts" \\
         --no-vbias \\
         --no-gc \\
         --threads {threads} \\
-        --bed $prefix.per_read.bed.gz \\
-        --output-prefix .
-    mv qc_report.html $prefix.mbias.html
+        --bed "$scratch/per_read.bed.gz" \\
+        --output-prefix . )
+    mv "$scratch/qc_report.html" "$scratch/$prefix.mbias.html"
 else
-    echo "<html><body><p>$prefix: no reads with CpGs in range, so no M-bias estimate.</p></body></html>" > $prefix.mbias.html
+    echo "<html><body><p>$prefix: no reads with CpGs in range, so no M-bias estimate.</p></body></html>" > "$scratch/$prefix.mbias.html"
 fi
-rm -f $prefix.per_read.bed.gz $prefix.per_read.bed.gz.tbi
-chosen=""
-chosen_len=0
-for cutoffs in *_cutoffs.txt; do
-    [ -e "$cutoffs" ] || continue
-    base=${cutoffs%.cutoffs.txt}
-    contig=${base#${prefix}.}
-    len=$(awk -v c="$contig" '$1 == c { print $2; exit }' "{input[3]}")
-    if [ -n "$len" ] && [ "$len" -gt "$chosen_len" ]; then
-        chosen="$cutoffs"; chosen_len=$len
-    fi
-done
-: > $prefix.cutoffs.txt
-[ -n "$chosen" ] && cat "$chosen" > $prefix.cutoffs.txt
-rm -f *_cutoffs.txt
-mv $prefix.mbias.html {output[0]}
-mv $prefix.cutoffs.txt {output[1]}
-rm -rf zcat-bin
+rm -f "$scratch/per_read.bed.gz" "$scratch/per_read.bed.gz.tbi"
+# Choose the cutoffs for the longest contig, as upstream does in Nextflow;
+# write an empty file when there is no estimate so the call runs untrimmed.
+bin/select_mbias_cutoffs.sh "$prefix" "{input[3]}" "$scratch/$prefix.cutoffs.txt" "$scratch"/*_cutoffs.txt
+mv "$scratch/$prefix.mbias.html" {output[0]}
+mv "$scratch/$prefix.cutoffs.txt" {output[1]}
+rm -rf ".rastair2-mbias-{sample}"
 """
 
 [rules.resources]
@@ -4028,8 +4024,11 @@ description = "Assess C->T conversion with rastair 2 mbias (TAPS, bwamem3 branch
 when = "config.aligner == \"bwamem3\" && (config.taps || config.illumina_5base) && config.taps_caller == \"rastair2\" && config.trim_OT == \"\" && config.trim_OB == \"\" && {meta.endedness} != 'SE'"
 depends_on = ["samtools_faidx"]
 shell = """
+set -euo pipefail
 bam="{input[0]}"
-[ ! -f "$bam" ] && bam="{input[2]}"
+if [ ! -f "$bam" ]; then
+    bam="{input[2]}"
+fi
 prefix={sample}
 if [ -n "{config.rastair2_mbias_region}" ]; then
     region="{config.rastair2_mbias_region}"
@@ -4040,53 +4039,46 @@ guess=""
 if [ "{config.non_directional}" = "true" ] || [ "{config.pbat}" = "true" ] || [ "{config.zymo}" = "true" ] || [ "{config.single_cell}" = "true" ]; then
     guess="--guess-read-orientation"
 fi
+# Per-sample scratch: rastair writes qc_report.html, *_cutoffs.txt and the
+# knitr intermediates into its cwd, which is shared by concurrent samples.
+# A literal per-sample path keeps the engine's deletion-safety check happy.
+scratch="$PWD/.rastair2-mbias-{sample}"
+rm -rf ".rastair2-mbias-{sample}"
+mkdir -p "$scratch"
 rastair per-read \\
     --count-clipped \\
     --region "$region" \\
     $guess \\
     --threads {threads} \\
     --fasta-file refs/FastaRef/reference.fa \\
-    --bed $prefix.per_read.bed.gz \\
+    --bed "$scratch/per_read.bed.gz" \\
     "$bam"
-reads_with_cpgs=$(gzip -dc $prefix.per_read.bed.gz | awk -F '\\t' '!/^#/ && $10 > 0 { n++ } END { print n + 0 }')
+reads_with_cpgs=$(gzip -dc "$scratch/per_read.bed.gz" | awk -F '\\t' '!/^#/ && $10 > 0 { n++ } END { print n + 0 }')
 # rastair's QC_report.Rmd calls `zcat`; macOS /usr/bin/zcat is BSD and
 # refuses .gz files, so provide the GNU-compatible behaviour via gzip.
-mkdir -p zcat-bin
-cat > zcat-bin/zcat <<'ZCAT'
+mkdir -p "$scratch/zcat-bin"
+cat > "$scratch/zcat-bin/zcat" <<'ZCAT'
 #!/usr/bin/env bash
 exec gzip -cd "$@"
 ZCAT
-chmod +x zcat-bin/zcat
+chmod +x "$scratch/zcat-bin/zcat"
 if [ "$reads_with_cpgs" -gt 0 ]; then
-    PATH="$PWD/zcat-bin:$PATH" rastair mbias \\
-        --r-script-dir $(dirname $(which rastair))/../share/rastair/scripts \\
+    ( cd "$scratch" && PATH="$scratch/zcat-bin:$PATH" rastair mbias \\
+        --r-script-dir "$(dirname "$(which rastair)")/../share/rastair/scripts" \\
         --no-vbias \\
         --no-gc \\
         --threads {threads} \\
-        --bed $prefix.per_read.bed.gz \\
-        --output-prefix .
-    mv qc_report.html $prefix.mbias.html
+        --bed "$scratch/per_read.bed.gz" \\
+        --output-prefix . )
+    mv "$scratch/qc_report.html" "$scratch/$prefix.mbias.html"
 else
-    echo "<html><body><p>$prefix: no reads with CpGs in range, so no M-bias estimate.</p></body></html>" > $prefix.mbias.html
+    echo "<html><body><p>$prefix: no reads with CpGs in range, so no M-bias estimate.</p></body></html>" > "$scratch/$prefix.mbias.html"
 fi
-rm -f $prefix.per_read.bed.gz $prefix.per_read.bed.gz.tbi
-chosen=""
-chosen_len=0
-for cutoffs in *_cutoffs.txt; do
-    [ -e "$cutoffs" ] || continue
-    base=${cutoffs%.cutoffs.txt}
-    contig=${base#${prefix}.}
-    len=$(awk -v c="$contig" '$1 == c { print $2; exit }' "{input[5]}")
-    if [ -n "$len" ] && [ "$len" -gt "$chosen_len" ]; then
-        chosen="$cutoffs"; chosen_len=$len
-    fi
-done
-: > $prefix.cutoffs.txt
-[ -n "$chosen" ] && cat "$chosen" > $prefix.cutoffs.txt
-rm -f *_cutoffs.txt
-mv $prefix.mbias.html {output[0]}
-mv $prefix.cutoffs.txt {output[1]}
-rm -rf zcat-bin
+rm -f "$scratch/per_read.bed.gz" "$scratch/per_read.bed.gz.tbi"
+bin/select_mbias_cutoffs.sh "$prefix" "{input[5]}" "$scratch/$prefix.cutoffs.txt" "$scratch"/*_cutoffs.txt
+mv "$scratch/$prefix.mbias.html" {output[0]}
+mv "$scratch/$prefix.cutoffs.txt" {output[1]}
+rm -rf ".rastair2-mbias-{sample}"
 """
 
 [rules.resources]
@@ -5033,17 +5025,24 @@ output = ["{config.out_dir}/rastair/call/{sample}.targeted.bed"]
 description = "Filter rastair 0.8 calls to the targets (targeted TAPS)"
 when = "config.run_targeted_sequencing && config.taps_caller == \"rastair\" && ((config.aligner == \"bwameth\" && (config.taps || config.illumina_5base)) || config.aligner == \"bwamem\" || (config.aligner == \"bwamem3\" && (config.taps || config.illumina_5base)))"
 shell = """
-set -o pipefail
+set -euo pipefail
 [ -f "{input[0]}" ] || { echo "error: no caller output for sample {sample}" >&2; exit 1; }
+# Per-sample scratch: the padded/intersected BEDs must not be shared by
+# concurrent samples. A literal per-sample path keeps the engine's
+# deletion-safety check happy.
+scratch=".targeted-{sample}"
+rm -rf ".targeted-{sample}"
+mkdir -p "$scratch"
 case "{input[0]}" in
     *.gz) gzip -cd "{input[0]}" ;;
     *) cat "{input[0]}" ;;
 esac \\
-    | awk 'BEGIN{FS=OFS="\\t"} /^track/{next} /^#/{print; next} {if($6=="-") $2=$2-1; else if(NF>=3) $3=$3+1; print}' > extended.bedGraph
-bedtools intersect -header -a extended.bedGraph -b {input[1]} -wa -u > intersected.bedGraph
-awk 'BEGIN{FS=OFS="\\t"} /^#/{print; next} {if($6=="-") $2=$2+1; else if(NF>=3) $3=$3-1; print}' intersected.bedGraph \\
-    > {sample}.targeted.bed
-mv {sample}.targeted.bed {output[0]}
+    | awk 'BEGIN{FS=OFS="\\t"} /^track/{next} /^#/{print; next} {if($6=="-") $2=$2-1; else if(NF>=3) $3=$3+1; print}' > "$scratch/extended.bedGraph"
+bedtools intersect -header -a "$scratch/extended.bedGraph" -b {input[1]} -wa -u > "$scratch/intersected.bedGraph"
+awk 'BEGIN{FS=OFS="\\t"} /^#/{print; next} {if($6=="-") $2=$2+1; else if(NF>=3) $3=$3-1; print}' "$scratch/intersected.bedGraph" \\
+    > "$scratch/{sample}.targeted.bed"
+mv "$scratch/{sample}.targeted.bed" {output[0]}
+rm -rf ".targeted-{sample}"
 """
 
 [rules.resources]
@@ -5066,17 +5065,24 @@ output = ["{config.out_dir}/rastair2/call/{sample}.targeted.bed"]
 description = "Filter rastair 2 calls to the targets (targeted TAPS)"
 when = "config.run_targeted_sequencing && config.taps_caller == \"rastair2\" && ((config.aligner == \"bwameth\" && (config.taps || config.illumina_5base)) || config.aligner == \"bwamem\" || (config.aligner == \"bwamem3\" && (config.taps || config.illumina_5base)))"
 shell = """
-set -o pipefail
+set -euo pipefail
 [ -f "{input[0]}" ] || { echo "error: no caller output for sample {sample}" >&2; exit 1; }
+# Per-sample scratch: the padded/intersected BEDs must not be shared by
+# concurrent samples. A literal per-sample path keeps the engine's
+# deletion-safety check happy.
+scratch=".targeted-{sample}"
+rm -rf ".targeted-{sample}"
+mkdir -p "$scratch"
 case "{input[0]}" in
     *.gz) gzip -cd "{input[0]}" ;;
     *) cat "{input[0]}" ;;
 esac \\
-    | awk 'BEGIN{FS=OFS="\\t"} /^track/{next} /^#/{print; next} {if($6=="-") $2=$2-1; else if(NF>=3) $3=$3+1; print}' > extended.bedGraph
-bedtools intersect -header -a extended.bedGraph -b {input[1]} -wa -u > intersected.bedGraph
-awk 'BEGIN{FS=OFS="\\t"} /^#/{print; next} {if($6=="-") $2=$2+1; else if(NF>=3) $3=$3-1; print}' intersected.bedGraph \\
-    > {sample}.targeted.bed
-mv {sample}.targeted.bed {output[0]}
+    | awk 'BEGIN{FS=OFS="\\t"} /^track/{next} /^#/{print; next} {if($6=="-") $2=$2-1; else if(NF>=3) $3=$3+1; print}' > "$scratch/extended.bedGraph"
+bedtools intersect -header -a "$scratch/extended.bedGraph" -b {input[1]} -wa -u > "$scratch/intersected.bedGraph"
+awk 'BEGIN{FS=OFS="\\t"} /^#/{print; next} {if($6=="-") $2=$2+1; else if(NF>=3) $3=$3-1; print}' "$scratch/intersected.bedGraph" \\
+    > "$scratch/{sample}.targeted.bed"
+mv "$scratch/{sample}.targeted.bed" {output[0]}
+rm -rf ".targeted-{sample}"
 """
 
 [rules.resources]

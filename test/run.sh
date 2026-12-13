@@ -275,6 +275,7 @@ guard_run r2license 'accept_rastair2_license' aligner=bwamem3 taps=true taps_cal
 guard_run combined5 '5-Base/TAPS mode aligns with bwa-mem3' aligner=bismark taps=true combined_index=true
 guard_run trimbad 'four comma-separated whole numbers' aligner=bwamem3 taps=true trim_OT=1,2
 guard_run mlbad 'rastair2_ml_threshold must be a number' aligner=bwamem3 taps=true taps_caller=rastair2 accept_rastair2_license=true rastair2_ml_threshold=abc
+guard_run mlrange 'rastair2_ml_threshold must be a number' aligner=bwamem3 taps=true taps_caller=rastair2 accept_rastair2_license=true rastair2_ml_threshold=1.5
 guard_run panels 'multi-panel targeted sequencing' run_targeted_sequencing=true target_regions_file=a.bed,b.bed
 guard_run nofile 'target_regions_file must be specified' run_targeted_sequencing=true
 # the license gate accepts an explicit acceptance
@@ -423,6 +424,36 @@ make_variant .phase2-r2region.oxoflow aligner=bwamem3 taps=true taps_caller=rast
 expanded_to rastair2_mbias_bwamem3 .phase2-r2region.oxoflow "$TMPDIR_TEST/r2region.shell"
 grep -q 'region="chr1:1-500"' "$TMPDIR_TEST/r2region.shell" \
     || fail "rastair2_mbias_region does not reach rastair per-read"
+grep -q -- '--bed "$scratch/per_read.bed.gz"' "$TMPDIR_TEST/r2region.shell" \
+    || fail "rastair2 mbias does not run in its per-sample scratch directory"
+[ "$(grep -c 'bin/select_mbias_cutoffs.sh' main.oxoflow)" -eq 3 ] \
+    || fail "not every rastair2 mbias rule uses the shared cutoffs selector"
+
+echo "==> Phase 2: rastair2 M-bias cutoffs selection (longest contig, non-empty)"
+mkdir -p "$TMPDIR_TEST/mbias"
+printf 'chr1\t1000\nchr2\t5000\nchrM\t16000\n' > "$TMPDIR_TEST/mbias/reference.fa.fai"
+printf '1,2,3,4\n5,6,7,8\n' > "$TMPDIR_TEST/mbias/chr1_cutoffs.txt"
+printf '9,10,11,12\n13,14,15,16\n' > "$TMPDIR_TEST/mbias/chr2_cutoffs.txt"
+printf '17,18,19,20\n21,22,23,24\n' > "$TMPDIR_TEST/mbias/chrM_cutoffs.txt"
+bin/select_mbias_cutoffs.sh S1 "$TMPDIR_TEST/mbias/reference.fa.fai" \
+    "$TMPDIR_TEST/mbias/out.txt" "$TMPDIR_TEST/mbias"/*_cutoffs.txt
+[ -s "$TMPDIR_TEST/mbias/out.txt" ] \
+    || fail "mbias cutoffs selection wrote an empty file"
+[ "$(cat "$TMPDIR_TEST/mbias/out.txt")" = "$(cat "$TMPDIR_TEST/mbias/chrM_cutoffs.txt")" ] \
+    || fail "mbias cutoffs selection did not choose the longest contig"
+# sample-prefixed names are accepted too
+mkdir -p "$TMPDIR_TEST/mbias/prefixed"
+printf '1,2,3,4\n5,6,7,8\n' > "$TMPDIR_TEST/mbias/prefixed/S1.chr1_cutoffs.txt"
+bin/select_mbias_cutoffs.sh S1 "$TMPDIR_TEST/mbias/reference.fa.fai" \
+    "$TMPDIR_TEST/mbias/prefixed/out.txt" "$TMPDIR_TEST/mbias/prefixed"/*_cutoffs.txt
+[ "$(cat "$TMPDIR_TEST/mbias/prefixed/out.txt")" = "$(cat "$TMPDIR_TEST/mbias/prefixed/S1.chr1_cutoffs.txt")" ] \
+    || fail "mbias cutoffs selection does not accept sample-prefixed cutoffs files"
+# no estimate: the call must still run, with an empty cutoffs file
+mkdir -p "$TMPDIR_TEST/mbias/empty"
+bin/select_mbias_cutoffs.sh S1 "$TMPDIR_TEST/mbias/reference.fa.fai" \
+    "$TMPDIR_TEST/mbias/empty/out.txt" "$TMPDIR_TEST/mbias/empty"/*_cutoffs.txt
+[ -f "$TMPDIR_TEST/mbias/empty/out.txt" ] && [ ! -s "$TMPDIR_TEST/mbias/empty/out.txt" ] \
+    || fail "mbias cutoffs selection without cutoffs did not write an empty file"
 # rastair 0.8 with explicit trims
 "$OXO" dry-run main.oxoflow --samples first:1 aligner=bwamem3 taps=true trim_OT=2,0,2,0 > "$TMPDIR_TEST/r8trim.txt" 2>&1
 if grep -qE 'rastair_mbias_bwamem3_cohort_S1 +\[run:' "$TMPDIR_TEST/r8trim.txt"; then
