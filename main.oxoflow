@@ -269,19 +269,41 @@ nomeseq = false
 comprehensive = false
 meth_cutoff = ""
 no_overlap = true
+# Ignore methylation in the first n bases of the 5' end of R1 (also used for
+# single-end reads; upstream --ignore_r1, default 0).
 ignore_r1 = 0
 # R2 ignore defaults are estimated like upstream 5.0.0: empty means auto
 # (0 when Trim Galore already handles that R2 end — clip_r2 /
 # three_prime_clip_r2, a trimming preset or --rrbs — else 2). Set a number to
 # override; 0 disables the flag.
 ignore_r2 = ""
+# Ignore methylation in the last n bases of the 3' end of R1 (also used for
+# single-end reads; upstream --ignore_3prime_r1, default 0).
 ignore_3prime_r1 = 0
+# Ignore methylation in the last n bases of the 3' end of R2 (upstream
+# --ignore_3prime_r2). Empty means auto: 0 with a trimming preset,
+# three_prime_clip_r2 or --rrbs, else 2; set a number to override, 0 disables.
 ignore_3prime_r2 = ""
+# Relax Bismark's alignment stringency (upstream --relax_mismatches): adds
+# --score_min L,0,-<num_mismatches>; cannot be combined with local_alignment
+# for the bismark aligner.
 relax_mismatches = false
+# Penalty used with relax_mismatches (upstream --num_mismatches, default 0.6;
+# 0.6 allows about 0.6 x read length).
 num_mismatches = 0.6
+# Allow soft-clipping with Bismark --local (upstream --local_alignment;
+# disables the combined index and cannot be combined with relax_mismatches
+# for the bismark aligner).
 local_alignment = false
+# Minimum insert size for valid paired-end alignments (upstream --minins,
+# paired-end only; empty = no flag, Bismark default 0).
 minins = ""
+# Maximum insert size for valid paired-end alignments (upstream --maxins,
+# paired-end only; empty = no flag, Bismark default 500; em_seq forces 1000).
 maxins = ""
+# Bismark only: pass --unmapped and publish unmapped reads as FASTQ under
+# results/bismark/alignments/unmapped/<sample>/ (upstream --unmapped; also
+# works in 5-Base/TAPS mode; see README deviation 34).
 unmapped = false
 # Bismark combined CT+GA index (upstream 5.0.0 --combined_index, default
 # "auto"): "auto" builds the index with --combined_genome and aligns with
@@ -354,6 +376,10 @@ target_regions_file = ""
 # directory/metrics outputs (see README deviations). Never silently dropped:
 # config_guard rejects a missing/empty BED or a duplicate/colliding name.
 target_panels_manifest = ""
+# QualiMap BamQC target regions (upstream: --bamqc_regions_file, default
+# empty): a GFF or BED file passed to QualiMap as --gff for coverage stats
+# over a region list (e.g. targeted methylation sequencing); requires
+# run_qualimap.
 bamqc_regions_file = ""
 # Methyldackel options (upstream params with the same defaults, active on
 # the bwameth branch when TAPS is off)
