@@ -250,6 +250,15 @@ grep -q 'out_dir_abs="'"$OUT_ABS"'"' "$TMPDIR_TEST/abs.txt" \
     || fail "MultiQC has no absolute out_dir case"
 grep -q 'case "\$f" in' "$TMPDIR_TEST/abs.txt" \
     || fail "report/MultiQC staging has no absolute input-path case"
+# absolute cleanup must be relative-deletion based (engine safety guard)
+grep -qF '(cd '"$OUT_ABS"'/multiqc/bismark && rm -rf multiqc_data)' "$TMPDIR_TEST/abs.txt" \
+    || fail "MultiQC does not clean its absolute data dir with a relative deletion"
+if grep -qF 'rm -rf '"$OUT_ABS" "$TMPDIR_TEST/abs.txt"; then
+    fail "an absolute recursive deletion is still present"
+fi
+"$OXO" dry-run main.oxoflow --samples first:1 "out_dir=$OUT_ABS" run_qualimap=true > "$TMPDIR_TEST/abs-qual.txt" 2>&1
+grep -qF '(cd '"$OUT_ABS"'/bismark/qualimap/bamqc && rm -rf S1)' "$TMPDIR_TEST/abs-qual.txt" \
+    || fail "qualimap does not clean its absolute output dir with a relative deletion"
 
 echo "==> single-end mode: engine metadata capability probe"
 # Metadata binding ({meta.*} + [workflow] metadata_file) landed in the engine
