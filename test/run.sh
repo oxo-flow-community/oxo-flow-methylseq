@@ -10,7 +10,23 @@ OXO=${OXO:-oxo-flow}
 # gitignored, so leftovers from a previous live run silently flip those
 # assertions on re-runs (CI-fresh clones are unaffected) — start every suite
 # from a clean slate.
-rm -rf results .oxo-flow logs
+rm -rf results .oxo-flow logs refs
+TMPDIR_TEST=$(mktemp -d "${TMPDIR:-/tmp}/oxo-methylseq-test.XXXXXX")
+trap 'rm -rf "$TMPDIR_TEST"' EXIT
+
+# Expanded shell for one rule (all instances), comments stripped so assertions
+# match executable flags rather than explanatory comments.
+expanded() {
+    local workflow=${2:-main.oxoflow}
+    "$OXO" debug "$workflow" -r "$1" 2>&1 \
+        | sed -n '/Shell (expanded):/,$p' \
+        | sed '/^[[:space:]]*#/d'
+}
+
+fail() {
+    echo "FAIL: $*" >&2
+    exit 1
+}
 
 echo "==> validate"
 "$OXO" validate main.oxoflow
@@ -18,21 +34,146 @@ echo "==> validate"
 echo "==> lint (warnings are acceptable, errors are not)"
 "$OXO" lint main.oxoflow
 
+echo "==> tool pins match nf-core/methylseq 5.0.0"
+grep -q 'bioconda::bismark=3.6.0' envs/bismark.yaml envs/bismark_genomeprep.yaml \
+    || fail "Bismark is not pinned to 3.6.0"
+grep -q 'bioconda::trim-galore=2.7.0' envs/trimgalore.yaml \
+    || fail "Trim Galore is not pinned to 2.7.0"
+if grep -q 'trim-galore=0.6.10\|cutadapt=4.9\|pigz=2.8' envs/trimgalore.yaml; then
+    fail "Trim Galore 2.7.0 env still carries the 0.6.10 cutadapt/pigz pins"
+fi
+grep -q 'bioconda::samtools=1.25' envs/samtools.yaml envs/samtools_faidx.yaml \
+    || fail "samtools is not pinned to 1.25"
+grep -q 'bioconda::samtools=1.22.1' envs/bwa.yaml \
+    || fail "the BWA-MEM env must keep the upstream 1.22.1 samtools pin"
+grep -q 'bioconda::picard=3.5.0' envs/picard.yaml \
+    || fail "Picard is not pinned to 3.5.0"
+grep -q 'bioconda::multiqc=1.35' envs/multiqc.yaml \
+    || fail "MultiQC is not pinned to 1.35"
+grep -q 'bioconda::bwameth=0.2.10' envs/bwameth.yaml \
+    || fail "bwameth is not pinned to 0.2.10"
+grep -q '"tag": "5.0.0"' metadata.json \
+    || fail "metadata.json source tag is not 5.0.0"
+grep -q '"sha": "46c8b0a474ec379d4bd6b20d7f496c7d32455cc5"' metadata.json \
+    || fail "metadata.json source sha is not the 5.0.0 tag"
+
 echo "==> dry-run with default config"
 # oxo-flow v0.11.0 prints the plan to stderr; capture both streams
-"$OXO" dry-run main.oxoflow --samples first:1 > /tmp/oxo-dryrun-$$.txt 2>&1
-grep -qE "would (run|execute)" /tmp/oxo-dryrun-$$.txt
+"$OXO" dry-run main.oxoflow --samples first:1 > "$TMPDIR_TEST/default.txt" 2>&1
+grep -qE "would (run|execute)" "$TMPDIR_TEST/default.txt"
 
 echo "==> debug: expanded commands contain no literal {wildcards}"
 "$OXO" debug main.oxoflow 2>&1 | grep -q '{sample}' && { echo "unexpanded wildcards in debug output"; exit 1; } || true
+
+echo "==> 5.0.0 default path: combined index + Bismark 3.6 threading"
+expanded bismark_genomepreparation | grep -q -- '--combined_genome' \
+    || fail "genome preparation does not request --combined_genome"
+expanded bismark_genomepreparation | grep -q -- '--parallel $pthreads' \
+    || fail "genome preparation does not request --parallel"
+expanded bismark_align | grep -q -- '--combined_index' \
+    || fail "Bismark alignment has no --combined_index path"
+expanded bismark_align | grep -q -- '-p $pthreads' \
+    || fail "Bismark alignment has no Bowtie 2 -p threading"
+if expanded bismark_align | grep -q -- '--multicore'; then
+    fail "Bismark alignment still uses the 4.x --multicore model"
+fi
+expanded bismark_deduplicate | grep -q -- '--parallel $pthreads' \
+    || fail "deduplicate_bismark does not request --parallel"
+
+echo "==> 5.0.0 default path: Trim Galore 2.7.0 raw + trimmed FastQC"
+expanded trimgalore | grep -q -- '--fastqc_raw --fastqc' \
+    || fail "Trim Galore does not request raw + trimmed FastQC"
+expanded trimgalore | grep -q -- '--fastqc_args' \
+    || fail "Trim Galore FastQC does not receive --fastqc_args"
+expanded trimgalore | grep -q -- 'trimming_report.json' \
+    || fail "Trim Galore JSON reports are not produced"
+# FastQC runs inside Trim Galore in the default path (upstream 5.0.0)
+if grep -qE '^  [0-9]+\. fastqc_cohort_S1 +\[run:' "$TMPDIR_TEST/default.txt"; then
+    fail "standalone FastQC should not run when trimming is enabled"
+fi
+
+echo "==> 5.0.0 default path: split methylation calls + R2 auto defaults"
+grep -A 6 'bismark_methylationextractor_cohort_S1 .*\[run:' "$TMPDIR_TEST/default.txt" \
+    | grep -q 'methylation_calls/CpG_OT_' \
+    || fail "default extraction does not declare the split CpG_OT files"
+if grep -A 6 'bismark_methylationextractor_cohort_S1 .*\[run:' "$TMPDIR_TEST/default.txt" \
+    | grep -q 'CpG_context_'; then
+    fail "default extraction declares merged CpG_context files"
+fi
+extractor_shell=$(expanded bismark_methylationextractor)
+grep -q -- '--ignore_r2 \$ignore_r2' <<<"$extractor_shell" \
+    || fail "extraction has no --ignore_r2 path"
+grep -q 'ignore_r2=2' <<<"$extractor_shell" \
+    || fail "default extraction does not fall back to --ignore_r2 2"
+grep -q -- '--ignore_3prime_r2 \$ignore_3prime_r2' <<<"$extractor_shell" \
+    || fail "extraction has no --ignore_3prime_r2 path"
+grep -q 'ignore_3prime_r2=2' <<<"$extractor_shell" \
+    || fail "default extraction does not fall back to --ignore_3prime_r2 2"
+if expanded bismark_methylationextractor | grep -q -e '--multicore' -e '--buffer_size'; then
+    fail "methylation extractor still passes 4.x --multicore/--buffer_size"
+fi
+# an R2 end handled by Trim Galore drops the default ignore
+"$OXO" dry-run main.oxoflow --samples first:1 clip_r2=5 > "$TMPDIR_TEST/clip.txt" 2>&1
+grep -q 'r2_5p_handled=true' "$TMPDIR_TEST/clip.txt" \
+    || fail "R2 ignore auto rule does not react to clip_r2"
+
+echo "==> 5.0.0 --skip_fastqc: Trim Galore runs without FastQC"
+"$OXO" dry-run main.oxoflow --samples first:1 skip_fastqc=true > "$TMPDIR_TEST/nofastqc.txt" 2>&1
+grep -qE 'trimgalore_nofastqc_cohort_S1 +\[run:' "$TMPDIR_TEST/nofastqc.txt" \
+    || fail "skip_fastqc does not select the no-FastQC Trim Galore rule"
+if grep -qE 'trimgalore_cohort_S1 +\[run:' "$TMPDIR_TEST/nofastqc.txt"; then
+    fail "skip_fastqc still runs the FastQC Trim Galore rule"
+fi
+
+echo "==> 5.0.0 --skip_trimming: raw reads reach Bismark, standalone FastQC runs"
+"$OXO" dry-run main.oxoflow --samples first:1 skip_trimming=true > "$TMPDIR_TEST/skiptrim.txt" 2>&1
+grep -qE 'fastqc_cohort_S1 +\[run:' "$TMPDIR_TEST/skiptrim.txt" \
+    || fail "skip_trimming does not run the standalone FASTQC rule"
+grep -qE 'bismark_align_cohort_S1 +\[run:' "$TMPDIR_TEST/skiptrim.txt" \
+    || fail "skip_trimming does not run Bismark alignment"
+if grep -qE 'trimgalore_cohort_S1 +\[run:' "$TMPDIR_TEST/skiptrim.txt"; then
+    fail "skip_trimming still runs Trim Galore"
+fi
+grep -q 'test/fixtures/raw/S1_R1.fastq.gz' "$TMPDIR_TEST/skiptrim.txt" \
+    || fail "skip_trimming alignment has no raw-read fallback"
+
+echo "==> 5.0.0 --comprehensive: merged methylation-call variant"
+"$OXO" dry-run main.oxoflow --samples first:1 comprehensive=true > "$TMPDIR_TEST/comp.txt" 2>&1
+grep -qE 'bismark_methylationextractor_comprehensive_cohort_S1 +\[run:' "$TMPDIR_TEST/comp.txt" \
+    || fail "comprehensive=true does not select the merged-call rule"
+if grep -qE 'bismark_methylationextractor_cohort_S1 +\[run:' "$TMPDIR_TEST/comp.txt"; then
+    fail "comprehensive=true still runs the split-call rule"
+fi
+grep -A 6 'bismark_methylationextractor_comprehensive_cohort_S1 .*\[run:' "$TMPDIR_TEST/comp.txt" \
+    | grep -q 'CpG_context_' \
+    || fail "comprehensive=true does not declare merged CpG output"
+if grep -A 6 'bismark_methylationextractor_comprehensive_cohort_S1 .*\[run:' "$TMPDIR_TEST/comp.txt" \
+    | grep -q 'methylation_calls/CpG_OT_'; then
+    fail "comprehensive=true also declares split CpG_OT files"
+fi
+
+echo "==> 5.0.0 bwameth branch: task-local reference + Picard metrics naming"
+"$OXO" dry-run main.oxoflow --samples first:1 aligner=bwameth > "$TMPDIR_TEST/bwameth.txt" 2>&1
+grep -q 'bwameth_ref' "$TMPDIR_TEST/bwameth.txt" \
+    || fail "bwameth alignment does not build the task-local reference dir"
+expanded bwameth_align | grep -q -- '--reference "bwameth_ref/\$fa"' \
+    || fail "bwameth alignment does not read the task-local reference"
+if expanded bwameth_align | grep -q 'ln -sf "$PWD".*refs/BwamethIndex'; then
+    fail "bwameth alignment still writes into the shared index"
+fi
+grep -q 'markdup.sorted.metrics.txt' "$TMPDIR_TEST/bwameth.txt" \
+    || fail "Picard MarkDuplicates metrics do not use the 5.0.0 .metrics.txt name"
+if grep -q 'MarkDuplicates.metrics.txt' "$TMPDIR_TEST/bwameth.txt"; then
+    fail "Picard MarkDuplicates still uses the 4.x metrics file name"
+fi
 
 echo "==> single-end mode: engine metadata capability probe"
 # Metadata binding ({meta.*} + [workflow] metadata_file) landed in the engine
 # after the 0.16.0 release. Old engines render the placeholder literally in
 # the dry-run plan; the resolved engine bakes the metadata row in. The
 # single-end dry-run below needs the resolved engine, so skip it otherwise.
-"$OXO" dry-run test/fixtures/metaprobe/probe.oxoflow > /tmp/oxo-metaprobe-$$.txt 2>&1
-if grep -q '{meta\.' /tmp/oxo-metaprobe-$$.txt; then
+"$OXO" dry-run test/fixtures/metaprobe/probe.oxoflow > "$TMPDIR_TEST/metaprobe.txt" 2>&1
+if grep -q '{meta\.' "$TMPDIR_TEST/metaprobe.txt"; then
     echo "SKIP single-end test (engine does not resolve {meta.*}; needs oxo-flow >= 0.17.0)"
 else
     echo "==> single-end mode dry-run (metadata_file + single_end_mode = true, sample S3)"
@@ -41,18 +182,25 @@ else
     sed -e 's|^# metadata_file = "metadata/samples.tsv"|metadata_file = "metadata/samples.tsv"|' \
         -e 's/^single_end_mode = false$/single_end_mode = true/' \
         main.oxoflow > .se-tmp.oxoflow
-    trap 'rm -f .se-tmp.oxoflow' EXIT
-    "$OXO" dry-run .se-tmp.oxoflow --samples @test/fixtures/samples_se.tsv > /tmp/oxo-sedry-$$.txt 2>&1
-    grep -qE "would (run|execute)" /tmp/oxo-sedry-$$.txt
+    trap 'rm -f .se-tmp.oxoflow; rm -rf "$TMPDIR_TEST"' EXIT
+    "$OXO" dry-run .se-tmp.oxoflow --samples @test/fixtures/samples_se.tsv > "$TMPDIR_TEST/sedry.txt" 2>&1
+    grep -qE "would (run|execute)" "$TMPDIR_TEST/sedry.txt"
     # the single-end chain runs for S3 ...
-    for se_rule in fastqc_se trimgalore_se bismark_align_se bismark_deduplicate_se bismark_methylationextractor_se bismark_report_se; do
-        grep -qE "${se_rule}_cohort_S3 +\[run:" /tmp/oxo-sedry-$$.txt
+    for se_rule in trimgalore_se bismark_align_se bismark_deduplicate_se bismark_methylationextractor_se bismark_report_se; do
+        grep -qE "${se_rule}_cohort_S3 +\[run:" "$TMPDIR_TEST/sedry.txt"
     done
+    # ... with the 5.0.0 raw + trimmed FastQC reports and JSON logs ...
+    grep -q -- '--fastqc_raw --fastqc' "$TMPDIR_TEST/sedry.txt" \
+        || fail "single-end Trim Galore does not request raw + trimmed FastQC"
+    grep -q -- 'S3.fastq.gz_trimming_report.json' "$TMPDIR_TEST/sedry.txt" \
+        || fail "single-end Trim Galore JSON reports are not produced"
+    grep -q -- 'S3_raw_fastqc.html' "$TMPDIR_TEST/sedry.txt" \
+        || fail "single-end raw FastQC output is not written"
     # ... and the paired-end chain stays off. Since engine 0.17.0 (#293/#239)
     # when-false instances are pruned from the plan instead of being listed
     # with [skip: when condition false], so assert they never run.
     for pe_rule in fastqc trimgalore bismark_align bismark_deduplicate bismark_methylationextractor bismark_report; do
-        if grep -qE "${pe_rule}_cohort_S3 +\[run:" /tmp/oxo-sedry-$$.txt; then
+        if grep -qE "${pe_rule}_cohort_S3 +\[run:" "$TMPDIR_TEST/sedry.txt"; then
             echo "FAIL: ${pe_rule}_cohort_S3 should not run in single-end mode"; exit 1
         fi
     done
