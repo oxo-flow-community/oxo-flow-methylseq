@@ -156,7 +156,8 @@ cd oxo-flow-methylseq
   rule group (`envs/*.yaml`): `bismark=3.6.0` (genome preparation,
   alignment, deduplication, extraction, reports), `trim-galore=2.7.0`,
   `fastqc=0.12.1` (standalone `skip_trimming` path), `samtools=1.25` /
-  `htslib=1.25`, `bwameth=0.2.10`, `bwa=0.7.19`, `picard=3.5.0`,
+  `htslib=1.25` (the BWA-MEM env keeps the upstream 1.22.1 pin),
+  `bwameth=0.2.10`, `bwa=0.7.19`, `picard=3.5.0`,
   `methyldackel=0.6.1`, `rastair=0.8.2`, `qualimap=2.3`, `preseq=3.2.0`,
   `bedtools=2.31.1`, `multiqc=1.35`, `coreutils=9.5`, `tar=1.34`,
   `gzip=1.13`, `r-base=4.4.0`, created on demand from
