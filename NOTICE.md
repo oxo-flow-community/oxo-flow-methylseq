@@ -26,4 +26,14 @@ LICENSE.upstream (fetched from the upstream repository at the ported
 commit 46c8b0a474ec379d4bd6b20d7f496c7d32455cc5, tag 5.0.0).
 (Apache-2.0 §4(d): attribution notices from the Source form must be
 retained.)
+
+bin/widen_targets_cpg.sh and bin/methylation_summary.sh are vendored
+verbatim from nf-core/methylseq 5.0.0 (MIT) so the 5.0.0 targeted filters
+and the rastair 2 MultiQC summary stay byte-identical to upstream.
+
+rastair version 2 (used behind the accept_rastair2_license gate) is free
+for non-commercial research use only. Commercial use requires a license
+from Oxford University Innovation (enquiries@innovation.ox.ac.uk, reference
+24811). Publications using its results must include the notice:
+Copyright © 2025, University of Oxford.
 ---------------------------------------------------------------------

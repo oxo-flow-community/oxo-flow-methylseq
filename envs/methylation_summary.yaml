@@ -1,0 +1,12 @@
+# Environment for the rastair 2 MultiQC summary — pinned exactly to the
+# upstream nf-core/methylseq 5.0.0 rastair2_summary module environment
+# (modules/local/rastair2_summary/environment.yml: gawk=5.3.1, gzip=1.15).
+# Only the rastair2 mode of bin/methylation_summary.sh is wired in Phase 2;
+# the other summary branches remain Phase 3.
+name: methylation_summary
+channels:
+  - conda-forge
+  - bioconda
+dependencies:
+  - conda-forge::gawk=5.3.1
+  - conda-forge::gzip=1.15
