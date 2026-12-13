@@ -842,7 +842,7 @@ else
     sed -e 's|^# metadata_file = "metadata/samples.tsv"|metadata_file = "metadata/samples.tsv"|' \
         -e 's/^single_end_mode = false$/single_end_mode = true/' \
         main.oxoflow > .se-tmp.oxoflow
-    trap 'rm -f .se-tmp.oxoflow; rm -rf "$TMPDIR_TEST"' EXIT
+    trap 'rm -f .phase2-*.oxoflow .phase3-*.oxoflow .se-tmp.oxoflow; rm -rf "$TMPDIR_TEST"' EXIT
     "$OXO" dry-run .se-tmp.oxoflow --samples @test/fixtures/samples_se.tsv > "$TMPDIR_TEST/sedry.txt" 2>&1
     grep -qE "would (run|execute)" "$TMPDIR_TEST/sedry.txt"
     # the single-end chain runs for S3 ...
