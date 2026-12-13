@@ -1,0 +1,10 @@
+# Environment for fgumi extract/fastq/zipper/sort/dedup (upstream
+# nf-core/methylseq 5.0.0 modules: bioconda::fgumi=0.9.0; fgumi/fastq also
+# pins gzip=1.14). One env instead of the five identical upstream envs.
+name: fgumi
+channels:
+  - conda-forge
+  - bioconda
+dependencies:
+  - bioconda::fgumi=0.9.0
+  - conda-forge::gzip=1.14
