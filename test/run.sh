@@ -260,7 +260,7 @@ echo "==> 5.0.0 bwameth branch: task-local reference + Picard metrics naming"
 grep -q 'bwameth_ref' "$TMPDIR_TEST/bwameth.txt" \
     || fail "bwameth alignment does not build the task-local reference dir"
 expanded_to bwameth_align main.oxoflow "$TMPDIR_TEST/bwameth.shell"
-grep -q -- '--reference "bwameth_ref/\$fa"' "$TMPDIR_TEST/bwameth.shell" \
+grep -q -- '--reference "$SCRATCH/bwameth_ref/\$fa"' "$TMPDIR_TEST/bwameth.shell" \
     || fail "bwameth alignment does not read the task-local reference"
 if grep -q 'ln -sf "$PWD".*refs/BwamethIndex' "$TMPDIR_TEST/bwameth.shell"; then
     fail "bwameth alignment still writes into the shared index"
@@ -498,7 +498,7 @@ make_variant .phase2-r2region.oxoflow aligner=bwamem3 taps=true taps_caller=rast
 expanded_to rastair2_mbias_bwamem3 .phase2-r2region.oxoflow "$TMPDIR_TEST/r2region.shell"
 grep -q 'region="chr1:1-500"' "$TMPDIR_TEST/r2region.shell" \
     || fail "rastair2_mbias_region does not reach rastair per-read"
-grep -q -- '--bed "$scratch/per_read.bed.gz"' "$TMPDIR_TEST/r2region.shell" \
+grep -q -- '--bed "$SCRATCH/per_read.bed.gz"' "$TMPDIR_TEST/r2region.shell" \
     || fail "rastair2 mbias does not run in its per-sample scratch directory"
 [ "$(grep -c 'bin/select_mbias_cutoffs.sh' main.oxoflow)" -eq 3 ] \
     || fail "not every rastair2 mbias rule uses the shared cutoffs selector"
@@ -1248,17 +1248,17 @@ echo "==> review HIGH 6: two samples cannot steal each other's summary scratch f
 expanded_instance methylation_summary methylation_summary_cohort_S1 main.oxoflow "$TMPDIR_TEST/reg-h6-s1.sh"
 expanded_instance methylation_summary methylation_summary_cohort_S2 main.oxoflow "$TMPDIR_TEST/reg-h6-s2.sh"
 SB="$TMPDIR_TEST/reg-h6-sb"
-mkdir -p "$SB/bin" "$SB/results/bismark/methylation_calls/methylation_coverage" \
+mkdir -p "$SB/bin" "$SB/tmp" "$SB/results/bismark/methylation_calls/methylation_coverage" \
     "$SB/results/methylation_summary"
 cp -R bin/. "$SB/bin/"
 for sample in S1 S2; do
     { printf 'chr1\t500\t501\t50\t1\t1\n'; printf 'chr1\t600\t601\t100\t2\t0\n'; } \
         | gzip > "$SB/results/bismark/methylation_calls/methylation_coverage/${sample}_1_val_1_bismark_bt2_pe.deduplicated.bismark.cov.gz"
 done
-( cd "$SB" && OXO_TEST_SUMMARY_SLEEP=2 bash "$TMPDIR_TEST/reg-h6-s1.sh" ) \
+( cd "$SB" && TMPDIR="$SB/tmp" OXO_TEST_SUMMARY_SLEEP=2 bash "$TMPDIR_TEST/reg-h6-s1.sh" ) \
     > "$TMPDIR_TEST/reg-h6-s1.log" 2>&1 &
 H6_PID1=$!
-( cd "$SB" && OXO_TEST_SUMMARY_SLEEP=2 bash "$TMPDIR_TEST/reg-h6-s2.sh" ) \
+( cd "$SB" && TMPDIR="$SB/tmp" OXO_TEST_SUMMARY_SLEEP=2 bash "$TMPDIR_TEST/reg-h6-s2.sh" ) \
     > "$TMPDIR_TEST/reg-h6-s2.log" 2>&1 &
 H6_PID2=$!
 H6_RC=0
@@ -1276,6 +1276,9 @@ for sample in S1 S2; do
 done
 if find "$SB" -maxdepth 1 -name '.methylation-summary*' | grep -q .; then
     fail "a per-sample methylation summary left a shared scratch directory behind"
+fi
+if [ -n "$(find "$SB/tmp" -mindepth 1 -print -quit)" ]; then
+    fail "a per-sample methylation summary left its private scratch directory behind"
 fi
 
 echo "==> review MEDIUM 8: methylsieve region tables are collected case-insensitively"
@@ -1374,7 +1377,7 @@ cat > "$SB/results/methurator/summaries/S1.yml" <<'YML'
   asymptote(1000t): 0.8
   data:
 YML
-( cd "$SB" && bash "$TMPDIR_TEST/reg-l11-block.sh" ) \
+( cd "$SB" && WORK="$SB/multiqc_work" bash "$TMPDIR_TEST/reg-l11-block.sh" ) \
     || fail "the methurator MultiQC staging block failed"
 for cov in 1 10 15; do
     grep -q "S1 @${cov}x" "$SB/multiqc_work/methurator_mqc.tsv" \
@@ -1525,5 +1528,223 @@ grep -q -- '--minins 100 --maxins 500' "$SB/calls.log" \
     || fail "the paired-end control alignment dropped --minins/--maxins"
 grep -q '^extractor ' "$SB/calls.log" \
     || fail "the paired-end control extractor did not run"
+
+echo "==> W40: private scratch isolation, derived QualiMap heap and unchanged strictness"
+make_variant .phase3-w40-bismark.oxoflow run_qualimap=true
+make_variant .phase3-w40-bwameth.oxoflow aligner=bwameth run_qualimap=true
+make_variant .phase3-w40-bwamem.oxoflow aligner=bwamem run_qualimap=true
+make_variant .phase3-w40-bwamem3.oxoflow aligner=bwamem3 run_qualimap=true
+make_variant .phase3-w40-bwamem3-picard.oxoflow aligner=bwamem3 dedup_tool=picard
+make_variant .phase3-w40-umi-bwameth.oxoflow aligner=bwameth with_umi=true umi_read_structure='8M+T 8M+T'
+make_variant .phase3-w40-targeted-bismark.oxoflow run_targeted_sequencing=true \
+    target_regions_file=test/fixtures/refs/targets.bed collecthsmetrics=true run_methylation_summary=true
+make_variant .phase3-w40-panels-bismark.oxoflow run_targeted_sequencing=true \
+    target_panels_manifest=test/fixtures/refs/panels.tsv collecthsmetrics=true run_methylation_summary=true
+make_variant .phase3-w40-rastair-bwameth.oxoflow aligner=bwameth taps=true \
+    run_targeted_sequencing=true target_regions_file=test/fixtures/refs/targets.bed
+make_variant .phase3-w40-rastair2-bwameth.oxoflow aligner=bwameth taps=true taps_caller=rastair2 \
+    accept_rastair2_license=true run_targeted_sequencing=true target_regions_file=test/fixtures/refs/targets.bed \
+    run_methylation_summary=true
+make_variant .phase3-w40-rastair2-bwamem.oxoflow aligner=bwamem taps_caller=rastair2 accept_rastair2_license=true
+make_variant .phase3-w40-controls.oxoflow control_fasta=test/fixtures/refs/controls.fa \
+    control_contigs=chr1 run_riker=true
+make_variant .phase3-w40-hisat.oxoflow aligner=bismark_hisat known_splices=test/fixtures/refs/targets.bed
+for variant in bismark bwameth bwamem bwamem3 bwamem3-picard umi-bwameth targeted-bismark \
+               panels-bismark rastair-bwameth rastair2-bwameth rastair2-bwamem controls hisat; do
+    "$OXO" debug ".phase3-w40-$variant.oxoflow" > "$TMPDIR_TEST/w40-$variant.debug" 2>&1 \
+        || fail "debug failed for the W40 $variant branch variant"
+done
+python3 - "$TMPDIR_TEST" <<'PY' || fail "W40 scratch/QualiMap/strictness assertions failed"
+import re
+import sys
+from pathlib import Path
+
+tmp = Path(sys.argv[1])
+text = Path("main.oxoflow").read_text()
+
+SAMPLE = {
+    "bismark_align", "bismark_align_se", "bwameth_align", "bwamem3_align_sorted",
+    "samtools_sort", "samtools_sort_alignment",
+    "picard_markduplicates", "picard_markduplicates_bwamem", "dupblaster", "mako",
+    "picard_markduplicates_bwamem3", "rastair2_mbias_bwameth", "rastair2_mbias_bwamem",
+    "rastair2_mbias_bwamem3", "bismark_report", "bismark_report_se",
+    "qualimap_bamqc", "qualimap_bamqc_alt", "qualimap_bamqc_bwamem3",
+    "bedtools_intersect_rastair", "bedtools_intersect_rastair2",
+    "riker_multi", "riker_multi_se", "methurator_gtestimator", "methurator_plot",
+    "control_bismark_calls", "methylation_summary", "methylsieve_collate",
+    "methylsieve", "methylsieve_regions", "fgumi_sort_template",
+    "fgumi_sort_coordinate", "fgumi_runall", "fgumi_sort_bwamem3",
+    "fgumi_sort_bwamem3_nodedup", "filter_bedgraph_panels", "filter_cov_panels",
+    "picard_collecthsmetrics_panels", "targeted_panels_methylation_summary",
+    "targeted_methylation_summary_rastair2",
+}
+SINGLE = {
+    "bwamem3_index", "bismark_summary", "picard_bedtointervallist",
+    "widen_targets_cpg", "widen_targets_cpg_panels",
+    "multiqc", "multiqc_bwameth", "multiqc_bwamem", "multiqc_bwamem3",
+}
+CONTIG = {"control_contigs_check"}
+NONSTRICT = {
+    "bwamem3_index", "bismark_align", "bismark_align_se", "bwameth_align",
+    "bwamem3_align_sorted", "samtools_sort", "samtools_sort_alignment",
+    "picard_markduplicates", "picard_markduplicates_bwamem", "dupblaster", "mako",
+    "picard_markduplicates_bwamem3", "bismark_report", "bismark_report_se",
+    "bismark_summary", "qualimap_bamqc", "qualimap_bamqc_alt",
+    "qualimap_bamqc_bwamem3", "picard_bedtointervallist", "widen_targets_cpg",
+    "control_contigs_check", "multiqc", "multiqc_bwameth", "multiqc_bwamem",
+    "multiqc_bwamem3",
+}
+STRICT = SAMPLE | SINGLE | CONTIG
+STRICT = {
+    r for r in STRICT
+    if r not in NONSTRICT
+}
+
+def parse_rules(src):
+    rules = {}
+    cur = None
+    in_rule = False
+    in_shell = False
+    buf = []
+    for line in src.splitlines():
+        if line.strip() == "[[rules]]":
+            if cur is not None:
+                rules[cur] = "\n".join(buf)
+            cur = None
+            in_rule = True
+            in_shell = False
+            buf = []
+        elif in_rule and cur is None and line.startswith('name = "'):
+            cur = line.split('"')[1]
+        elif cur is not None and line.startswith('shell = """'):
+            in_shell = True
+        elif in_shell and line.strip() == '"""':
+            in_shell = False
+        elif in_shell:
+            buf.append(line)
+    if cur is not None:
+        rules[cur] = "\n".join(buf)
+    return rules
+
+rules = parse_rules(text)
+errors = []
+
+def check(cond, msg):
+    if not cond:
+        errors.append(msg)
+
+expected_all = SAMPLE | SINGLE | CONTIG
+for name in sorted(expected_all):
+    if name not in rules:
+        check(False, f"{name}: rule not found in main.oxoflow")
+for name in sorted(rules):
+    if "mktemp " in rules[name] and name not in expected_all:
+        check(False, f"{name}: unexpected mktemp scratch rule")
+
+FORBIDDEN = [
+    "mkdir -p tmp", "--TMP_DIR tmp", "--TMP_DIR .", "--tmp-dir .",
+    "tmpdir=./tmp", "java.io.tmpdir=./tmp", "-T collate_tmp",
+    "> known_splices.txt", "--known-splicesite-infile known_splices.txt",
+    'scratch=".', 'scratch="$PWD', "report_work", "summary_work",
+    "mkdir -p bwameth_ref", '--reference "bwameth_ref/',
+    ".rastair2-mbias-", ".targeted-{sample}", ".riker-{sample}",
+    ".methurator-{sample}", ".methurator-plot-{sample}", ".control-bismark-{sample}",
+    ".methylation-summary-{sample}", ".methylsieve-{sample}",
+    ".methylsieve-region-{sample}", ".fgumi-runall-{sample}",
+    ".targeted-panel-bed-{sample}", ".filter-cov-panels-{sample}",
+    ".picard-panels-{sample}", ".targeted-panel-summary-{sample}",
+    ".targeted-panel-rastair2-{sample}", ".targeted-panels-widen",
+]
+TRAP = "trap 'rm -rf \"$SCRATCH\"' EXIT"
+for name in sorted(expected_all):
+    sh = rules.get(name, "")
+    if name in SAMPLE:
+        prefix = f'SCRATCH=$(mktemp -d "${{TMPDIR:-/tmp}}/{name}.{{sample}}.XXXXXX")'
+        check(prefix in sh, f"{name}: missing per-sample scratch template")
+        check(TRAP in sh, f"{name}: missing EXIT trap")
+    elif name in SINGLE:
+        line = f'SCRATCH=$(mktemp -d "${{TMPDIR:-/tmp}}/{name}.XXXXXX")'
+        check(line in sh, f"{name}: missing singleton scratch template")
+        check(TRAP in sh, f"{name}: missing EXIT trap")
+    else:
+        check('CONTIGS=$(mktemp "${TMPDIR:-/tmp}/control_contigs_check.XXXXXX")' in sh,
+              f"{name}: missing scratch file template")
+        check("trap 'rm -f \"$CONTIGS\"' EXIT" in sh, f"{name}: missing EXIT trap")
+    for bad in FORBIDDEN:
+        if bad in sh:
+            check(False, f"{name}: fixed/shared scratch pattern remains: {bad!r}")
+    if name in NONSTRICT:
+        check(re.search(r'(?m)^\s*set -e', sh) is None,
+              f"{name}: strictness changed (expected non-strict)")
+        m = re.search(r'(?m)^.*mktemp .*$', sh)
+        check(m is not None and "|| exit 1" in m.group(0),
+              f"{name}: non-strict mktemp setup lacks '|| exit 1'")
+    else:
+        check(re.search(r'(?m)^\s*set -euo pipefail', sh) is not None,
+              f"{name}: strictness changed (missing set -euo pipefail)")
+
+for name in ("multiqc", "multiqc_bwameth", "multiqc_bwamem", "multiqc_bwamem3"):
+    sh = rules.get(name, "")
+    check(sh.count("multiqc_work") == 1 and "WORK=\"$SCRATCH/multiqc_work\"" in sh,
+          f"{name}: MultiQC staging dir is not tied to $SCRATCH")
+    check('--outdir "$SCRATCH"' in sh and 'mv "$SCRATCH/multiqc_data"' in sh
+          and 'mv "$SCRATCH/multiqc_report.html"' in sh,
+          f"{name}: MultiQC outputs are not staged in $SCRATCH")
+
+check("--java-mem-size=29491M" not in text, "QualiMap heap is still hardcoded to 29491M")
+check(36864 * 8 // 10 == 29491, "QualiMap 0.8 x 36G arithmetic changed")
+for name in ("qualimap_bamqc", "qualimap_bamqc_alt", "qualimap_bamqc_bwamem3"):
+    sh = rules.get(name, "")
+    check("29491" not in sh, f"{name}: literal 29491 heap hardcode remains")
+    check("XMX=$(({effective_memory_mb} * 8 / 10))" in sh,
+          f"{name}: heap is not derived from effective_memory_mb")
+    check("--java-mem-size=${XMX}M" in sh, f"{name}: java heap flag not derived")
+    check('export _JAVA_OPTIONS="-Djava.io.tmpdir=$SCRATCH"' in sh,
+          f"{name}: _JAVA_OPTIONS tmpdir is not per-sample scratch")
+
+ms = rules.get("methylation_summary", "")
+check('cp "{input[0]}" "$SCRATCH/calls/" 2>/dev/null || cp "{input[1]}" "$SCRATCH/calls/" 2>/dev/null || true' in ms
+      and "no methylation calls found to summarise" in ms,
+      "methylation_summary optional-input fallback lost its empty-calls guard")
+
+# Expanded-shell checks over the branch variants.
+debug_text = ""
+for pattern in ("check-*.debug", "w40-*.debug"):
+    for path in sorted(tmp.glob(pattern)):
+        debug_text += path.read_text(errors="replace")
+check(bool(debug_text),"no expanded debug shells found for the scratch checks")
+for name in sorted(SAMPLE):
+    prefix = f'SCRATCH=$(mktemp -d "${{TMPDIR:-/tmp}}/{name}.'
+    check(prefix in debug_text, f"{name}: per-sample scratch template missing from expanded shells")
+for name in sorted(SINGLE):
+    line = f'SCRATCH=$(mktemp -d "${{TMPDIR:-/tmp}}/{name}.XXXXXX")'
+    check(line in debug_text, f"{name}: singleton scratch template missing from expanded shells")
+check('CONTIGS=$(mktemp "${TMPDIR:-/tmp}/control_contigs_check.XXXXXX")' in debug_text,
+      "control_contigs_check: scratch file template missing from expanded shells")
+for line in debug_text.splitlines():
+    if "mktemp " in line and ".{sample}." in line:
+        check(False, f"unexpanded sample placeholder in mktemp line: {line.strip()}")
+for bad in ("mkdir -p tmp", "--TMP_DIR tmp", "--TMP_DIR .", "--tmp-dir .",
+            "java.io.tmpdir=./tmp", "-T collate_tmp", "> known_splices.txt",
+            'scratch=".', ".rastair2-mbias-", ".targeted-panels-widen"):
+    if bad in debug_text:
+        check(False, f"fixed/shared scratch pattern remains in expanded shells: {bad!r}")
+for line in debug_text.splitlines():
+    if "--java-mem-size=" in line:
+        check("29491" not in line, f"hardcoded 29491M heap in expanded shell: {line.strip()}")
+check("--java-mem-size=${XMX}M" in debug_text, "expanded QualiMap shell has no derived heap flag")
+heaps = re.findall(r"XMX=\$\(\(([0-9]+) \* 8 / 10\)\)", debug_text)
+check(bool(heaps), "expanded QualiMap shell has no derived heap arithmetic")
+check("XMX=$(({effective_memory_mb} * 8 / 10))" not in debug_text,
+      "unexpanded effective_memory_mb placeholder remains in expanded shell")
+check('export _JAVA_OPTIONS="-Djava.io.tmpdir=$SCRATCH"' in debug_text,
+      "expanded QualiMap shell has no per-sample java.io.tmpdir")
+
+if errors:
+    for err in errors:
+        print("FAIL:", err, file=sys.stderr)
+    sys.exit(1)
+print(f"W40 scratch/heap/strictness checks passed: {len(expected_all)} rules")
+PY
 
 echo "PASS"

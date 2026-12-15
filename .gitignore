@@ -13,48 +13,11 @@
 *_2_val_2.fq.gz
 *_trimmed.fq.gz
 
-# Live-run artifacts (results/, workdirs, built indexes)
+# Live-run artifacts (results/, built indexes, tool outputs staged in cwd)
 /results/
 /results-*/
 /refs/
 /S3.fastq.gz
 /*.rastair_mbias_processed.txt
-/*_work/
-/multiqc_plots/
-
-# Scratch files written in the task cwd by the vendored/port shell helpers
-/usable.bed
-/windows.bed
-/windows_seq.bed
-/zcat-bin/
-/.rastair2-mbias-*/
-/.targeted-*/
-/extended.bedGraph
-/intersected.bedGraph
 /*_OT.svg
 /*_OB.svg
-
-# Phase 3 per-rule scratch files (rules run in the project cwd)
-/.methylsieve-*/
-/.methylsieve-region-*/
-/.targeted-panel-*/
-/.targeted-panels-*/
-/.methylation-summary-*/
-/.targeted-panel-summary-*/
-/.targeted-panel-rastair2-*/
-/.methurator-*/
-/.riker-*/
-/.control-bismark-*/
-/.fgumi-runall-*/
-/.filter-cov-panels-*/
-/.picard-panels-*/
-/panel_beds.txt
-/panels.tsv
-/panels.txt
-/contigs.txt
-/merged_targets.bed
-/summary_calls/
-/reference/
-/plots/
-/collate_tmp*
-/bwameth_ref/
