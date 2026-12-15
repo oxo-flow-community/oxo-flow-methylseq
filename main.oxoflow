@@ -956,8 +956,8 @@ conda = "envs/bwa.yaml"
 #      the bwamem3 branch and in Bismark's 5-Base/TAPS mode; default when no
 #      prebuilt --bwamem3_index is supplied). Mirrors the upstream command:
 #      a methylation-only build (`--meth --meth-only`, which skips the plain
-#      FM index that `mem --meth` never reads), scratch files in the work
-#      dir, and --max-memory from the task budget. The upstream module sizes
+#      FM index that `mem --meth` never reads), scratch files in a private
+#      temp dir, and --max-memory from the task budget. The upstream module sizes
 #      memory dynamically at 560 MB per 10 Mb of FASTA; the port requests a
 #      fixed 72G budget (adequate for small/medium references, see README)
 #      and passes the effective budget to bwa-mem3.
@@ -969,6 +969,8 @@ description = "Build the bwa-mem3 --meth index from the reference FASTA (upstrea
 when = "(config.aligner == \"bwamem3\" || (config.aligner == \"bismark\" && (config.taps || config.illumina_5base))) && config.bwamem3_index == \"\""
 depends_on = ["config_guard"]
 shell = """
+SCRATCH=$(mktemp -d "${TMPDIR:-/tmp}/bwamem3_index.XXXXXX") || exit 1
+trap 'rm -rf "$SCRATCH"' EXIT
 rm -rf refs/Bwamem3Index
 mkdir -p refs/Bwamem3Index/bwamem3
 fa=$(basename {config.fasta})
@@ -984,13 +986,13 @@ else
     ln -sf "$fasta_abs" "refs/Bwamem3Index/$fa"
     fasta_src="refs/Bwamem3Index/$fa"
 fi
-# --meth-only and --tmp-dir . are upstream's additions for a --meth build.
+# --meth-only and a scratch --tmp-dir are upstream's additions for a --meth build.
 # --max-memory is the task budget in MiB (upstream derives it from task.memory).
 bwa-mem3 \\
     index \\
     --meth \\
     --meth-only \\
-    --tmp-dir . \\
+    --tmp-dir "$SCRATCH" \\
     --max-memory {effective_memory_mb}M \\
     -t {threads} \\
     -p "refs/Bwamem3Index/bwamem3/$fa" \\
@@ -1898,9 +1900,12 @@ else
 fi
 if [ "{config.aligner}" = "bismark_hisat" ] && [ -n "{config.known_splices}" ]; then
     # Upstream: --known-splicesite-infile <(hisat2_extract_splice_sites.py ...)
-    # (process substitution); the port materializes the same list to a file.
-    hisat2_extract_splice_sites.py {config.known_splices} > known_splices.txt
-    args="$args --known-splicesite-infile known_splices.txt"
+    # (process substitution); the port materializes the same list in a
+    # per-sample temp dir so concurrent samples do not share one file.
+    SCRATCH=$(mktemp -d "${TMPDIR:-/tmp}/bismark_align.{sample}.XXXXXX") || exit 1
+    trap 'rm -rf "$SCRATCH"' EXIT
+    hisat2_extract_splice_sites.py {config.known_splices} > "$SCRATCH/known_splices.txt" || exit 1
+    args="$args --known-splicesite-infile $SCRATCH/known_splices.txt"
 fi
 [ "{config.pbat}" = "true" ] && args="$args --pbat"
 [ "$non_directional" = true ] && args="$args --non_directional"
@@ -2057,9 +2062,12 @@ else
 fi
 if [ "{config.aligner}" = "bismark_hisat" ] && [ -n "{config.known_splices}" ]; then
     # Upstream: --known-splicesite-infile <(hisat2_extract_splice_sites.py ...)
-    # (process substitution); the port materializes the same list to a file.
-    hisat2_extract_splice_sites.py {config.known_splices} > known_splices.txt
-    args="$args --known-splicesite-infile known_splices.txt"
+    # (process substitution); the port materializes the same list in a
+    # per-sample temp dir so concurrent samples do not share one file.
+    SCRATCH=$(mktemp -d "${TMPDIR:-/tmp}/bismark_align_se.{sample}.XXXXXX") || exit 1
+    trap 'rm -rf "$SCRATCH"' EXIT
+    hisat2_extract_splice_sites.py {config.known_splices} > "$SCRATCH/known_splices.txt" || exit 1
+    args="$args --known-splicesite-infile $SCRATCH/known_splices.txt"
 fi
 [ "{config.pbat}" = "true" ] && args="$args --pbat"
 [ "$non_directional" = true ] && args="$args --non_directional"
@@ -2230,8 +2238,9 @@ time_limit = "1h"
 
 # 5b. bwameth alignment (upstream: BWAMETH_ALIGN, label process_high,
 #     time override 6d; active on the bwameth branch). Upstream 5.0.0 builds
-#     a task-local directory of symlinks instead of writing the FASTA link
-#     into the shared index (which concurrent tasks may share/read-only).
+#     a per-sample task-local directory of symlinks (in a private temp dir)
+#     instead of writing the FASTA link into the shared index (which
+#     concurrent tasks may share/read-only).
 #     Reads fall back to the raw/concatenated pair with skip_trimming.
 [[rules]]
 name = "bwameth_align"
@@ -2259,23 +2268,26 @@ when = "config.aligner == \"bwameth\""
 depends_on = ["config_guard", "bwameth_index"]
 shell = """
 export BWA_METH_SKIP_TIME_CHECKS=1
+root=$PWD
+SCRATCH=$(mktemp -d "${TMPDIR:-/tmp}/bwameth_align.{sample}.XXXXXX") || exit 1
+trap 'rm -rf "$SCRATCH"' EXIT
 fa=$(basename {config.fasta})
 if [[ {config.fasta} == *.gz ]]; then
     fa=reference.fa
 fi
-# Task-local reference dir of symlinks (upstream 5.0.0): never write into the
-# shared index directory.
-mkdir -p bwameth_ref
+# Per-sample reference dir of symlinks (upstream 5.0.0): never write into
+# the shared index directory or a shared repo-root staging dir.
+mkdir -p "$SCRATCH/bwameth_ref"
 for f in refs/BwamethIndex/*; do
-    ln -s "../$f" "bwameth_ref/$(basename "$f")"
+    ln -s "$root/$f" "$SCRATCH/bwameth_ref/$(basename "$f")"
 done
 # The FASTA may be configured as a relative or an absolute path; make the
 # symlink absolute either way.
 case "{config.fasta}" in
     /*) fasta_abs="{config.fasta}" ;;
-    *)  fasta_abs="$PWD/{config.fasta}" ;;
+    *)  fasta_abs="$root/{config.fasta}" ;;
 esac
-ln -sf "$fasta_abs" "bwameth_ref/$fa"
+ln -sf "$fasta_abs" "$SCRATCH/bwameth_ref/$fa"
 # Reads: trimmed, else concatenated (multi-pair), else raw. Single-end
 # samples (upstream meta.single_end) pass one read positionally.
 if [ "{meta.endedness}" = "SE" ]; then
@@ -2301,7 +2313,7 @@ else
 fi
 bwameth.py \\
     -t {threads} \\
-    --reference "bwameth_ref/$fa" \\
+    --reference "$SCRATCH/bwameth_ref/$fa" \\
     $reads \\
     | samtools view -@ {threads} -bhS -o {sample}.bam -
 mv {sample}.bam {output[0]}
@@ -2501,6 +2513,8 @@ description = "Align reads with bwa-mem3 and coordinate-sort (Picard/no dedup; p
 when = "config.aligner == \"bwamem3\" && !config.with_umi && (config.skip_deduplication || config.rrbs || config.dedup_tool == \"picard\")"
 depends_on = ["config_guard", "bwamem3_index", "bwamem3_untar"]
 shell = """
+SCRATCH=$(mktemp -d "${TMPDIR:-/tmp}/bwamem3_align_sorted.{sample}.XXXXXX") || exit 1
+trap 'rm -rf "$SCRATCH"' EXIT
 set -o pipefail
 if [ "{meta.endedness}" = "SE" ]; then
     r1="{input[2]}"
@@ -2541,7 +2555,7 @@ bwa-mem3 \\
     | samtools sort \\
         --threads {threads} \\
         --write-index \\
-        -T {sample}.sorted \\
+        -T "$SCRATCH/{sample}.sorted" \\
         -o '{sample}.sorted.bam##idx##{sample}.sorted.bam.bai' -
 mv {sample}.sorted.bam {output[0]}
 mv {sample}.sorted.bam.bai {output[1]}
@@ -2575,13 +2589,15 @@ output = ["{config.out_dir}/bismark/deduplicated/{sample}.deduplicated.sorted.ba
 description = "Sort the deduplicated Bismark BAM with samtools (paired-end or single-end)"
 when = "config.aligner == \"bismark\" || config.aligner == \"bismark_hisat\""
 shell = """
+SCRATCH=$(mktemp -d "${TMPDIR:-/tmp}/samtools_sort.{sample}.XXXXXX") || exit 1
+trap 'rm -rf "$SCRATCH"' EXIT
 bam="{input[0]}"
 [ "{meta.endedness}" = "SE" ] && bam="{input[1]}"
 samtools cat \\
     "$bam" \\
 | \\
 samtools sort \\
-    -T {sample}.deduplicated.sorted \\
+    -T "$SCRATCH/{sample}.deduplicated.sorted" \\
     --threads {threads} \\
     -o {sample}.deduplicated.sorted.bam \\
     -
@@ -2605,11 +2621,13 @@ output = ["{config.out_dir}/{config.aligner}/alignments/{sample}.sorted.bam"]
 description = "Sort the bwameth/bwamem alignment BAM with samtools (prefix {sample}.sorted)"
 when = "(config.aligner == \"bwameth\" || config.aligner == \"bwamem\") && !(config.with_umi && !config.skip_deduplication)"
 shell = """
+SCRATCH=$(mktemp -d "${TMPDIR:-/tmp}/samtools_sort_alignment.{sample}.XXXXXX") || exit 1
+trap 'rm -rf "$SCRATCH"' EXIT
 samtools cat \\
     {input[0]} \\
 | \\
 samtools sort \\
-    -T {sample}.sorted \\
+    -T "$SCRATCH/{sample}.sorted" \\
     --threads {threads} \\
     -o {sample}.sorted.bam \\
     -
@@ -3044,12 +3062,13 @@ description = "Mark duplicates in the bwameth alignments with Picard MarkDuplica
 when = "config.aligner == \"bwameth\" && !config.skip_deduplication && !config.rrbs && !config.with_umi"
 depends_on = ["samtools_faidx"]
 shell = """
-mkdir -p tmp
+SCRATCH=$(mktemp -d "${TMPDIR:-/tmp}/picard_markduplicates.{sample}.XXXXXX") || exit 1
+trap 'rm -rf "$SCRATCH"' EXIT
 XMX=$(({effective_memory_mb} * 8 / 10))
 picard \\
     -Xmx${XMX}M \\
     MarkDuplicates \\
-    --ASSUME_SORTED true --REMOVE_DUPLICATES false --VALIDATION_STRINGENCY LENIENT --TMP_DIR tmp \\
+    --ASSUME_SORTED true --REMOVE_DUPLICATES false --VALIDATION_STRINGENCY LENIENT --TMP_DIR "$SCRATCH" \\
     --PROGRAM_RECORD_ID null \\
     --INPUT {input[0]} \\
     --OUTPUT {sample}.markdup.sorted.bam \\
@@ -3141,12 +3160,13 @@ description = "Mark duplicates in the bwamem alignments with Picard MarkDuplicat
 when = "config.aligner == \"bwamem\" && !config.skip_deduplication && !config.rrbs && !config.with_umi"
 depends_on = ["samtools_faidx"]
 shell = """
-mkdir -p tmp
+SCRATCH=$(mktemp -d "${TMPDIR:-/tmp}/picard_markduplicates_bwamem.{sample}.XXXXXX") || exit 1
+trap 'rm -rf "$SCRATCH"' EXIT
 XMX=$(({effective_memory_mb} * 8 / 10))
 picard \\
     -Xmx${XMX}M \\
     MarkDuplicates \\
-    --ASSUME_SORTED true --REMOVE_DUPLICATES false --VALIDATION_STRINGENCY LENIENT --TMP_DIR tmp \\
+    --ASSUME_SORTED true --REMOVE_DUPLICATES false --VALIDATION_STRINGENCY LENIENT --TMP_DIR "$SCRATCH" \\
     --PROGRAM_RECORD_ID null \\
     --INPUT {input[0]} \\
     --OUTPUT {sample}.markdup.sorted.bam \\
@@ -3206,6 +3226,8 @@ output = [
 description = "Mark duplicates with dupblaster (bwa-mem3, non-UMI default)"
 when = "config.aligner == \"bwamem3\" && !config.skip_deduplication && !config.rrbs && !config.with_umi && config.dedup_tool != \"picard\""
 shell = """
+SCRATCH=$(mktemp -d "${TMPDIR:-/tmp}/dupblaster.{sample}.XXXXXX") || exit 1
+trap 'rm -rf "$SCRATCH"' EXIT
 se=false
 [ "{meta.endedness}" = "SE" ] && se=true
 if [ "$se" = true ]; then
@@ -3221,7 +3243,7 @@ dupblaster \\
     --metrics-prefix {sample}.markdup \\
     --single-end-strategy $strategy \\
     ${seq_dup}--compression-level 1 \\
-    --tmp-dir .
+    --tmp-dir "$SCRATCH"
 mv {sample}.markdup.bam {output[0]}
 mv {sample}.markdup.duplicate-metrics.tsv {output[1]}
 mv {sample}.markdup.duplication-sampled.tsv {output[2]}
@@ -3249,11 +3271,13 @@ output = [
 description = "Sort and index the dupblaster-marked BAM with mako"
 when = "config.aligner == \"bwamem3\" && !config.skip_deduplication && !config.rrbs && !config.with_umi && config.dedup_tool != \"picard\""
 shell = """
+SCRATCH=$(mktemp -d "${TMPDIR:-/tmp}/mako.{sample}.XXXXXX") || exit 1
+trap 'rm -rf "$SCRATCH"' EXIT
 mako \\
     --input {input[0]} \\
     --output {sample}.markdup.sorted.bam \\
     --threads {threads} \\
-    --order coordinate --write-index --max-memory 256M --tmp-dir .
+    --order coordinate --write-index --max-memory 256M --tmp-dir "$SCRATCH"
 mv {sample}.markdup.sorted.bam {output[0]}
 mv {sample}.markdup.sorted.bam.bai {output[1]}
 """
@@ -3282,12 +3306,13 @@ description = "Mark duplicates in the bwa-mem3 alignments with Picard MarkDuplic
 when = "config.aligner == \"bwamem3\" && !config.skip_deduplication && !config.rrbs && !config.with_umi && config.dedup_tool == \"picard\""
 depends_on = ["samtools_faidx"]
 shell = """
-mkdir -p tmp
+SCRATCH=$(mktemp -d "${TMPDIR:-/tmp}/picard_markduplicates_bwamem3.{sample}.XXXXXX") || exit 1
+trap 'rm -rf "$SCRATCH"' EXIT
 XMX=$(({effective_memory_mb} * 8 / 10))
 picard \\
     -Xmx${XMX}M \\
     MarkDuplicates \\
-    --ASSUME_SORTED true --REMOVE_DUPLICATES false --VALIDATION_STRINGENCY LENIENT --TMP_DIR tmp \\
+    --ASSUME_SORTED true --REMOVE_DUPLICATES false --VALIDATION_STRINGENCY LENIENT --TMP_DIR "$SCRATCH" \\
     --PROGRAM_RECORD_ID null \\
     --INPUT {input[0]} \\
     --OUTPUT {sample}.markdup.sorted.bam \\
@@ -4363,47 +4388,45 @@ if [ "{config.non_directional}" = "true" ] || [ "{config.pbat}" = "true" ] || [ 
     guess="--guess-read-orientation"
 fi
 # Per-sample scratch: rastair writes qc_report.html, *_cutoffs.txt and the
-# knitr intermediates into its cwd, which is shared by concurrent samples.
-# A literal per-sample path keeps the engine's deletion-safety check happy.
-scratch="$PWD/.rastair2-mbias-{sample}"
-rm -rf ".rastair2-mbias-{sample}"
-mkdir -p "$scratch"
+# knitr intermediates into its cwd; give each concurrent instance a private
+# temp dir outside the shared repo root.
+SCRATCH=$(mktemp -d "${TMPDIR:-/tmp}/rastair2_mbias_bwameth.{sample}.XXXXXX")
+trap 'rm -rf "$SCRATCH"' EXIT
 rastair per-read \\
     --count-clipped \\
     --region "$region" \\
     $guess \\
     --threads {threads} \\
     --fasta-file refs/FastaRef/reference.fa \\
-    --bed "$scratch/per_read.bed.gz" \\
+    --bed "$SCRATCH/per_read.bed.gz" \\
     {input[0]}
-reads_with_cpgs=$(gzip -dc "$scratch/per_read.bed.gz" | awk -F '\\t' '!/^#/ && $10 > 0 { n++ } END { print n + 0 }')
+reads_with_cpgs=$(gzip -dc "$SCRATCH/per_read.bed.gz" | awk -F '\\t' '!/^#/ && $10 > 0 { n++ } END { print n + 0 }')
 # rastair's QC_report.Rmd calls `zcat`; macOS /usr/bin/zcat is BSD and
 # refuses .gz files, so provide the GNU-compatible behaviour via gzip.
-mkdir -p "$scratch/zcat-bin"
-cat > "$scratch/zcat-bin/zcat" <<'ZCAT'
+mkdir -p "$SCRATCH/zcat-bin"
+cat > "$SCRATCH/zcat-bin/zcat" <<'ZCAT'
 #!/usr/bin/env bash
 exec gzip -cd "$@"
 ZCAT
-chmod +x "$scratch/zcat-bin/zcat"
+chmod +x "$SCRATCH/zcat-bin/zcat"
 if [ "$reads_with_cpgs" -gt 0 ]; then
-    ( cd "$scratch" && PATH="$scratch/zcat-bin:$PATH" rastair mbias \\
+    ( cd "$SCRATCH" && PATH="$SCRATCH/zcat-bin:$PATH" rastair mbias \\
         --r-script-dir "$(dirname "$(which rastair)")/../share/rastair/scripts" \\
         --no-vbias \\
         --no-gc \\
         --threads {threads} \\
-        --bed "$scratch/per_read.bed.gz" \\
+        --bed "$SCRATCH/per_read.bed.gz" \\
         --output-prefix . )
-    mv "$scratch/qc_report.html" "$scratch/$prefix.mbias.html"
+    mv "$SCRATCH/qc_report.html" "$SCRATCH/$prefix.mbias.html"
 else
-    echo "<html><body><p>$prefix: no reads with CpGs in range, so no M-bias estimate.</p></body></html>" > "$scratch/$prefix.mbias.html"
+    echo "<html><body><p>$prefix: no reads with CpGs in range, so no M-bias estimate.</p></body></html>" > "$SCRATCH/$prefix.mbias.html"
 fi
-rm -f "$scratch/per_read.bed.gz" "$scratch/per_read.bed.gz.tbi"
+rm -f "$SCRATCH/per_read.bed.gz" "$SCRATCH/per_read.bed.gz.tbi"
 # Choose the cutoffs for the longest contig, as upstream does in Nextflow;
 # write an empty file when there is no estimate so the call runs untrimmed.
-bin/select_mbias_cutoffs.sh "$prefix" "{input[3]}" "$scratch/$prefix.cutoffs.txt" "$scratch"/*_cutoffs.txt
-mv "$scratch/$prefix.mbias.html" {output[0]}
-mv "$scratch/$prefix.cutoffs.txt" {output[1]}
-rm -rf ".rastair2-mbias-{sample}"
+bin/select_mbias_cutoffs.sh "$prefix" "{input[3]}" "$SCRATCH/$prefix.cutoffs.txt" "$SCRATCH"/*_cutoffs.txt
+mv "$SCRATCH/$prefix.mbias.html" {output[0]}
+mv "$SCRATCH/$prefix.cutoffs.txt" {output[1]}
 """
 
 [rules.resources]
@@ -4443,47 +4466,45 @@ if [ "{config.non_directional}" = "true" ] || [ "{config.pbat}" = "true" ] || [ 
     guess="--guess-read-orientation"
 fi
 # Per-sample scratch: rastair writes qc_report.html, *_cutoffs.txt and the
-# knitr intermediates into its cwd, which is shared by concurrent samples.
-# A literal per-sample path keeps the engine's deletion-safety check happy.
-scratch="$PWD/.rastair2-mbias-{sample}"
-rm -rf ".rastair2-mbias-{sample}"
-mkdir -p "$scratch"
+# knitr intermediates into its cwd; give each concurrent instance a private
+# temp dir outside the shared repo root.
+SCRATCH=$(mktemp -d "${TMPDIR:-/tmp}/rastair2_mbias_bwamem.{sample}.XXXXXX")
+trap 'rm -rf "$SCRATCH"' EXIT
 rastair per-read \\
     --count-clipped \\
     --region "$region" \\
     $guess \\
     --threads {threads} \\
     --fasta-file refs/FastaRef/reference.fa \\
-    --bed "$scratch/per_read.bed.gz" \\
+    --bed "$SCRATCH/per_read.bed.gz" \\
     {input[0]}
-reads_with_cpgs=$(gzip -dc "$scratch/per_read.bed.gz" | awk -F '\\t' '!/^#/ && $10 > 0 { n++ } END { print n + 0 }')
+reads_with_cpgs=$(gzip -dc "$SCRATCH/per_read.bed.gz" | awk -F '\\t' '!/^#/ && $10 > 0 { n++ } END { print n + 0 }')
 # rastair's QC_report.Rmd calls `zcat`; macOS /usr/bin/zcat is BSD and
 # refuses .gz files, so provide the GNU-compatible behaviour via gzip.
-mkdir -p "$scratch/zcat-bin"
-cat > "$scratch/zcat-bin/zcat" <<'ZCAT'
+mkdir -p "$SCRATCH/zcat-bin"
+cat > "$SCRATCH/zcat-bin/zcat" <<'ZCAT'
 #!/usr/bin/env bash
 exec gzip -cd "$@"
 ZCAT
-chmod +x "$scratch/zcat-bin/zcat"
+chmod +x "$SCRATCH/zcat-bin/zcat"
 if [ "$reads_with_cpgs" -gt 0 ]; then
-    ( cd "$scratch" && PATH="$scratch/zcat-bin:$PATH" rastair mbias \\
+    ( cd "$SCRATCH" && PATH="$SCRATCH/zcat-bin:$PATH" rastair mbias \\
         --r-script-dir "$(dirname "$(which rastair)")/../share/rastair/scripts" \\
         --no-vbias \\
         --no-gc \\
         --threads {threads} \\
-        --bed "$scratch/per_read.bed.gz" \\
+        --bed "$SCRATCH/per_read.bed.gz" \\
         --output-prefix . )
-    mv "$scratch/qc_report.html" "$scratch/$prefix.mbias.html"
+    mv "$SCRATCH/qc_report.html" "$SCRATCH/$prefix.mbias.html"
 else
-    echo "<html><body><p>$prefix: no reads with CpGs in range, so no M-bias estimate.</p></body></html>" > "$scratch/$prefix.mbias.html"
+    echo "<html><body><p>$prefix: no reads with CpGs in range, so no M-bias estimate.</p></body></html>" > "$SCRATCH/$prefix.mbias.html"
 fi
-rm -f "$scratch/per_read.bed.gz" "$scratch/per_read.bed.gz.tbi"
+rm -f "$SCRATCH/per_read.bed.gz" "$SCRATCH/per_read.bed.gz.tbi"
 # Choose the cutoffs for the longest contig, as upstream does in Nextflow;
 # write an empty file when there is no estimate so the call runs untrimmed.
-bin/select_mbias_cutoffs.sh "$prefix" "{input[3]}" "$scratch/$prefix.cutoffs.txt" "$scratch"/*_cutoffs.txt
-mv "$scratch/$prefix.mbias.html" {output[0]}
-mv "$scratch/$prefix.cutoffs.txt" {output[1]}
-rm -rf ".rastair2-mbias-{sample}"
+bin/select_mbias_cutoffs.sh "$prefix" "{input[3]}" "$SCRATCH/$prefix.cutoffs.txt" "$SCRATCH"/*_cutoffs.txt
+mv "$SCRATCH/$prefix.mbias.html" {output[0]}
+mv "$SCRATCH/$prefix.cutoffs.txt" {output[1]}
 """
 
 [rules.resources]
@@ -4530,45 +4551,43 @@ if [ "{config.non_directional}" = "true" ] || [ "{config.pbat}" = "true" ] || [ 
     guess="--guess-read-orientation"
 fi
 # Per-sample scratch: rastair writes qc_report.html, *_cutoffs.txt and the
-# knitr intermediates into its cwd, which is shared by concurrent samples.
-# A literal per-sample path keeps the engine's deletion-safety check happy.
-scratch="$PWD/.rastair2-mbias-{sample}"
-rm -rf ".rastair2-mbias-{sample}"
-mkdir -p "$scratch"
+# knitr intermediates into its cwd; give each concurrent instance a private
+# temp dir outside the shared repo root.
+SCRATCH=$(mktemp -d "${TMPDIR:-/tmp}/rastair2_mbias_bwamem3.{sample}.XXXXXX")
+trap 'rm -rf "$SCRATCH"' EXIT
 rastair per-read \\
     --count-clipped \\
     --region "$region" \\
     $guess \\
     --threads {threads} \\
     --fasta-file refs/FastaRef/reference.fa \\
-    --bed "$scratch/per_read.bed.gz" \\
+    --bed "$SCRATCH/per_read.bed.gz" \\
     "$bam"
-reads_with_cpgs=$(gzip -dc "$scratch/per_read.bed.gz" | awk -F '\\t' '!/^#/ && $10 > 0 { n++ } END { print n + 0 }')
+reads_with_cpgs=$(gzip -dc "$SCRATCH/per_read.bed.gz" | awk -F '\\t' '!/^#/ && $10 > 0 { n++ } END { print n + 0 }')
 # rastair's QC_report.Rmd calls `zcat`; macOS /usr/bin/zcat is BSD and
 # refuses .gz files, so provide the GNU-compatible behaviour via gzip.
-mkdir -p "$scratch/zcat-bin"
-cat > "$scratch/zcat-bin/zcat" <<'ZCAT'
+mkdir -p "$SCRATCH/zcat-bin"
+cat > "$SCRATCH/zcat-bin/zcat" <<'ZCAT'
 #!/usr/bin/env bash
 exec gzip -cd "$@"
 ZCAT
-chmod +x "$scratch/zcat-bin/zcat"
+chmod +x "$SCRATCH/zcat-bin/zcat"
 if [ "$reads_with_cpgs" -gt 0 ]; then
-    ( cd "$scratch" && PATH="$scratch/zcat-bin:$PATH" rastair mbias \\
+    ( cd "$SCRATCH" && PATH="$SCRATCH/zcat-bin:$PATH" rastair mbias \\
         --r-script-dir "$(dirname "$(which rastair)")/../share/rastair/scripts" \\
         --no-vbias \\
         --no-gc \\
         --threads {threads} \\
-        --bed "$scratch/per_read.bed.gz" \\
+        --bed "$SCRATCH/per_read.bed.gz" \\
         --output-prefix . )
-    mv "$scratch/qc_report.html" "$scratch/$prefix.mbias.html"
+    mv "$SCRATCH/qc_report.html" "$SCRATCH/$prefix.mbias.html"
 else
-    echo "<html><body><p>$prefix: no reads with CpGs in range, so no M-bias estimate.</p></body></html>" > "$scratch/$prefix.mbias.html"
+    echo "<html><body><p>$prefix: no reads with CpGs in range, so no M-bias estimate.</p></body></html>" > "$SCRATCH/$prefix.mbias.html"
 fi
-rm -f "$scratch/per_read.bed.gz" "$scratch/per_read.bed.gz.tbi"
-bin/select_mbias_cutoffs.sh "$prefix" "{input[5]}" "$scratch/$prefix.cutoffs.txt" "$scratch"/*_cutoffs.txt
-mv "$scratch/$prefix.mbias.html" {output[0]}
-mv "$scratch/$prefix.cutoffs.txt" {output[1]}
-rm -rf ".rastair2-mbias-{sample}"
+rm -f "$SCRATCH/per_read.bed.gz" "$SCRATCH/per_read.bed.gz.tbi"
+bin/select_mbias_cutoffs.sh "$prefix" "{input[5]}" "$SCRATCH/$prefix.cutoffs.txt" "$SCRATCH"/*_cutoffs.txt
+mv "$SCRATCH/$prefix.mbias.html" {output[0]}
+mv "$SCRATCH/$prefix.cutoffs.txt" {output[1]}
 """
 
 [rules.resources]
@@ -4877,20 +4896,21 @@ output = ["{config.out_dir}/bismark/reports/{sample}_1_val_1_bismark_bt2_PE_repo
 description = "Generate the per-sample Bismark HTML report with bismark2report (paired-end)"
 when = "(config.aligner == \"bismark\" || config.aligner == \"bismark_hisat\") && {meta.endedness} != 'SE'"
 shell = """
-rm -rf report_work/{sample}
-mkdir -p report_work/{sample}
+SCRATCH=$(mktemp -d "${TMPDIR:-/tmp}/bismark_report.{sample}.XXXXXX") || exit 1
+trap 'rm -rf "$SCRATCH"' EXIT
+mkdir -p "$SCRATCH"
 # Absolute symlink targets: bismark2report searches its working directory.
 # The deduplication report is absent when deduplication is skipped; upstream
 # passes an empty report channel then, so the port just omits it.
 for f in {input}; do
     [ -f "$f" ] || continue
     case "$f" in
-        /*) ln -sf "$f" report_work/{sample}/ ;;
-        *)  ln -sf "$PWD/$f" report_work/{sample}/ ;;
+        /*) ln -sf "$f" "$SCRATCH/" ;;
+        *)  ln -sf "$PWD/$f" "$SCRATCH/" ;;
     esac
 done
-(cd report_work/{sample} && bismark2report)
-mv report_work/{sample}/{sample}_1_val_1_bismark_bt2_PE_report.html {output[0]}
+(cd "$SCRATCH" && bismark2report)
+mv "$SCRATCH/{sample}_1_val_1_bismark_bt2_PE_report.html" {output[0]}
 """
 
 [rules.resources]
@@ -4915,20 +4935,21 @@ output = ["{config.out_dir}/bismark/reports/{sample}_trimmed_bismark_bt2_SE_repo
 description = "Generate the per-sample Bismark HTML report with bismark2report (single-end)"
 when = "config.single_end_mode && {meta.endedness} == 'SE' && (config.aligner == \"bismark\" || config.aligner == \"bismark_hisat\")"
 shell = """
-rm -rf report_work/{sample}
-mkdir -p report_work/{sample}
+SCRATCH=$(mktemp -d "${TMPDIR:-/tmp}/bismark_report_se.{sample}.XXXXXX") || exit 1
+trap 'rm -rf "$SCRATCH"' EXIT
+mkdir -p "$SCRATCH"
 # Absolute symlink targets: bismark2report searches its working directory.
 # The deduplication report is absent when deduplication is skipped; upstream
 # passes an empty report channel then, so the port just omits it.
 for f in {input}; do
     [ -f "$f" ] || continue
     case "$f" in
-        /*) ln -sf "$f" report_work/{sample}/ ;;
-        *)  ln -sf "$PWD/$f" report_work/{sample}/ ;;
+        /*) ln -sf "$f" "$SCRATCH/" ;;
+        *)  ln -sf "$PWD/$f" "$SCRATCH/" ;;
     esac
 done
-(cd report_work/{sample} && bismark2report)
-mv report_work/{sample}/{sample}_trimmed_bismark_bt2_SE_report.html {output[0]}
+(cd "$SCRATCH" && bismark2report)
+mv "$SCRATCH/{sample}_trimmed_bismark_bt2_SE_report.html" {output[0]}
 """
 
 [rules.resources]
@@ -4965,15 +4986,16 @@ output = [
 description = "Generate the project-wide Bismark summary report with bismark2summary (mixed single-end/paired-end cohorts)"
 when = "config.aligner == \"bismark\" || config.aligner == \"bismark_hisat\""
 shell = """
-rm -rf summary_work
-mkdir -p summary_work
+SCRATCH=$(mktemp -d "${TMPDIR:-/tmp}/bismark_summary.XXXXXX") || exit 1
+trap 'rm -rf "$SCRATCH"' EXIT
+mkdir -p "$SCRATCH"
 # Absolute symlink targets: bismark2summary searches its working directory.
 # Missing reports (deduplication skipped) are simply omitted.
 for f in {input}; do
     [ -f "$f" ] || continue
     case "$f" in
-        /*) ln -sf "$f" summary_work/ ;;
-        *)  ln -sf "$PWD/$f" summary_work/ ;;
+        /*) ln -sf "$f" "$SCRATCH/" ;;
+        *)  ln -sf "$PWD/$f" "$SCRATCH/" ;;
     esac
 done
 # Upstream passes the alignment BAM file names (not the files themselves);
@@ -4982,15 +5004,15 @@ done
 # available here — the [ -f ] probe is the equivalent)
 bams=""
 for s in $(echo {config.samples_list} | tr ',' ' '); do
-    if [ -f "summary_work/${s}_trimmed_bismark_bt2_SE_report.txt" ]; then
+    if [ -f "$SCRATCH/${s}_trimmed_bismark_bt2_SE_report.txt" ]; then
         bams="$bams ${s}_trimmed_bismark_bt2.bam"
     else
         bams="$bams ${s}_1_val_1_bismark_bt2_pe.bam"
     fi
 done
-(cd summary_work && bismark2summary $bams)
-mv summary_work/bismark_summary_report.html {output[0]}
-mv summary_work/bismark_summary_report.txt {output[1]}
+(cd "$SCRATCH" && bismark2summary $bams)
+mv "$SCRATCH/bismark_summary_report.html" {output[0]}
+mv "$SCRATCH/bismark_summary_report.txt" {output[1]}
 """
 
 [rules.resources]
@@ -5017,14 +5039,16 @@ description = "Run QualiMap BamQC on the bismark alignments"
 when = "config.run_qualimap && (config.aligner == \"bismark\" || config.aligner == \"bismark_hisat\")"
 shell = """
 unset DISPLAY
-mkdir -p tmp
-export _JAVA_OPTIONS=-Djava.io.tmpdir=./tmp
+SCRATCH=$(mktemp -d "${TMPDIR:-/tmp}/qualimap_bamqc.{sample}.XXXXXX") || exit 1
+trap 'rm -rf "$SCRATCH"' EXIT
+export _JAVA_OPTIONS="-Djava.io.tmpdir=$SCRATCH"
+XMX=$(({effective_memory_mb} * 8 / 10))
 args=""
 [ -n "{config.bamqc_regions_file}" ] && args="$args --gff {config.bamqc_regions_file}"
 # --collect-overlap-pairs is paired-end only (upstream meta.single_end)
 [ "{meta.endedness}" != "SE" ] && args="$args --collect-overlap-pairs"
 qualimap \\
-    --java-mem-size=29491M \\
+    --java-mem-size=${XMX}M \\
     bamqc \\
     $args \\
     -bam {input[0]} \\
@@ -5057,14 +5081,16 @@ description = "Run QualiMap BamQC on the bwameth/bwamem alignments"
 when = "config.run_qualimap && (config.aligner == \"bwameth\" || config.aligner == \"bwamem\")"
 shell = """
 unset DISPLAY
-mkdir -p tmp
-export _JAVA_OPTIONS=-Djava.io.tmpdir=./tmp
+SCRATCH=$(mktemp -d "${TMPDIR:-/tmp}/qualimap_bamqc_alt.{sample}.XXXXXX") || exit 1
+trap 'rm -rf "$SCRATCH"' EXIT
+export _JAVA_OPTIONS="-Djava.io.tmpdir=$SCRATCH"
+XMX=$(({effective_memory_mb} * 8 / 10))
 args=""
 [ -n "{config.bamqc_regions_file}" ] && args="$args --gff {config.bamqc_regions_file}"
 # --collect-overlap-pairs is paired-end only (upstream meta.single_end)
 [ "{meta.endedness}" != "SE" ] && args="$args --collect-overlap-pairs"
 qualimap \\
-    --java-mem-size=29491M \\
+    --java-mem-size=${XMX}M \\
     bamqc \\
     $args \\
     -bam {input[0]} \\
@@ -5163,15 +5189,17 @@ description = "Run QualiMap BamQC on the bwamem3 alignments"
 when = "config.run_qualimap && config.aligner == \"bwamem3\""
 shell = """
 unset DISPLAY
-mkdir -p tmp
-export _JAVA_OPTIONS=-Djava.io.tmpdir=./tmp
+SCRATCH=$(mktemp -d "${TMPDIR:-/tmp}/qualimap_bamqc_bwamem3.{sample}.XXXXXX") || exit 1
+trap 'rm -rf "$SCRATCH"' EXIT
+export _JAVA_OPTIONS="-Djava.io.tmpdir=$SCRATCH"
+XMX=$(({effective_memory_mb} * 8 / 10))
 bam="{input[0]}"
 [ ! -f "$bam" ] && bam="{input[1]}"
 args=""
 [ -n "{config.bamqc_regions_file}" ] && args="$args --gff {config.bamqc_regions_file}"
 [ "{meta.endedness}" != "SE" ] && args="$args --collect-overlap-pairs"
 qualimap \\
-    --java-mem-size=29491M \\
+    --java-mem-size=${XMX}M \\
     bamqc \\
     $args \\
     -bam "$bam" \\
@@ -5274,16 +5302,18 @@ output = ["{config.out_dir}/enrichment_metrics/target_regions.intervallist"]
 description = "Convert the target regions BED to an interval list with Picard BedToIntervalList"
 when = "config.run_targeted_sequencing && config.collecthsmetrics && config.target_panels_manifest == \"\""
 shell = """
+SCRATCH=$(mktemp -d "${TMPDIR:-/tmp}/picard_bedtointervallist.XXXXXX") || exit 1
+trap 'rm -rf "$SCRATCH"' EXIT
 mkdir -p {config.out_dir}/enrichment_metrics
 XMX=$(({effective_memory_mb} * 8 / 10))
 picard \\
     -Xmx${XMX}M \\
     BedToIntervalList \\
     --INPUT {config.target_regions_file} \\
-    --OUTPUT target_regions.intervallist \\
+    --OUTPUT "$SCRATCH/target_regions.intervallist" \\
     --SEQUENCE_DICTIONARY refs/RefDict/reference.dict \\
-    --TMP_DIR .
-mv target_regions.intervallist {output[0]}
+    --TMP_DIR "$SCRATCH"
+mv "$SCRATCH/target_regions.intervallist" {output[0]}
 """
 
 [rules.resources]
@@ -5314,14 +5344,18 @@ description = "Widen target edges that cut a reference CpG (upstream WIDEN_TARGE
 when = "config.run_targeted_sequencing && config.target_panels_manifest == \"\" && !((config.aligner == \"bwameth\" && (config.taps || config.illumina_5base)) || config.aligner == \"bwamem\" || (config.aligner == \"bwamem3\" && (config.taps || config.illumina_5base)))"
 depends_on = ["samtools_faidx"]
 shell = """
+root=$PWD
+SCRATCH=$(mktemp -d "${TMPDIR:-/tmp}/widen_targets_cpg.XXXXXX") || exit 1
+trap 'rm -rf "$SCRATCH"' EXIT
 mkdir -p {config.out_dir}/targeted
-bin/widen_targets_cpg.sh {input[0]} {input[1]} {input[2]}
-if [ -s target_issues.txt ]; then
-    echo "warning: {config.target_regions_file}: $(wc -l < target_issues.txt) target(s) skipped or clipped to fit the FASTA; see {config.out_dir}/targeted/target_issues.txt" >&2
+targets="{config.target_regions_file}"
+case "$targets" in /*) ;; *) targets="$root/$targets" ;; esac
+( cd "$SCRATCH" && "$root/bin/widen_targets_cpg.sh" "$targets" "$root/refs/FastaRef/reference.fa" "$root/refs/FastaRef/reference.fa.fai" )
+if [ -s "$SCRATCH/target_issues.txt" ]; then
+    echo "warning: {config.target_regions_file}: $(wc -l < "$SCRATCH/target_issues.txt") target(s) skipped or clipped to fit the FASTA; see {config.out_dir}/targeted/target_issues.txt" >&2
 fi
-mv widened_targets.bed {output[0]}
-mv target_issues.txt {output[1]}
-rm -f usable.bed windows.bed windows_seq.bed
+mv "$SCRATCH/widened_targets.bed" {output[0]}
+mv "$SCRATCH/target_issues.txt" {output[1]}
 """
 
 [rules.resources]
@@ -5526,21 +5560,18 @@ shell = """
 set -euo pipefail
 [ -f "{input[0]}" ] || { echo "error: no caller output for sample {sample}" >&2; exit 1; }
 # Per-sample scratch: the padded/intersected BEDs must not be shared by
-# concurrent samples. A literal per-sample path keeps the engine's
-# deletion-safety check happy.
-scratch=".targeted-{sample}"
-rm -rf ".targeted-{sample}"
-mkdir -p "$scratch"
+# concurrent samples; keep the scratch outside the shared repo root.
+SCRATCH=$(mktemp -d "${TMPDIR:-/tmp}/bedtools_intersect_rastair.{sample}.XXXXXX")
+trap 'rm -rf "$SCRATCH"' EXIT
 case "{input[0]}" in
     *.gz) gzip -cd "{input[0]}" ;;
     *) cat "{input[0]}" ;;
 esac \\
-    | awk 'BEGIN{FS=OFS="\\t"} /^track/{next} /^#/{print; next} {if($6=="-") $2=$2-1; else if(NF>=3) $3=$3+1; print}' > "$scratch/extended.bedGraph"
-bedtools intersect -header -a "$scratch/extended.bedGraph" -b {input[1]} -wa -u > "$scratch/intersected.bedGraph"
-awk 'BEGIN{FS=OFS="\\t"} /^#/{print; next} {if($6=="-") $2=$2+1; else if(NF>=3) $3=$3-1; print}' "$scratch/intersected.bedGraph" \\
-    > "$scratch/{sample}.targeted.bed"
-mv "$scratch/{sample}.targeted.bed" {output[0]}
-rm -rf ".targeted-{sample}"
+    | awk 'BEGIN{FS=OFS="\\t"} /^track/{next} /^#/{print; next} {if($6=="-") $2=$2-1; else if(NF>=3) $3=$3+1; print}' > "$SCRATCH/extended.bedGraph"
+bedtools intersect -header -a "$SCRATCH/extended.bedGraph" -b {input[1]} -wa -u > "$SCRATCH/intersected.bedGraph"
+awk 'BEGIN{FS=OFS="\\t"} /^#/{print; next} {if($6=="-") $2=$2+1; else if(NF>=3) $3=$3-1; print}' "$SCRATCH/intersected.bedGraph" \\
+    > "$SCRATCH/{sample}.targeted.bed"
+mv "$SCRATCH/{sample}.targeted.bed" {output[0]}
 """
 
 [rules.resources]
@@ -5566,21 +5597,18 @@ shell = """
 set -euo pipefail
 [ -f "{input[0]}" ] || { echo "error: no caller output for sample {sample}" >&2; exit 1; }
 # Per-sample scratch: the padded/intersected BEDs must not be shared by
-# concurrent samples. A literal per-sample path keeps the engine's
-# deletion-safety check happy.
-scratch=".targeted-{sample}"
-rm -rf ".targeted-{sample}"
-mkdir -p "$scratch"
+# concurrent samples; keep the scratch outside the shared repo root.
+SCRATCH=$(mktemp -d "${TMPDIR:-/tmp}/bedtools_intersect_rastair2.{sample}.XXXXXX")
+trap 'rm -rf "$SCRATCH"' EXIT
 case "{input[0]}" in
     *.gz) gzip -cd "{input[0]}" ;;
     *) cat "{input[0]}" ;;
 esac \\
-    | awk 'BEGIN{FS=OFS="\\t"} /^track/{next} /^#/{print; next} {if($6=="-") $2=$2-1; else if(NF>=3) $3=$3+1; print}' > "$scratch/extended.bedGraph"
-bedtools intersect -header -a "$scratch/extended.bedGraph" -b {input[1]} -wa -u > "$scratch/intersected.bedGraph"
-awk 'BEGIN{FS=OFS="\\t"} /^#/{print; next} {if($6=="-") $2=$2+1; else if(NF>=3) $3=$3-1; print}' "$scratch/intersected.bedGraph" \\
-    > "$scratch/{sample}.targeted.bed"
-mv "$scratch/{sample}.targeted.bed" {output[0]}
-rm -rf ".targeted-{sample}"
+    | awk 'BEGIN{FS=OFS="\\t"} /^track/{next} /^#/{print; next} {if($6=="-") $2=$2-1; else if(NF>=3) $3=$3+1; print}' > "$SCRATCH/extended.bedGraph"
+bedtools intersect -header -a "$SCRATCH/extended.bedGraph" -b {input[1]} -wa -u > "$SCRATCH/intersected.bedGraph"
+awk 'BEGIN{FS=OFS="\\t"} /^#/{print; next} {if($6=="-") $2=$2+1; else if(NF>=3) $3=$3-1; print}' "$SCRATCH/intersected.bedGraph" \\
+    > "$SCRATCH/{sample}.targeted.bed"
+mv "$SCRATCH/{sample}.targeted.bed" {output[0]}
 """
 
 [rules.resources]
@@ -5767,7 +5795,8 @@ depends_on = ["config_guard", "samtools_faidx"]
 shell = """
 set -euo pipefail
 root=$PWD
-scratch=".riker-{sample}"
+SCRATCH=$(mktemp -d "${TMPDIR:-/tmp}/riker_multi.{sample}.XXXXXX")
+trap 'rm -rf "$SCRATCH"' EXIT
 bam=""
 for cand in "{input[0]}" "{input[2]}" "{input[4]}" "{input[6]}" "{input[8]}" "{input[10]}" "{input[12]}"; do
     if [ -f "$cand" ]; then bam="$cand"; break; fi
@@ -5780,8 +5809,7 @@ case "$bam" in
     /*) bam_abs="$bam" ;;
     *)  bam_abs="$root/$bam" ;;
 esac
-rm -rf "$scratch"
-mkdir -p "$scratch" {config.out_dir}/riker
+mkdir -p "$SCRATCH" {config.out_dir}/riker
 # Targets double as baits, as for Picard CollectHsMetrics. A multi-panel
 # manifest is merged into its union (upstream MERGE_TARGETS); one BED is
 # passed through unchanged.
@@ -5792,21 +5820,21 @@ if [ "{config.run_targeted_sequencing}" = "true" ]; then
         header=$(head -n 1 "$manifest" | tr -d '\r')
         sep=$(printf '\t')
         [ "$header" = "panel,bed" ] && sep=','
-        awk -F"$sep" 'NR > 1 && NF >= 2 { print $2 }' "$manifest" | tr -d '\r' > "$scratch/panel_beds.txt"
-        : > "$scratch/merged_targets.bed"
+        awk -F"$sep" 'NR > 1 && NF >= 2 { print $2 }' "$manifest" | tr -d '\r' > "$SCRATCH/panel_beds.txt"
+        : > "$SCRATCH/merged_targets.bed"
         while IFS= read -r bed; do
             [ -z "$bed" ] && continue
             if gzip -cd "$bed" > /dev/null 2>&1; then gzip -cd "$bed"; else cat "$bed"; fi
-        done < "$scratch/panel_beds.txt" \
+        done < "$SCRATCH/panel_beds.txt" \
             | tr -d '\r' \
             | awk 'BEGIN{FS=OFS="\t"} !/^(track|browser|#)/ && NF >= 3 {print $1, $2, $3}' \
             | LC_ALL=C sort -k1,1 -k2,2n \
-            | bedtools merge -i stdin > "$scratch/merged_targets.bed"
-        if [ ! -s "$scratch/merged_targets.bed" ]; then
+            | bedtools merge -i stdin > "$SCRATCH/merged_targets.bed"
+        if [ ! -s "$SCRATCH/merged_targets.bed" ]; then
             echo "error: run_riker: the union of target_panels_manifest has no intervals" >&2
             exit 1
         fi
-        targets="$scratch/merged_targets.bed"
+        targets="$SCRATCH/merged_targets.bed"
     else
         targets="{config.target_regions_file}"
     fi
@@ -5819,7 +5847,7 @@ esac
 args="--tools alignment basic isize wgs gcbias"
 [ -n "$targets" ] && args="$args hybcap"
 [ -n "$targets" ] && args="$args --hybcap::near-distance 500 --hybcap::baits $targets --hybcap::targets $targets"
-( cd "$scratch" && riker \
+( cd "$SCRATCH" && riker \
     multi \
     -i "$bam_abs" \
     --reference "$root/refs/FastaRef/reference.fa" \
@@ -5829,16 +5857,15 @@ args="--tools alignment basic isize wgs gcbias"
 for out in alignment-metrics base-distribution-by-cycle mean-quality-by-cycle \
            quality-score-distribution gcbias-detail gcbias-summary \
            isize-histogram isize-metrics wgs-metrics wgs-coverage; do
-    mv "$scratch/{sample}.$out.txt" "{config.out_dir}/riker/{sample}.$out.txt"
+    mv "$SCRATCH/{sample}.$out.txt" "{config.out_dir}/riker/{sample}.$out.txt"
 done
 if [ -n "$targets" ]; then
     # Both hybcap files are optional upstream (riker 0.5.0 writes no
     # per-target table for BED3 targets); never fail on absence.
-    [ -f "$scratch/{sample}.hybcap-metrics.txt" ] && mv "$scratch/{sample}.hybcap-metrics.txt" "{config.out_dir}/riker/{sample}.hybcap-metrics.txt" || true
-    [ -f "$scratch/{sample}.hybcap-per-target.txt" ] && mv "$scratch/{sample}.hybcap-per-target.txt" "{config.out_dir}/riker/{sample}.hybcap-per-target.txt" || true
+    [ -f "$SCRATCH/{sample}.hybcap-metrics.txt" ] && mv "$SCRATCH/{sample}.hybcap-metrics.txt" "{config.out_dir}/riker/{sample}.hybcap-metrics.txt" || true
+    [ -f "$SCRATCH/{sample}.hybcap-per-target.txt" ] && mv "$SCRATCH/{sample}.hybcap-per-target.txt" "{config.out_dir}/riker/{sample}.hybcap-per-target.txt" || true
 fi
 # The optional PDF/BigWig/RNA/error formats stay in the scratch dir.
-rm -rf "$scratch"
 """
 
 [rules.resources]
@@ -5888,7 +5915,8 @@ when = "config.run_riker && config.single_end_mode && {meta.endedness} == 'SE'"
 shell = """
 set -euo pipefail
 root=$PWD
-scratch=".riker-{sample}"
+SCRATCH=$(mktemp -d "${TMPDIR:-/tmp}/riker_multi_se.{sample}.XXXXXX")
+trap 'rm -rf "$SCRATCH"' EXIT
 bam=""
 for cand in "{input[0]}" "{input[2]}" "{input[4]}" "{input[6]}" "{input[8]}" "{input[10]}" "{input[12]}"; do
     if [ -f "$cand" ]; then bam="$cand"; break; fi
@@ -5901,8 +5929,7 @@ case "$bam" in
     /*) bam_abs="$bam" ;;
     *)  bam_abs="$root/$bam" ;;
 esac
-rm -rf "$scratch"
-mkdir -p "$scratch" {config.out_dir}/riker
+mkdir -p "$SCRATCH" {config.out_dir}/riker
 # Targets double as baits, as for Picard CollectHsMetrics. A multi-panel
 # manifest is merged into its union (upstream MERGE_TARGETS); one BED is
 # passed through unchanged.
@@ -5913,21 +5940,21 @@ if [ "{config.run_targeted_sequencing}" = "true" ]; then
         header=$(head -n 1 "$manifest" | tr -d '\r')
         sep=$(printf '\t')
         [ "$header" = "panel,bed" ] && sep=','
-        awk -F"$sep" 'NR > 1 && NF >= 2 { print $2 }' "$manifest" | tr -d '\r' > "$scratch/panel_beds.txt"
-        : > "$scratch/merged_targets.bed"
+        awk -F"$sep" 'NR > 1 && NF >= 2 { print $2 }' "$manifest" | tr -d '\r' > "$SCRATCH/panel_beds.txt"
+        : > "$SCRATCH/merged_targets.bed"
         while IFS= read -r bed; do
             [ -z "$bed" ] && continue
             if gzip -cd "$bed" > /dev/null 2>&1; then gzip -cd "$bed"; else cat "$bed"; fi
-        done < "$scratch/panel_beds.txt" \
+        done < "$SCRATCH/panel_beds.txt" \
             | tr -d '\r' \
             | awk 'BEGIN{FS=OFS="\t"} !/^(track|browser|#)/ && NF >= 3 {print $1, $2, $3}' \
             | LC_ALL=C sort -k1,1 -k2,2n \
-            | bedtools merge -i stdin > "$scratch/merged_targets.bed"
-        if [ ! -s "$scratch/merged_targets.bed" ]; then
+            | bedtools merge -i stdin > "$SCRATCH/merged_targets.bed"
+        if [ ! -s "$SCRATCH/merged_targets.bed" ]; then
             echo "error: run_riker: the union of target_panels_manifest has no intervals" >&2
             exit 1
         fi
-        targets="$scratch/merged_targets.bed"
+        targets="$SCRATCH/merged_targets.bed"
     else
         targets="{config.target_regions_file}"
     fi
@@ -5940,7 +5967,7 @@ esac
 args="--tools alignment basic wgs gcbias --wgs::include-unpaired-reads"
 [ -n "$targets" ] && args="$args hybcap"
 [ -n "$targets" ] && args="$args --hybcap::near-distance 500 --hybcap::baits $targets --hybcap::targets $targets"
-( cd "$scratch" && riker \
+( cd "$SCRATCH" && riker \
     multi \
     -i "$bam_abs" \
     --reference "$root/refs/FastaRef/reference.fa" \
@@ -5950,16 +5977,15 @@ args="--tools alignment basic wgs gcbias --wgs::include-unpaired-reads"
 for out in alignment-metrics base-distribution-by-cycle mean-quality-by-cycle \
            quality-score-distribution gcbias-detail gcbias-summary \
            wgs-metrics wgs-coverage; do
-    mv "$scratch/{sample}.$out.txt" "{config.out_dir}/riker/{sample}.$out.txt"
+    mv "$SCRATCH/{sample}.$out.txt" "{config.out_dir}/riker/{sample}.$out.txt"
 done
 if [ -n "$targets" ]; then
     # Both hybcap files are optional upstream (riker 0.5.0 writes no
     # per-target table for BED3 targets); never fail on absence.
-    [ -f "$scratch/{sample}.hybcap-metrics.txt" ] && mv "$scratch/{sample}.hybcap-metrics.txt" "{config.out_dir}/riker/{sample}.hybcap-metrics.txt" || true
-    [ -f "$scratch/{sample}.hybcap-per-target.txt" ] && mv "$scratch/{sample}.hybcap-per-target.txt" "{config.out_dir}/riker/{sample}.hybcap-per-target.txt" || true
+    [ -f "$SCRATCH/{sample}.hybcap-metrics.txt" ] && mv "$SCRATCH/{sample}.hybcap-metrics.txt" "{config.out_dir}/riker/{sample}.hybcap-metrics.txt" || true
+    [ -f "$SCRATCH/{sample}.hybcap-per-target.txt" ] && mv "$SCRATCH/{sample}.hybcap-per-target.txt" "{config.out_dir}/riker/{sample}.hybcap-per-target.txt" || true
 fi
 # The optional PDF/BigWig/RNA/error formats stay in the scratch dir.
-rm -rf "$scratch"
 """
 
 # 15b. methurator gt-estimator (upstream: METHURATOR_GTESTIMATOR, label
@@ -5986,7 +6012,8 @@ depends_on = ["config_guard", "samtools_faidx"]
 shell = """
 set -euo pipefail
 root=$PWD
-scratch=".methurator-{sample}"
+SCRATCH=$(mktemp -d "${TMPDIR:-/tmp}/methurator_gtestimator.{sample}.XXXXXX")
+trap 'rm -rf "$SCRATCH"' EXIT
 bam=""
 for cand in "{input[0]}" "{input[2]}" "{input[4]}" "{input[6]}"; do
     if [ -f "$cand" ]; then bam="$cand"; break; fi
@@ -6004,17 +6031,15 @@ args=""
 [ "{config.rrbs}" = "true" ] && args="$args --rrbs"
 [ -n "{config.methurator_minimum_coverage}" ] && args="$args --minimum-coverage {config.methurator_minimum_coverage}"
 [ -n "{config.methurator_t_max}" ] && args="$args --t-max {config.methurator_t_max}"
-rm -rf "$scratch"
-mkdir -p "$scratch" {config.out_dir}/methurator/summaries
-( cd "$scratch" && methurator \
+mkdir -p "$SCRATCH" {config.out_dir}/methurator/summaries
+( cd "$SCRATCH" && methurator \
     gt-estimator \
     "$bam_abs" \
     --fasta "$root/refs/FastaRef/reference.fa" \
     -@ {threads} \
     --outdir . \
     $args )
-mv "$scratch/methurator_summary.yml" {output[0]}
-rm -rf "$scratch"
+mv "$SCRATCH/methurator_summary.yml" {output[0]}
 """
 
 [rules.resources]
@@ -6036,23 +6061,22 @@ when = "config.run_methurator"
 shell = """
 set -euo pipefail
 root=$PWD
-scratch=".methurator-plot-{sample}"
-rm -rf "$scratch"
-mkdir -p "$scratch" {config.out_dir}/methurator/plots/{sample}
+SCRATCH=$(mktemp -d "${TMPDIR:-/tmp}/methurator_plot.{sample}.XXXXXX")
+trap 'rm -rf "$SCRATCH"' EXIT
+mkdir -p "$SCRATCH" {config.out_dir}/methurator/plots/{sample}
 case "{input[0]}" in
     /*) summary_abs="{input[0]}" ;;
     *)  summary_abs="$root/{input[0]}" ;;
 esac
-( cd "$scratch" && methurator \
+( cd "$SCRATCH" && methurator \
     plot \
     --summary "$summary_abs" \
     --outdir . )
-if [ ! -d "$scratch/plots" ] || [ -z "$(find "$scratch/plots" -type f -name '*.html' -print -quit)" ]; then
+if [ ! -d "$SCRATCH/plots" ] || [ -z "$(find "$SCRATCH/plots" -type f -name '*.html' -print -quit)" ]; then
     echo "error: methurator plot wrote no HTML report for sample {sample}" >&2
     exit 1
 fi
-mv "$scratch/plots/"* {config.out_dir}/methurator/plots/{sample}/
-rm -rf "$scratch"
+mv "$SCRATCH/plots/"* {config.out_dir}/methurator/plots/{sample}/
 """
 
 [rules.resources]
@@ -6078,13 +6102,15 @@ shell = """
 set -o pipefail
 fai="{input[0]}"
 missing=""
-printf '%s\n' "{config.control_contigs}" | tr ',' '\n' > contigs.txt
+CONTIGS=$(mktemp "${TMPDIR:-/tmp}/control_contigs_check.XXXXXX") || exit 1
+trap 'rm -f "$CONTIGS"' EXIT
+printf '%s\n' "{config.control_contigs}" | tr ',' '\n' > "$CONTIGS"
 while IFS= read -r contig; do
     [ -z "$contig" ] && continue
     if ! cut -f 1 "$fai" | grep -qxF -- "$contig"; then
         missing="$missing, $contig"
     fi
-done < contigs.txt
+done < "$CONTIGS"
 if [ -n "$missing" ]; then
     echo "error: --control_contigs: ${missing#, } not in the reference FASTA ($(basename "$fai") lists $(wc -l < "$fai") contigs). Use the FASTA header names, up to the first space, and add the controls to the FASTA the indexes are built from." >&2
     exit 1
@@ -6226,9 +6252,9 @@ depends_on = ["config_guard", "control_bismark_genomepreparation"]
 shell = """
 set -euo pipefail
 root=$PWD
-scratch=".control-bismark-{sample}"
-rm -rf "$scratch"
-mkdir -p "$scratch"
+SCRATCH=$(mktemp -d "${TMPDIR:-/tmp}/control_bismark_calls.{sample}.XXXXXX")
+trap 'rm -rf "$SCRATCH"' EXIT
+mkdir -p "$SCRATCH"
 # ---------------------------------------------------------------- reads
 se=true
 if [ -f "{input[1]}" ] || [ -f "{input[4]}" ] || [ -f "{input[6]}" ]; then se=false; fi
@@ -6273,21 +6299,21 @@ if [ "$se" != true ]; then
     fi
 fi
 [ "{config.control_reads}" != "0" ] && args="$args --upto {config.control_reads}"
-( cd "$scratch" && if [ "$se" = true ]; then
+( cd "$SCRATCH" && if [ "$se" = true ]; then
     bismark "$r1" --genome "$root/refs/ControlBismarkIndex" --bam --prefix {sample}.controls $args
 else
     bismark -1 "$r1" -2 "$r2" --genome "$root/refs/ControlBismarkIndex" --bam --prefix {sample}.controls $args
 fi )
 if [ "$se" = true ]; then
-    report=$(find "$scratch" -maxdepth 1 -name '*_SE_report.txt' -print -quit)
+    report=$(find "$SCRATCH" -maxdepth 1 -name '*_SE_report.txt' -print -quit)
 else
-    report=$(find "$scratch" -maxdepth 1 -name '*_PE_report.txt' -print -quit)
+    report=$(find "$SCRATCH" -maxdepth 1 -name '*_PE_report.txt' -print -quit)
 fi
 if [ -z "$report" ]; then
     echo "error: the control alignment wrote no Bismark report" >&2
     exit 1
 fi
-bam=$(find "$scratch" -maxdepth 1 -name '*.bam' -print -quit)
+bam=$(find "$SCRATCH" -maxdepth 1 -name '*.bam' -print -quit)
 bam_name=$(basename "$bam")
 # ------------------------------------------------- controlReadsWarning
 awk -F '\t' '
@@ -6327,7 +6353,7 @@ if [ "$se" != true ]; then
 fi
 se_flag=""
 [ "$se" = true ] && se_flag="-s"
-( cd "$scratch" && bismark_methylation_extractor \
+( cd "$SCRATCH" && bismark_methylation_extractor \
     --CX \
     --bedGraph \
     --counts \
@@ -6336,20 +6362,20 @@ se_flag=""
     $ignore \
     "$bam_name" )
 prefix={sample}.controls
-cov=$(find "$scratch" -maxdepth 1 -name '*.bismark.cov.gz' -print -quit)
+cov=$(find "$SCRATCH" -maxdepth 1 -name '*.bismark.cov.gz' -print -quit)
 if [ -z "$cov" ]; then
     echo "error: the control methylation extractor wrote no coverage file" >&2
     exit 1
 fi
 # GNU mv errors when source and destination are the same file (the extractor
 # may already use the canonical controls name); skip the redundant rename.
-if [ "$cov" != "$scratch/$prefix.bismark.cov.gz" ]; then
-    mv "$cov" "$scratch/$prefix.bismark.cov.gz"
+if [ "$cov" != "$SCRATCH/$prefix.bismark.cov.gz" ]; then
+    mv "$cov" "$SCRATCH/$prefix.bismark.cov.gz"
 fi
 # coverage2cytosine without a Bismark index uses the staged FASTA folder
-mkdir -p "$scratch/tmp"
-ln -sf "$root/refs/ControlBismarkIndex/control.fa" "$scratch/tmp/reference.fa"
-( cd "$scratch" && coverage2cytosine \
+mkdir -p "$SCRATCH/tmp"
+ln -sf "$root/refs/ControlBismarkIndex/control.fa" "$SCRATCH/tmp/reference.fa"
+( cd "$SCRATCH" && coverage2cytosine \
     "$prefix.bismark.cov.gz" \
     --genome tmp \
     --output "$prefix" \
@@ -6357,9 +6383,8 @@ ln -sf "$root/refs/ControlBismarkIndex/control.fa" "$scratch/tmp/reference.fa"
     --CX )
 mkdir -p {config.out_dir}/controls/alignments {config.out_dir}/controls/methylation_calls
 mv "$report" {output[0]}
-mv "$scratch/$prefix.CX_report.txt.gz" {output[1]}
-mv "$scratch/$prefix.cytosine_context_summary.txt" {output[2]}
-rm -rf "$scratch"
+mv "$SCRATCH/$prefix.CX_report.txt.gz" {output[1]}
+mv "$SCRATCH/$prefix.cytosine_context_summary.txt" {output[2]}
 """
 
 [rules.resources]
@@ -6401,10 +6426,10 @@ depends_on = ["config_guard", "control_contigs_check"]
 shell = """
 set -euo pipefail
 root=$PWD
-scratch=".methylation-summary-{sample}"
+SCRATCH=$(mktemp -d "${TMPDIR:-/tmp}/methylation_summary.{sample}.XXXXXX")
+trap 'rm -rf "$SCRATCH"' EXIT
 out="{config.out_dir}/methylation_summary/{sample}"
-rm -rf "$scratch"
-mkdir -p "$scratch/calls" "$out"
+mkdir -p "$SCRATCH/calls" "$out"
 # ---------------------------------------------------------------- format
 taps_route=false
 if [ "{config.aligner}" != "bismark" ] && [ "{config.aligner}" != "bismark_hisat" ]; then
@@ -6415,26 +6440,26 @@ fi
 args=""
 if [ "{config.aligner}" = "bismark" ] || [ "{config.aligner}" = "bismark_hisat" ]; then
     args="-f bedgraph -n bismark"
-    cp "{input[0]}" "$scratch/calls/" 2>/dev/null || cp "{input[1]}" "$scratch/calls/" 2>/dev/null || true
+    cp "{input[0]}" "$SCRATCH/calls/" 2>/dev/null || cp "{input[1]}" "$SCRATCH/calls/" 2>/dev/null || true
 elif [ "$taps_route" = true ]; then
     args="-f rastair -n rastair"
-    cp "{input[5]}" "$scratch/calls/" 2>/dev/null || true
+    cp "{input[5]}" "$SCRATCH/calls/" 2>/dev/null || true
 else
     args="-f bedgraph -n methyldackel"
     for f in "{input[2]}" "{input[3]}" "{input[4]}"; do
-        [ -f "$f" ] && cp "$f" "$scratch/calls/"
+        [ -f "$f" ] && cp "$f" "$SCRATCH/calls/"
     done
 fi
 # --------------------------------------------------------------- controls
 if [ "{config.control_fasta}" != "" ] && [ -f "{input[7]}" ]; then
-    cp "{input[7]}" "$scratch/calls/"
+    cp "{input[7]}" "$SCRATCH/calls/"
     # The vendored script recognises a Bismark alignment report named
     # controls.*_report.txt; stage the per-sample report under that name.
-    cp "{input[6]}" "$scratch/calls/controls.{sample}_report.txt"
+    cp "{input[6]}" "$SCRATCH/calls/controls.{sample}_report.txt"
 elif [ "{config.control_fasta}" != "" ]; then
     echo "warning: no spike-in control calls for sample {sample}: its methylation summary has no controls." >&2
 fi
-if [ -z "$(find "$scratch/calls" -type f -print -quit)" ]; then
+if [ -z "$(find "$SCRATCH/calls" -type f -print -quit)" ]; then
     echo "error: no methylation calls found to summarise for sample {sample}" >&2
     exit 1
 fi
@@ -6443,8 +6468,8 @@ fi
 # normal runs.
 if [ -n "${OXO_TEST_SUMMARY_SLEEP:-}" ]; then sleep "$OXO_TEST_SUMMARY_SLEEP"; fi
 # shellcheck disable=SC2086
-( cd "$scratch" && "$root/bin/methylation_summary.sh" $args -- {sample} calls/* )
-if [ -z "$(find "$scratch" -maxdepth 1 -name '*_mqc.tsv' -print -quit)" ]; then
+( cd "$SCRATCH" && "$root/bin/methylation_summary.sh" $args -- {sample} calls/* )
+if [ -z "$(find "$SCRATCH" -maxdepth 1 -name '*_mqc.tsv' -print -quit)" ]; then
     echo "error: methylation_summary.sh wrote no MultiQC tables for sample {sample}" >&2
     exit 1
 fi
@@ -6456,11 +6481,11 @@ if [ "{config.run_targeted_sequencing}" = "true" ] && [ -n "{config.target_regio
     label=${label%.gz}
     label=${label%.bed}
     label=$(printf '%s' "$label" | tr -c 'A-Za-z0-9._-' '_')
-    mkdir -p "$scratch/panel_calls"
+    mkdir -p "$SCRATCH/panel_calls"
     panel_files=""
     if [ "{config.aligner}" = "bismark" ] || [ "{config.aligner}" = "bismark_hisat" ]; then
         for f in {config.out_dir}/bismark/methylation_calls/methylation_coverage/*.targeted.cov; do
-            [ -f "$f" ] && { cp "$f" "$scratch/panel_calls/"; panel_files="$panel_files panel_calls/$(basename "$f")"; }
+            [ -f "$f" ] && { cp "$f" "$SCRATCH/panel_calls/"; panel_files="$panel_files panel_calls/$(basename "$f")"; }
         done
     elif [ "$taps_route" = true ]; then
         if [ "{config.taps_caller}" = "rastair2" ]; then
@@ -6468,10 +6493,10 @@ if [ "{config.run_targeted_sequencing}" = "true" ] && [ -n "{config.target_regio
         else
             f={config.out_dir}/rastair/call/{sample}.targeted.bed
         fi
-        if [ -f "$f" ]; then cp "$f" "$scratch/panel_calls/"; panel_files="panel_calls/$(basename "$f")"; fi
+        if [ -f "$f" ]; then cp "$f" "$SCRATCH/panel_calls/"; panel_files="panel_calls/$(basename "$f")"; fi
     else
         for f in {config.out_dir}/methyldackel/*.targeted.bedGraph; do
-            [ -f "$f" ] && { cp "$f" "$scratch/panel_calls/"; panel_files="$panel_files panel_calls/$(basename "$f")"; }
+            [ -f "$f" ] && { cp "$f" "$SCRATCH/panel_calls/"; panel_files="$panel_files panel_calls/$(basename "$f")"; }
         done
     fi
     if [ -z "$panel_files" ]; then
@@ -6479,11 +6504,10 @@ if [ "{config.run_targeted_sequencing}" = "true" ] && [ -n "{config.target_regio
     else
         if [ -n "${OXO_TEST_SUMMARY_SLEEP:-}" ]; then sleep "$OXO_TEST_SUMMARY_SLEEP"; fi
         # shellcheck disable=SC2086
-        ( cd "$scratch" && "$root/bin/methylation_summary.sh" $args -l "$label" -H -- {sample} $panel_files )
+        ( cd "$SCRATCH" && "$root/bin/methylation_summary.sh" $args -l "$label" -H -- {sample} $panel_files )
     fi
 fi
-"$root/bin/collect_mqc_outputs.sh" "$out" "$scratch"
-rm -rf "$scratch"
+"$root/bin/collect_mqc_outputs.sh" "$out" "$SCRATCH"
 """
 
 [rules.resources]
@@ -6499,7 +6523,7 @@ conda = "envs/methylation_summary.yaml"
 #      process_medium, 2 cpus / 8G). Upstream collates the final BAM (drop
 #      duplicates/secondary/supplementary, keep query-grouped order), runs
 #      methylsieve with --mbias-mask and discards the masked BAM; the port
-#      does the same in a literal per-sample scratch directory and publishes
+#      does the same in a private per-sample temp scratch directory and publishes
 #      the *.tsv/*.pdf metrics as a per-sample directory (the conversion
 #      matrix is written only when a control contig or a conversion-matrix
 #      scope exists, so a directory keeps it without an optional output).
@@ -6521,6 +6545,8 @@ when = "config.run_methylsieve"
 depends_on = ["config_guard"]
 shell = """
 set -euo pipefail
+SCRATCH=$(mktemp -d "${TMPDIR:-/tmp}/methylsieve_collate.{sample}.XXXXXX")
+trap 'rm -rf "$SCRATCH"' EXIT
 bam=""
 for cand in "{input[0]}" "{input[1]}" "{input[2]}" "{input[3]}" "{input[4]}" "{input[5]}"; do
     if [ -f "$cand" ]; then bam="$cand"; break; fi
@@ -6533,10 +6559,10 @@ mkdir -p {config.out_dir}/methylsieve/collate
 samtools \\
     collate \\
     --input-fmt-option 'filter=!(flag & 0xD00)' \\
-    -T collate_tmp \\
-    -o "{sample}.collated.bam" \\
+    -T "$SCRATCH/collate_tmp" \\
+    -o "$SCRATCH/{sample}.collated.bam" \\
     "$bam"
-mv "{sample}.collated.bam" {output[0]}
+mv "$SCRATCH/{sample}.collated.bam" {output[0]}
 """
 
 [rules.resources]
@@ -6561,23 +6587,23 @@ depends_on = ["config_guard", "control_contigs_check"]
 shell = """
 set -euo pipefail
 root=$PWD
-scratch=".methylsieve-{sample}"
+SCRATCH=$(mktemp -d "${TMPDIR:-/tmp}/methylsieve.{sample}.XXXXXX")
+trap 'rm -rf "$SCRATCH"' EXIT
 out="{config.out_dir}/methylsieve/{sample}"
-rm -rf "$scratch"
-mkdir -p "$scratch" "$out"
+mkdir -p "$SCRATCH" "$out"
 chem="taps"
 [ "{config.illumina_5base}" = "true" ] && chem="illumina-5base"
 # --control-contig per configured control, deduplicated like upstream
 contig_args=()
-printf '%s\n' "{config.control_contigs}" | tr ',' '\n' | awk 'NF && !seen[$0]++' > "$scratch/contigs.txt"
+printf '%s\n' "{config.control_contigs}" | tr ',' '\n' | awk 'NF && !seen[$0]++' > "$SCRATCH/contigs.txt"
 while IFS= read -r contig; do
     contig_args+=(--control-contig "$contig")
-done < "$scratch/contigs.txt"
+done < "$SCRATCH/contigs.txt"
 case "{input[0]}" in
     /*) sieve_input_abs="{input[0]}" ;;
     *)  sieve_input_abs="$root/{input[0]}" ;;
 esac
-( cd "$scratch" && methylsieve \
+( cd "$SCRATCH" && methylsieve \
     --reference "$root/refs/FastaRef/reference.fa" \
     --input "$sieve_input_abs" \
     --output "{sample}.masked.bam" \
@@ -6589,19 +6615,18 @@ esac
     ${contig_args[@]+"${contig_args[@]}"} )
 # The vendored upstream summary script turns the metrics into MultiQC
 # custom content (conversion table + CpG M-bias line graph).
-if [ -f "$scratch/{sample}.summary.tsv" ] && [ -f "$scratch/{sample}.mbias.tsv" ]; then
-    ( cd "$scratch" && "$root/bin/methylsieve_summary.sh" -- {sample} "{sample}.summary.tsv" "{sample}.mbias.tsv" )
+if [ -f "$SCRATCH/{sample}.summary.tsv" ] && [ -f "$SCRATCH/{sample}.mbias.tsv" ]; then
+    ( cd "$SCRATCH" && "$root/bin/methylsieve_summary.sh" -- {sample} "{sample}.summary.tsv" "{sample}.mbias.tsv" )
 fi
 for f in "{sample}.summary.tsv" "{sample}.mbias.tsv" "{sample}.mbias.pdf" \
          "{sample}.conversion-matrix.tsv" "{sample}.conversion-matrix.pdf"; do
-    [ -f "$scratch/$f" ] && mv "$scratch/$f" "$out/"
+    [ -f "$SCRATCH/$f" ] && mv "$SCRATCH/$f" "$out/"
 done
-"$root/bin/collect_mqc_outputs.sh" "$out" "$scratch"
+"$root/bin/collect_mqc_outputs.sh" "$out" "$SCRATCH"
 if [ ! -f "$out/{sample}.summary.tsv" ]; then
     echo "error: methylsieve wrote no summary for sample {sample}" >&2
     exit 1
 fi
-rm -rf "$scratch"
 """
 
 [rules.resources]
@@ -6648,6 +6673,8 @@ depends_on = ["config_guard", "control_contigs_check"]
 shell = """
 set -euo pipefail
 root=$PWD
+SCRATCH=$(mktemp -d "${TMPDIR:-/tmp}/methylsieve_regions.{sample}.XXXXXX")
+trap 'rm -rf "$SCRATCH"' EXIT
 bam=""
 bai=""
 if [ -f "{input[0]}" ]; then bam="{input[0]}"; bai="{input[1]}"
@@ -6665,13 +6692,12 @@ case "$bam" in
     /*) bam_abs="$bam" ;;
     *)  bam_abs="$root/$bam" ;;
 esac
-rm -rf ".methylsieve-region-{sample}"
-mkdir -p ".methylsieve-region-{sample}" {config.out_dir}/methylsieve/regions/{sample}
+mkdir -p "$SCRATCH" {config.out_dir}/methylsieve/regions/{sample}
 printf 'region\\tkind\\ttemplates\\n' > {config.out_dir}/methylsieve/regions/{sample}/regions.tsv
 chem="taps"
 [ "{config.illumina_5base}" = "true" ] && chem="illumina-5base"
 # Panel regions: the single target BED, or every manifest row.
-: > .methylsieve-region-{sample}/panels.tsv
+: > "$SCRATCH/panels.tsv"
 if [ "{config.run_targeted_sequencing}" = "true" ]; then
     if [ -n "{config.target_panels_manifest}" ]; then
         manifest="{config.target_panels_manifest}"
@@ -6679,39 +6705,39 @@ if [ "{config.run_targeted_sequencing}" = "true" ]; then
         sep=$(printf '\\t')
         [ "$header" = "panel,bed" ] && sep=','
         awk -F"$sep" 'NR > 1 && NF >= 2 { gsub(/\\r$/, "", $1); gsub(/\\r$/, "", $2); print $1 "\\t" $2 }' "$manifest" \
-            > .methylsieve-region-{sample}/panels.tsv
+            > "$SCRATCH/panels.tsv"
     else
         bed="{config.target_regions_file}"
         panel=$(basename "$bed")
         panel=${panel%.gz}
         panel=${panel%.bed}
-        printf '%s\\t%s\\n' "$panel" "$bed" > .methylsieve-region-{sample}/panels.tsv
+        printf '%s\\t%s\\n' "$panel" "$bed" > "$SCRATCH/panels.tsv"
     fi
 fi
 # Control regions from the FASTA index (name and length), unique names.
-: > .methylsieve-region-{sample}/controls.tsv
+: > "$SCRATCH/controls.tsv"
 if [ -n "{config.control_contigs}" ]; then
-    printf '%s\n' "{config.control_contigs}" | tr ',' '\n' > .methylsieve-region-{sample}/contigs.txt
+    printf '%s\n' "{config.control_contigs}" | tr ',' '\n' > "$SCRATCH/contigs.txt"
     while IFS= read -r contig; do
         [ -z "$contig" ] && continue
-        if cut -f 1 .methylsieve-region-{sample}/controls.tsv | grep -qxF -- "$contig"; then continue; fi
+        if cut -f 1 "$SCRATCH/controls.tsv" | grep -qxF -- "$contig"; then continue; fi
         length=$(awk -F '\t' -v c="$contig" '$1 == c { print $2; exit }' "{input[13]}")
         if [ -z "$length" ]; then
             echo "error: control_contigs '$contig' is not in the FASTA index" >&2
             exit 1
         fi
-        printf '%s\t%s\n' "$contig" "$length" >> .methylsieve-region-{sample}/controls.tsv
-    done < .methylsieve-region-{sample}/contigs.txt
+        printf '%s\t%s\n' "$contig" "$length" >> "$SCRATCH/controls.tsv"
+    done < "$SCRATCH/contigs.txt"
 fi
 # One methylsieve run per region; zero-template regions warn and are skipped.
 for kind in panel control; do
-    [ "$kind" = panel ] && regions=.methylsieve-region-{sample}/panels.tsv
-    [ "$kind" = control ] && regions=.methylsieve-region-{sample}/controls.tsv
+    [ "$kind" = panel ] && regions="$SCRATCH/panels.tsv"
+    [ "$kind" = control ] && regions="$SCRATCH/controls.tsv"
     [ -s "$regions" ] || continue
     while IFS=$'\\t' read -r region bed_or_length; do
         [ -z "$region" ] && continue
         region_label=$(printf '%s' "$region" | tr -c 'A-Za-z0-9._-' '_')
-        scratch=".methylsieve-region-{sample}/$kind-$region_label"
+        scratch="$SCRATCH/$kind-$region_label"
         mkdir -p "$scratch"
         if [ "$kind" = control ]; then
             printf '%s\\t0\\t%s\\n' "$region" "$bed_or_length" > "$scratch/region.bed"
@@ -6759,7 +6785,6 @@ for kind in panel control; do
         rm -rf "$scratch"
     done < "$regions"
 done
-rm -rf ".methylsieve-region-{sample}"
 """
 
 [rules.resources]
@@ -7054,14 +7079,16 @@ description = "Template-coordinate sort the zipped alignments with fgumi sort"
 when = "config.with_umi && !config.skip_deduplication && (config.aligner == \"bwameth\" || config.aligner == \"bwamem\")"
 shell = """
 set -euo pipefail
+SCRATCH=$(mktemp -d "${TMPDIR:-/tmp}/fgumi_sort_template.{sample}.XXXXXX")
+trap 'rm -rf "$SCRATCH"' EXIT
 fgumi \\
     sort \\
     --input {input[0]} \\
-    --output {sample}.template.bam \\
+    --output "$SCRATCH/{sample}.template.bam" \\
     --threads {threads} \\
     --order template-coordinate \\
-    --tmp-dir .
-mv {sample}.template.bam {output[0]}
+    --tmp-dir "$SCRATCH"
+mv "$SCRATCH/{sample}.template.bam" {output[0]}
 """
 
 [rules.resources]
@@ -7119,16 +7146,18 @@ description = "Coordinate-sort and index the UMI-deduplicated BAM with fgumi sor
 when = "config.with_umi && !config.skip_deduplication && (config.aligner == \"bwameth\" || config.aligner == \"bwamem\")"
 shell = """
 set -euo pipefail
+SCRATCH=$(mktemp -d "${TMPDIR:-/tmp}/fgumi_sort_coordinate.{sample}.XXXXXX")
+trap 'rm -rf "$SCRATCH"' EXIT
 fgumi \\
     sort \\
     --input {input[0]} \\
-    --output {sample}.markdup.sorted.bam \\
+    --output "$SCRATCH/{sample}.markdup.sorted.bam" \\
     --threads {threads} \\
     --order coordinate \\
     --write-index \\
-    --tmp-dir .
-mv {sample}.markdup.sorted.bam {output[0]}
-mv {sample}.markdup.sorted.bam.bai {output[1]}
+    --tmp-dir "$SCRATCH"
+mv "$SCRATCH/{sample}.markdup.sorted.bam" {output[0]}
+mv "$SCRATCH/{sample}.markdup.sorted.bam.bai" {output[1]}
 """
 
 [rules.resources]
@@ -7165,9 +7194,9 @@ depends_on = ["config_guard", "umi_check", "samtools_dict", "bwamem3_index", "bw
 shell = """
 set -euo pipefail
 root=$PWD
-scratch=".fgumi-runall-{sample}"
-rm -rf "$scratch"
-mkdir -p "$scratch"
+SCRATCH=$(mktemp -d "${TMPDIR:-/tmp}/fgumi_runall.{sample}.XXXXXX")
+trap 'rm -rf "$SCRATCH"' EXIT
+mkdir -p "$SCRATCH"
 se=true
 if [ -f "{input[1]}" ] || [ -f "{input[4]}" ] || [ -f "{input[6]}" ]; then se=false; fi
 # reads: trimmed pair/read, else concatenated raw pair, else raw pair
@@ -7197,9 +7226,9 @@ if [ "$(printf '%s\n' "$INDEX" | grep -c .)" -ne 1 ]; then
     echo "error: bwamem3 index must hold exactly one bwa-mem3 index (*.amb), found: ${INDEX:-none}" >&2
     exit 1
 fi
-mkdir -p "$scratch/reference"
-REF="$scratch/reference/$(basename "$INDEX")"
-for file in "$INDEX".*; do ln -sf "$(realpath "$file")" "$scratch/reference/"; done
+mkdir -p "$SCRATCH/reference"
+REF="$SCRATCH/reference/$(basename "$INDEX")"
+for file in "$INDEX".*; do ln -sf "$(realpath "$file")" "$SCRATCH/reference/"; done
 ln -sf "$(realpath "{input[7]}")" "$REF"
 ln -sf "$(realpath "{input[8]}")" "$REF.fai"
 ln -sf "$(realpath "{input[9]}")" "$REF.dict"
@@ -7235,15 +7264,14 @@ fgumi \
     --extract::sample {sample} \
     --extract::library {sample} \
     --ref "$REF" \
-    --output "$scratch/{sample}.template.bam" \
+    --output "$SCRATCH/{sample}.template.bam" \
     --threads {threads} \
     --extract::read-group-id {sample} \
     --extract::platform ILLUMINA \
     $structures_arg \
     --aligner::command "$aligner_cmd" \
-    --sort::tmp-dir "$scratch"
-mv "$scratch/{sample}.template.bam" {output[0]}
-rm -rf "$scratch"
+    --sort::tmp-dir "$SCRATCH"
+mv "$SCRATCH/{sample}.template.bam" {output[0]}
 """
 
 [rules.resources]
@@ -7301,16 +7329,18 @@ description = "Coordinate-sort and index the UMI-deduplicated bwa-mem3 BAM"
 when = "config.with_umi && config.aligner == \"bwamem3\" && !config.skip_deduplication"
 shell = """
 set -euo pipefail
+SCRATCH=$(mktemp -d "${TMPDIR:-/tmp}/fgumi_sort_bwamem3.{sample}.XXXXXX")
+trap 'rm -rf "$SCRATCH"' EXIT
 fgumi \\
     sort \\
     --input {input[0]} \\
-    --output {sample}.markdup.sorted.bam \\
+    --output "$SCRATCH/{sample}.markdup.sorted.bam" \\
     --threads {threads} \\
     --order coordinate \\
     --write-index \\
-    --tmp-dir .
-mv {sample}.markdup.sorted.bam {output[0]}
-mv {sample}.markdup.sorted.bam.bai {output[1]}
+    --tmp-dir "$SCRATCH"
+mv "$SCRATCH/{sample}.markdup.sorted.bam" {output[0]}
+mv "$SCRATCH/{sample}.markdup.sorted.bam.bai" {output[1]}
 """
 
 [rules.resources]
@@ -7332,16 +7362,18 @@ description = "Coordinate-sort and index the fgumi runall BAM (skip_deduplicatio
 when = "config.with_umi && config.aligner == \"bwamem3\" && config.skip_deduplication"
 shell = """
 set -euo pipefail
+SCRATCH=$(mktemp -d "${TMPDIR:-/tmp}/fgumi_sort_bwamem3_nodedup.{sample}.XXXXXX")
+trap 'rm -rf "$SCRATCH"' EXIT
 fgumi \\
     sort \\
     --input {input[0]} \\
-    --output {sample}.sorted.bam \\
+    --output "$SCRATCH/{sample}.sorted.bam" \\
     --threads {threads} \\
     --order coordinate \\
     --write-index \\
-    --tmp-dir .
-mv {sample}.sorted.bam {output[0]}
-mv {sample}.sorted.bam.bai {output[1]}
+    --tmp-dir "$SCRATCH"
+mv "$SCRATCH/{sample}.sorted.bam" {output[0]}
+mv "$SCRATCH/{sample}.sorted.bam.bai" {output[1]}
 """
 
 [rules.resources]
@@ -7369,14 +7401,15 @@ when = "config.run_targeted_sequencing && config.target_panels_manifest != \"\" 
 depends_on = ["config_guard", "samtools_faidx"]
 shell = """
 set -euo pipefail
-rm -rf ".targeted-panels-widen"
-mkdir -p ".targeted-panels-widen" {config.out_dir}/targeted/panels/widened
+SCRATCH=$(mktemp -d "${TMPDIR:-/tmp}/widen_targets_cpg_panels.XXXXXX")
+trap 'rm -rf "$SCRATCH"' EXIT
+mkdir -p "$SCRATCH" {config.out_dir}/targeted/panels/widened
 manifest="{config.target_panels_manifest}"
 header=$(head -n 1 "$manifest" | tr -d '\r')
 sep=$(printf '\t')
 if [ "$header" = "panel,bed" ]; then sep=','; fi
 : > {config.out_dir}/targeted/panels/widened/panels.tsv
-awk -F"$sep" 'NR > 1 && NF >= 2 { gsub(/\r$/, "", $1); gsub(/\r$/, "", $2); print $1 "\t" $2 }' "$manifest" > .targeted-panels-widen/panels.tsv
+awk -F"$sep" 'NR > 1 && NF >= 2 { gsub(/\r$/, "", $1); gsub(/\r$/, "", $2); print $1 "\t" $2 }' "$manifest" > "$SCRATCH/panels.tsv"
 root=$PWD
 while IFS=$'\t' read -r panel bed; do
     [ -z "$panel" ] && continue
@@ -7384,21 +7417,20 @@ while IFS=$'\t' read -r panel bed; do
         /*) bed_abs="$bed" ;;
         *)  bed_abs="$root/$bed" ;;
     esac
-    mkdir -p ".targeted-panels-widen/$panel"
-    ( cd ".targeted-panels-widen/$panel" && "$root/bin/widen_targets_cpg.sh" "$bed_abs" "$root/refs/FastaRef/reference.fa" "$root/refs/FastaRef/reference.fa.fai" > /dev/null )
-    if [ ! -s ".targeted-panels-widen/$panel/widened_targets.bed" ]; then
+    mkdir -p "$SCRATCH/$panel"
+    ( cd "$SCRATCH/$panel" && "$root/bin/widen_targets_cpg.sh" "$bed_abs" "$root/refs/FastaRef/reference.fa" "$root/refs/FastaRef/reference.fa.fai" > /dev/null )
+    if [ ! -s "$SCRATCH/$panel/widened_targets.bed" ]; then
         echo "error: widen_targets_cpg.sh wrote no usable intervals for panel $panel" >&2
         exit 1
     fi
-    mv ".targeted-panels-widen/$panel/widened_targets.bed" "{config.out_dir}/targeted/panels/widened/$panel.widened.bed"
-    if [ -s ".targeted-panels-widen/$panel/target_issues.txt" ]; then
-        echo "warning: --target_panels_manifest ($panel): $(wc -l < ".targeted-panels-widen/$panel/target_issues.txt" | tr -d ' ') target(s) skipped or clipped to fit the FASTA:" >&2
-        sed -n '1,5p' ".targeted-panels-widen/$panel/target_issues.txt" >&2
-        mv ".targeted-panels-widen/$panel/target_issues.txt" "{config.out_dir}/targeted/panels/widened/$panel.issues.txt"
+    mv "$SCRATCH/$panel/widened_targets.bed" "{config.out_dir}/targeted/panels/widened/$panel.widened.bed"
+    if [ -s "$SCRATCH/$panel/target_issues.txt" ]; then
+        echo "warning: --target_panels_manifest ($panel): $(wc -l < "$SCRATCH/$panel/target_issues.txt" | tr -d ' ') target(s) skipped or clipped to fit the FASTA:" >&2
+        sed -n '1,5p' "$SCRATCH/$panel/target_issues.txt" >&2
+        mv "$SCRATCH/$panel/target_issues.txt" "{config.out_dir}/targeted/panels/widened/$panel.issues.txt"
     fi
     printf '%s\t%s\n' "$panel" "{config.out_dir}/targeted/panels/widened/$panel.widened.bed" >> {config.out_dir}/targeted/panels/widened/panels.tsv
-done < .targeted-panels-widen/panels.tsv
-rm -rf ".targeted-panels-widen"
+done < "$SCRATCH/panels.tsv"
 """
 
 [rules.resources]
@@ -7434,8 +7466,9 @@ depends_on = ["config_guard", "widen_targets_cpg_panels"]
 shell = """
 set -euo pipefail
 out="{config.out_dir}/targeted/panels/bedgraph/{sample}"
-rm -rf ".targeted-panel-bed-{sample}"
-mkdir -p ".targeted-panel-bed-{sample}" "$out"
+SCRATCH=$(mktemp -d "${TMPDIR:-/tmp}/filter_bedgraph_panels.{sample}.XXXXXX")
+trap 'rm -rf "$SCRATCH"' EXIT
+mkdir -p "$SCRATCH" "$out"
 taps_route=false
 if [ "{config.aligner}" != "bismark" ] && [ "{config.aligner}" != "bismark_hisat" ]; then
     if [ "{config.taps}" = "true" ] || [ "{config.illumina_5base}" = "true" ] || [ "{config.aligner}" = "bwamem" ]; then
@@ -7446,7 +7479,7 @@ manifest="{config.target_panels_manifest}"
 header=$(head -n 1 "$manifest" | tr -d '\r')
 sep=$(printf '\t')
 if [ "$header" = "panel,bed" ]; then sep=','; fi
-awk -F"$sep" 'NR > 1 && NF >= 2 { gsub(/\r$/, "", $1); gsub(/\r$/, "", $2); print $1 "\t" $2 }' "$manifest" > ".targeted-panel-bed-{sample}/panels.tsv"
+awk -F"$sep" 'NR > 1 && NF >= 2 { gsub(/\r$/, "", $1); gsub(/\r$/, "", $2); print $1 "\t" $2 }' "$manifest" > "$SCRATCH/panels.tsv"
 : > "$out/panels.tsv"
 produced=0
 while IFS=$'\t' read -r panel bed; do
@@ -7469,9 +7502,9 @@ while IFS=$'\t' read -r panel bed; do
                 *.gz) gzip -cd "$input" ;;
                 *) cat "$input" ;;
             esac \
-                | awk 'BEGIN{FS=OFS="\t"} /^track/{next} /^#/{print; next} {if($6=="-") $2=$2-1; else if(NF>=3) $3=$3+1; print}' > ".targeted-panel-bed-{sample}/extended.bedGraph"
-            bedtools intersect -header -a ".targeted-panel-bed-{sample}/extended.bedGraph" -b "$targets" -wa -u > ".targeted-panel-bed-{sample}/intersected.bedGraph"
-            awk 'BEGIN{FS=OFS="\t"} /^#/{print; next} {if($6=="-") $2=$2+1; else if(NF>=3) $3=$3-1; print}' ".targeted-panel-bed-{sample}/intersected.bedGraph" > "$out/$final"
+                | awk 'BEGIN{FS=OFS="\t"} /^track/{next} /^#/{print; next} {if($6=="-") $2=$2-1; else if(NF>=3) $3=$3+1; print}' > "$SCRATCH/extended.bedGraph"
+            bedtools intersect -header -a "$SCRATCH/extended.bedGraph" -b "$targets" -wa -u > "$SCRATCH/intersected.bedGraph"
+            awk 'BEGIN{FS=OFS="\t"} /^#/{print; next} {if($6=="-") $2=$2+1; else if(NF>=3) $3=$3-1; print}' "$SCRATCH/intersected.bedGraph" > "$out/$final"
             produced=$((produced + 1))
         else
             # Upstream prefix: bedgraph.baseName (strips the last extension)
@@ -7498,12 +7531,11 @@ while IFS=$'\t' read -r panel bed; do
     if [ "$count" -eq 0 ]; then
         echo "warning: run_targeted_sequencing: no calls for sample {sample} in panel $panel" >&2
     fi
-done < ".targeted-panel-bed-{sample}/panels.tsv"
+done < "$SCRATCH/panels.tsv"
 if [ "$produced" -eq 0 ]; then
     echo "error: run_targeted_sequencing found no calls to filter for sample {sample}" >&2
     exit 1
 fi
-rm -rf ".targeted-panel-bed-{sample}"
 """
 
 [rules.resources]
@@ -7530,9 +7562,9 @@ depends_on = ["config_guard", "widen_targets_cpg_panels"]
 shell = """
 set -euo pipefail
 out="{config.out_dir}/targeted/panels/coverage/{sample}"
-scratch=".filter-cov-panels-{sample}"
-rm -rf "$scratch"
-mkdir -p "$scratch" "$out"
+SCRATCH=$(mktemp -d "${TMPDIR:-/tmp}/filter_cov_panels.{sample}.XXXXXX")
+trap 'rm -rf "$SCRATCH"' EXIT
+mkdir -p "$SCRATCH" "$out"
 cov=""
 for cand in "{input[0]}" "{input[1]}"; do
     [ -f "$cand" ] && { cov="$cand"; break; }
@@ -7545,7 +7577,7 @@ manifest="{config.target_panels_manifest}"
 header=$(head -n 1 "$manifest" | tr -d '\r')
 sep=$(printf '\t')
 if [ "$header" = "panel,bed" ]; then sep=','; fi
-awk -F"$sep" 'NR > 1 && NF >= 2 { gsub(/\r$/, "", $1); print $1 }' "$manifest" > "$scratch/panels.txt"
+awk -F"$sep" 'NR > 1 && NF >= 2 { gsub(/\r$/, "", $1); print $1 }' "$manifest" > "$SCRATCH/panels.txt"
 : > "$out/panels.tsv"
 base=$(basename "$cov")
 base=${base%.gz}
@@ -7558,8 +7590,7 @@ while IFS= read -r panel; do
         | bedtools intersect -a stdin -b "$targets" -wa -u \\
         | cut -f 4- > "$out/$base.$panel.targeted.cov"
     printf '%s\t%s\n' "$panel" "$base.$panel.targeted.cov" >> "$out/panels.tsv"
-done < "$scratch/panels.txt"
-rm -rf "$scratch"
+done < "$SCRATCH/panels.txt"
 """
 
 [rules.resources]
@@ -7609,14 +7640,14 @@ if [ -z "$bam" ]; then
     exit 1
 fi
 out="{config.out_dir}/targeted/panels/enrichment_metrics/{sample}"
-scratch=".picard-panels-{sample}"
-rm -rf "$scratch"
-mkdir -p "$scratch" "$out"
+SCRATCH=$(mktemp -d "${TMPDIR:-/tmp}/picard_collecthsmetrics_panels.{sample}.XXXXXX")
+trap 'rm -rf "$SCRATCH"' EXIT
+mkdir -p "$SCRATCH" "$out"
 manifest="{config.target_panels_manifest}"
 header=$(head -n 1 "$manifest" | tr -d '\r')
 sep=$(printf '\t')
 if [ "$header" = "panel,bed" ]; then sep=','; fi
-awk -F"$sep" 'NR > 1 && NF >= 2 { gsub(/\r$/, "", $1); gsub(/\r$/, "", $2); print $1 "\t" $2 }' "$manifest" > "$scratch/panels.tsv"
+awk -F"$sep" 'NR > 1 && NF >= 2 { gsub(/\r$/, "", $1); gsub(/\r$/, "", $2); print $1 "\t" $2 }' "$manifest" > "$SCRATCH/panels.tsv"
 XMX=$(({effective_memory_mb} * 8 / 10))
 : > "$out/panels.tsv"
 while IFS=$'\t' read -r panel bed; do
@@ -7625,22 +7656,21 @@ while IFS=$'\t' read -r panel bed; do
         -Xmx${XMX}M \\
         BedToIntervalList \\
         --INPUT "$bed" \\
-        --OUTPUT "$scratch/{sample}.$panel.intervallist" \\
+        --OUTPUT "$SCRATCH/{sample}.$panel.intervallist" \\
         --SEQUENCE_DICTIONARY refs/RefDict/reference.dict \\
-        --TMP_DIR "$scratch"
+        --TMP_DIR "$SCRATCH"
     picard \\
         -Xmx${XMX}M \\
         CollectHsMetrics \\
         --MINIMUM_MAPPING_QUALITY 20 --COVERAGE_CAP 1000 --NEAR_DISTANCE 500 \\
         --REFERENCE_SEQUENCE refs/FastaRef/reference.fa \\
-        --BAIT_INTERVALS "$scratch/{sample}.$panel.intervallist" \\
-        --TARGET_INTERVALS "$scratch/{sample}.$panel.intervallist" \\
+        --BAIT_INTERVALS "$SCRATCH/{sample}.$panel.intervallist" \\
+        --TARGET_INTERVALS "$SCRATCH/{sample}.$panel.intervallist" \\
         --INPUT "$bam" \\
-        --OUTPUT "$scratch/{sample}.$panel.CollectHsMetrics.coverage_metrics"
-    mv "$scratch/{sample}.$panel.CollectHsMetrics.coverage_metrics" "$scratch/{sample}.$panel.intervallist" "$out/"
+        --OUTPUT "$SCRATCH/{sample}.$panel.CollectHsMetrics.coverage_metrics"
+    mv "$SCRATCH/{sample}.$panel.CollectHsMetrics.coverage_metrics" "$SCRATCH/{sample}.$panel.intervallist" "$out/"
     printf '%s\t%s\n' "$panel" "{sample}.$panel.CollectHsMetrics.coverage_metrics" >> "$out/panels.tsv"
-done < "$scratch/panels.tsv"
-rm -rf "$scratch"
+done < "$SCRATCH/panels.tsv"
 """
 
 [rules.resources]
@@ -7732,10 +7762,10 @@ depends_on = ["config_guard", "filter_bedgraph_panels", "filter_cov_panels", "co
 shell = """
 set -euo pipefail
 root=$PWD
-scratch=".targeted-panel-summary-{sample}"
+SCRATCH=$(mktemp -d "${TMPDIR:-/tmp}/targeted_panels_methylation_summary.{sample}.XXXXXX")
+trap 'rm -rf "$SCRATCH"' EXIT
 out="{config.out_dir}/targeted/panels/methylation_summary/{sample}"
-rm -rf "$scratch"
-mkdir -p "$scratch" "$out"
+mkdir -p "$SCRATCH" "$out"
 taps_route=false
 format=bedgraph
 tool=methyldackel
@@ -7751,10 +7781,10 @@ manifest="{config.target_panels_manifest}"
 header=$(head -n 1 "$manifest" | tr -d '\r')
 sep=$(printf '\t')
 if [ "$header" = "panel,bed" ]; then sep=','; fi
-awk -F"$sep" 'NR > 1 && NF >= 2 { gsub(/\r$/, "", $1); print $1 }' "$manifest" > "$scratch/panels.txt"
+awk -F"$sep" 'NR > 1 && NF >= 2 { gsub(/\r$/, "", $1); print $1 }' "$manifest" > "$SCRATCH/panels.txt"
 while IFS= read -r panel; do
     [ -z "$panel" ] && continue
-    panel_dir="$scratch/$panel"
+    panel_dir="$SCRATCH/$panel"
     mkdir -p "$panel_dir/calls"
     if [ "$tool" = "bismark" ]; then
         for f in {config.out_dir}/targeted/panels/coverage/{sample}/*."$panel".targeted.cov; do
@@ -7782,8 +7812,7 @@ while IFS= read -r panel; do
     ( cd "$panel_dir" && "$root/bin/methylation_summary.sh" $args -- {sample} calls/* )
     "$root/bin/collect_mqc_outputs.sh" "$out" "$panel_dir"
     rm -rf "$panel_dir"
-done < "$scratch/panels.txt"
-rm -rf "$scratch"
+done < "$SCRATCH/panels.txt"
 """
 
 [rules.resources]
@@ -7863,23 +7892,22 @@ depends_on = ["config_guard", "control_contigs_check"]
 shell = """
 set -euo pipefail
 root=$PWD
-scratch=".targeted-panel-rastair2-{sample}"
+SCRATCH=$(mktemp -d "${TMPDIR:-/tmp}/targeted_methylation_summary_rastair2.{sample}.XXXXXX")
+trap 'rm -rf "$SCRATCH"' EXIT
 out="{config.out_dir}/targeted/panel_summary/{sample}"
-rm -rf "$scratch"
-mkdir -p "$scratch" "$out"
+mkdir -p "$SCRATCH" "$out"
 label=$(basename "{config.target_regions_file}")
 label=${label%.gz}
 label=${label%.bed}
 label=$(printf '%s' "$label" | tr -c 'A-Za-z0-9._-' '_')
 [ -f "{input[0]}" ] || { echo "error: no targeted rastair 2 calls for sample {sample}" >&2; exit 1; }
-cp "{input[0]}" "$scratch/calls.bed"
+cp "{input[0]}" "$SCRATCH/calls.bed"
 args="-f rastair2 -n rastair2 -l $label -H"
 [ -n "{config.control_contigs}" ] && args="$args -c {config.control_contigs}"
 if [ -n "${OXO_TEST_SUMMARY_SLEEP:-}" ]; then sleep "$OXO_TEST_SUMMARY_SLEEP"; fi
 # shellcheck disable=SC2086
-( cd "$scratch" && "$root/bin/methylation_summary.sh" $args -- {sample} calls.bed )
-"$root/bin/collect_mqc_outputs.sh" "$out" "$scratch"
-rm -rf "$scratch"
+( cd "$SCRATCH" && "$root/bin/methylation_summary.sh" $args -- {sample} calls.bed )
+"$root/bin/collect_mqc_outputs.sh" "$out" "$SCRATCH"
 """
 
 [rules.resources]
@@ -8085,8 +8113,10 @@ depends_on = ["config_guard", "riker_multi", "riker_multi_se", "methurator_plot"
 # no paired-end files and vice versa, and skip_* flags remove whole groups
 optional = "any"
 shell = """
-rm -rf multiqc_work multiqc_data
-mkdir -p multiqc_work
+SCRATCH=$(mktemp -d "${TMPDIR:-/tmp}/multiqc.XXXXXX") || exit 1
+trap 'rm -rf "$SCRATCH"' EXIT
+WORK="$SCRATCH/multiqc_work"
+mkdir -p "$WORK"
 # Absolute symlink targets: multiqc only scans the staging directory
 case "{config.out_dir}" in
     /*) out_dir_abs="{config.out_dir}" ;;
@@ -8094,25 +8124,25 @@ case "{config.out_dir}" in
 esac
 for f in {input}; do
     case "$f" in
-        /*) ln -sf "$f" multiqc_work/ ;;
-        *)  ln -sf "$PWD/$f" multiqc_work/ ;;
+        /*) ln -sf "$f" "$WORK"/ ;;
+        *)  ln -sf "$PWD/$f" "$WORK"/ ;;
     esac
 done
 # Conditional branch extras (upstream mixes these into MultiQC only when
 # their branches ran): qualimap results, preseq logs, HS metrics
 if [ "{config.run_qualimap}" = "true" ]; then
     for s in $(echo {config.samples_list} | tr ',' ' '); do
-        [ -d "{config.out_dir}/bismark/qualimap/bamqc/$s" ] && ln -sf "$out_dir_abs/bismark/qualimap/bamqc/$s" multiqc_work/
+        [ -d "{config.out_dir}/bismark/qualimap/bamqc/$s" ] && ln -sf "$out_dir_abs/bismark/qualimap/bamqc/$s" "$WORK"/
     done
 fi
 if [ "{config.run_preseq}" = "true" ]; then
     for s in $(echo {config.samples_list} | tr ',' ' '); do
-        [ -f "{config.out_dir}/bismark/preseq/log/$s.command.log" ] && ln -sf "$out_dir_abs/bismark/preseq/log/$s.command.log" multiqc_work/
+        [ -f "{config.out_dir}/bismark/preseq/log/$s.command.log" ] && ln -sf "$out_dir_abs/bismark/preseq/log/$s.command.log" "$WORK"/
     done
 fi
 if [ "{config.run_targeted_sequencing}" = "true" ] && [ "{config.collecthsmetrics}" = "true" ]; then
     for s in $(echo {config.samples_list} | tr ',' ' '); do
-        [ -f "{config.out_dir}/enrichment_metrics/$s.CollectHsMetrics.coverage_metrics" ] && ln -sf "$out_dir_abs/enrichment_metrics/$s.CollectHsMetrics.coverage_metrics" multiqc_work/
+        [ -f "{config.out_dir}/enrichment_metrics/$s.CollectHsMetrics.coverage_metrics" ] && ln -sf "$out_dir_abs/enrichment_metrics/$s.CollectHsMetrics.coverage_metrics" "$WORK"/
     done
 fi
 # ------------------------------------------------------- Phase 3 extras
@@ -8131,7 +8161,7 @@ if [ "{config.with_umi}" = "true" ] && [ "{config.skip_deduplication}" != "true"
                 }
             ' "$f"
         done
-    } > multiqc_work/fgumi_dedup_mqc.tsv
+    } > "$WORK"/fgumi_dedup_mqc.tsv
 fi
 # Bismark alignment mode table (combined CT+GA index or per strand)
 if [ "{config.aligner}" = "bismark" ] || [ "{config.aligner}" = "bismark_hisat" ]; then
@@ -8147,27 +8177,27 @@ if [ "{config.aligner}" = "bismark" ] || [ "{config.aligner}" = "bismark_hisat" 
                 grep -q 'Combined-index mode' "$report" && mode="combined index"
                 printf '%s\\t%s\\n' "$s" "$mode"
             done
-        } > multiqc_work/bismark_alignment_mode_mqc.tsv
+        } > "$WORK"/bismark_alignment_mode_mqc.tsv
     fi
 fi
 # General methylation summary tables (per sample, written by
 # methylation_summary with their own custom-content headers)
 if { [ "{config.run_methylation_summary}" = "true" ] || [ "{config.control_contigs}" != "" ] || [ "{config.control_fasta}" != "" ]; }; then
     for s in $(echo {config.samples_list} | tr ',' ' '); do
-        [ -d "{config.out_dir}/methylation_summary/$s" ] && ln -sf "$out_dir_abs/methylation_summary/$s" "multiqc_work/methylation_summary_$s"
+        [ -d "{config.out_dir}/methylation_summary/$s" ] && ln -sf "$out_dir_abs/methylation_summary/$s" "$WORK/methylation_summary_$s"
     done
 fi
 # methylsieve whole-BAM and region tables
 if [ "{config.run_methylsieve}" = "true" ]; then
     for s in $(echo {config.samples_list} | tr ',' ' '); do
-        [ -d "{config.out_dir}/methylsieve/$s" ] && ln -sf "$out_dir_abs/methylsieve/$s" "multiqc_work/methylsieve_$s"
-        [ -d "{config.out_dir}/methylsieve/regions/$s" ] && ln -sf "$out_dir_abs/methylsieve/regions/$s" "multiqc_work/methylsieve_regions_$s"
+        [ -d "{config.out_dir}/methylsieve/$s" ] && ln -sf "$out_dir_abs/methylsieve/$s" "$WORK/methylsieve_$s"
+        [ -d "{config.out_dir}/methylsieve/regions/$s" ] && ln -sf "$out_dir_abs/methylsieve/regions/$s" "$WORK/methylsieve_regions_$s"
     done
 fi
 # riker txt tables (MultiQC 1.35 parses them natively)
 if [ "{config.run_riker}" = "true" ]; then
     for f in {config.out_dir}/riker/*.txt; do
-        [ -f "$f" ] && ln -sf "$out_dir_abs/riker/$(basename "$f")" multiqc_work/
+        [ -f "$f" ] && ln -sf "$out_dir_abs/riker/$(basename "$f")" "$WORK"/
     done
 fi
 # methurator custom content: a compact table from each summary YAML (upstream
@@ -8186,7 +8216,7 @@ if [ "{config.run_methurator}" = "true" ]; then
                 /^ *data:/ { if (cov != "") printf "%s @%sx\\t%s\\t%s\\t%s\\n", s, cov, cov, reads, asym; cov = "" }
             ' "$yml"
         done
-    } > multiqc_work/methurator_mqc.tsv
+    } > "$WORK"/methurator_mqc.tsv
 fi
 # Multi-panel targeted sequencing: per-panel HsMetrics directories + the
 # generated per-panel MultiQC config, and per-panel methylation summaries
@@ -8195,16 +8225,16 @@ if [ "{config.run_targeted_sequencing}" = "true" ] && [ -n "{config.target_panel
     if [ "{config.collecthsmetrics}" = "true" ] && [ -f "{config.out_dir}/targeted/panels/multiqc_config_target_panels.yml" ]; then
         panels_config="--config {config.out_dir}/targeted/panels/multiqc_config_target_panels.yml"
         for s in $(echo {config.samples_list} | tr ',' ' '); do
-            [ -d "{config.out_dir}/targeted/panels/enrichment_metrics/$s" ] && ln -sf "$out_dir_abs/targeted/panels/enrichment_metrics/$s" "multiqc_work/panels_hsmetrics_$s"
+            [ -d "{config.out_dir}/targeted/panels/enrichment_metrics/$s" ] && ln -sf "$out_dir_abs/targeted/panels/enrichment_metrics/$s" "$WORK/panels_hsmetrics_$s"
         done
     fi
     for s in $(echo {config.samples_list} | tr ',' ' '); do
-        [ -d "{config.out_dir}/targeted/panels/methylation_summary/$s" ] && ln -sf "$out_dir_abs/targeted/panels/methylation_summary/$s" "multiqc_work/panels_summary_$s"
+        [ -d "{config.out_dir}/targeted/panels/methylation_summary/$s" ] && ln -sf "$out_dir_abs/targeted/panels/methylation_summary/$s" "$WORK/panels_summary_$s"
     done
 fi
 if [ "{config.run_targeted_sequencing}" = "true" ]; then
     for s in $(echo {config.samples_list} | tr ',' ' '); do
-        [ -d "{config.out_dir}/targeted/panel_summary/$s" ] && ln -sf "$out_dir_abs/targeted/panel_summary/$s" "multiqc_work/panel_summary_$s"
+        [ -d "{config.out_dir}/targeted/panel_summary/$s" ] && ln -sf "$out_dir_abs/targeted/panel_summary/$s" "$WORK/panel_summary_$s"
     done
 fi
 args=""
@@ -8217,16 +8247,17 @@ if [ "{config.skip_trimming}" != "true" ] && [ "{config.skip_fastqc}" != "true" 
 fi
 multiqc \\
     --force \\
+    --outdir "$SCRATCH" \\
     $args \\
     $cfg \\
     $panels_config \\
-    multiqc_work/
+    "$WORK"/
 mkdir -p {config.out_dir}/multiqc/{config.aligner}
 # Relative deletion: absolute out_dir values would otherwise trigger the
 # engine's dangerous-recursive-deletion guard.
 (cd {config.out_dir}/multiqc/{config.aligner} && rm -rf multiqc_data)
-mv multiqc_report.html {output[0]}
-mv multiqc_data {output[1]}
+mv "$SCRATCH/multiqc_report.html" {output[0]}
+mv "$SCRATCH/multiqc_data" {output[1]}
 """
 
 [rules.resources]
@@ -8274,8 +8305,10 @@ depends_on = ["config_guard", "riker_multi", "riker_multi_se", "methurator_plot"
 # no paired-end files and vice versa, and skip_* flags remove whole groups
 optional = "any"
 shell = """
-rm -rf multiqc_work multiqc_data
-mkdir -p multiqc_work
+SCRATCH=$(mktemp -d "${TMPDIR:-/tmp}/multiqc_bwameth.XXXXXX") || exit 1
+trap 'rm -rf "$SCRATCH"' EXIT
+WORK="$SCRATCH/multiqc_work"
+mkdir -p "$WORK"
 # Absolute symlink targets: multiqc only scans the staging directory
 case "{config.out_dir}" in
     /*) out_dir_abs="{config.out_dir}" ;;
@@ -8283,8 +8316,8 @@ case "{config.out_dir}" in
 esac
 for f in {input}; do
     case "$f" in
-        /*) ln -sf "$f" multiqc_work/ ;;
-        *)  ln -sf "$PWD/$f" multiqc_work/ ;;
+        /*) ln -sf "$f" "$WORK"/ ;;
+        *)  ln -sf "$PWD/$f" "$WORK"/ ;;
     esac
 done
 # Conditional extras: picard metrics, qualimap results, preseq logs, HS
@@ -8292,29 +8325,29 @@ done
 # the methyldackel outputs are not fed to MultiQC, exactly like upstream)
 if [ "{config.skip_deduplication}" != "true" ] && [ "{config.rrbs}" != "true" ]; then
     for s in $(echo {config.samples_list} | tr ',' ' '); do
-        [ -f "{config.out_dir}/bwameth/deduplicated/picard_metrics/$s.markdup.sorted.metrics.txt" ] && ln -sf "$out_dir_abs/bwameth/deduplicated/picard_metrics/$s.markdup.sorted.metrics.txt" multiqc_work/
+        [ -f "{config.out_dir}/bwameth/deduplicated/picard_metrics/$s.markdup.sorted.metrics.txt" ] && ln -sf "$out_dir_abs/bwameth/deduplicated/picard_metrics/$s.markdup.sorted.metrics.txt" "$WORK"/
     done
 fi
 if [ "{config.run_qualimap}" = "true" ]; then
     for s in $(echo {config.samples_list} | tr ',' ' '); do
-        [ -d "{config.out_dir}/bwameth/qualimap/bamqc/$s" ] && ln -sf "$out_dir_abs/bwameth/qualimap/bamqc/$s" multiqc_work/
+        [ -d "{config.out_dir}/bwameth/qualimap/bamqc/$s" ] && ln -sf "$out_dir_abs/bwameth/qualimap/bamqc/$s" "$WORK"/
     done
 fi
 if [ "{config.run_preseq}" = "true" ]; then
     for s in $(echo {config.samples_list} | tr ',' ' '); do
-        [ -f "{config.out_dir}/bwameth/preseq/log/$s.command.log" ] && ln -sf "$out_dir_abs/bwameth/preseq/log/$s.command.log" multiqc_work/
+        [ -f "{config.out_dir}/bwameth/preseq/log/$s.command.log" ] && ln -sf "$out_dir_abs/bwameth/preseq/log/$s.command.log" "$WORK"/
     done
 fi
 if [ "{config.run_targeted_sequencing}" = "true" ] && [ "{config.collecthsmetrics}" = "true" ]; then
     for s in $(echo {config.samples_list} | tr ',' ' '); do
-        [ -f "{config.out_dir}/enrichment_metrics/$s.CollectHsMetrics.coverage_metrics" ] && ln -sf "$out_dir_abs/enrichment_metrics/$s.CollectHsMetrics.coverage_metrics" multiqc_work/
+        [ -f "{config.out_dir}/enrichment_metrics/$s.CollectHsMetrics.coverage_metrics" ] && ln -sf "$out_dir_abs/enrichment_metrics/$s.CollectHsMetrics.coverage_metrics" "$WORK"/
     done
 fi
 # rastair 2 outputs: bcftools stats and the per-sample summary directory
 if [ "{config.taps_caller}" = "rastair2" ] && { [ "{config.taps}" = "true" ] || [ "{config.illumina_5base}" = "true" ]; }; then
     for s in $(echo {config.samples_list} | tr ',' ' '); do
-        [ -f "{config.out_dir}/rastair2/bcftools_stats/$s.bcftools_stats.txt" ] && ln -sf "$out_dir_abs/rastair2/bcftools_stats/$s.bcftools_stats.txt" multiqc_work/
-        [ -d "{config.out_dir}/rastair2/summary/$s" ] && ln -sf "$out_dir_abs/rastair2/summary/$s" multiqc_work/
+        [ -f "{config.out_dir}/rastair2/bcftools_stats/$s.bcftools_stats.txt" ] && ln -sf "$out_dir_abs/rastair2/bcftools_stats/$s.bcftools_stats.txt" "$WORK"/
+        [ -d "{config.out_dir}/rastair2/summary/$s" ] && ln -sf "$out_dir_abs/rastair2/summary/$s" "$WORK"/
     done
 fi
 # ------------------------------------------------------- Phase 3 extras
@@ -8333,7 +8366,7 @@ if [ "{config.with_umi}" = "true" ] && [ "{config.skip_deduplication}" != "true"
                 }
             ' "$f"
         done
-    } > multiqc_work/fgumi_dedup_mqc.tsv
+    } > "$WORK"/fgumi_dedup_mqc.tsv
 fi
 # Bismark alignment mode table (combined CT+GA index or per strand)
 if [ "{config.aligner}" = "bismark" ] || [ "{config.aligner}" = "bismark_hisat" ]; then
@@ -8349,27 +8382,27 @@ if [ "{config.aligner}" = "bismark" ] || [ "{config.aligner}" = "bismark_hisat" 
                 grep -q 'Combined-index mode' "$report" && mode="combined index"
                 printf '%s\\t%s\\n' "$s" "$mode"
             done
-        } > multiqc_work/bismark_alignment_mode_mqc.tsv
+        } > "$WORK"/bismark_alignment_mode_mqc.tsv
     fi
 fi
 # General methylation summary tables (per sample, written by
 # methylation_summary with their own custom-content headers)
 if { [ "{config.run_methylation_summary}" = "true" ] || [ "{config.control_contigs}" != "" ] || [ "{config.control_fasta}" != "" ]; }; then
     for s in $(echo {config.samples_list} | tr ',' ' '); do
-        [ -d "{config.out_dir}/methylation_summary/$s" ] && ln -sf "$out_dir_abs/methylation_summary/$s" "multiqc_work/methylation_summary_$s"
+        [ -d "{config.out_dir}/methylation_summary/$s" ] && ln -sf "$out_dir_abs/methylation_summary/$s" "$WORK/methylation_summary_$s"
     done
 fi
 # methylsieve whole-BAM and region tables
 if [ "{config.run_methylsieve}" = "true" ]; then
     for s in $(echo {config.samples_list} | tr ',' ' '); do
-        [ -d "{config.out_dir}/methylsieve/$s" ] && ln -sf "$out_dir_abs/methylsieve/$s" "multiqc_work/methylsieve_$s"
-        [ -d "{config.out_dir}/methylsieve/regions/$s" ] && ln -sf "$out_dir_abs/methylsieve/regions/$s" "multiqc_work/methylsieve_regions_$s"
+        [ -d "{config.out_dir}/methylsieve/$s" ] && ln -sf "$out_dir_abs/methylsieve/$s" "$WORK/methylsieve_$s"
+        [ -d "{config.out_dir}/methylsieve/regions/$s" ] && ln -sf "$out_dir_abs/methylsieve/regions/$s" "$WORK/methylsieve_regions_$s"
     done
 fi
 # riker txt tables (MultiQC 1.35 parses them natively)
 if [ "{config.run_riker}" = "true" ]; then
     for f in {config.out_dir}/riker/*.txt; do
-        [ -f "$f" ] && ln -sf "$out_dir_abs/riker/$(basename "$f")" multiqc_work/
+        [ -f "$f" ] && ln -sf "$out_dir_abs/riker/$(basename "$f")" "$WORK"/
     done
 fi
 # methurator custom content: a compact table from each summary YAML (upstream
@@ -8388,7 +8421,7 @@ if [ "{config.run_methurator}" = "true" ]; then
                 /^ *data:/ { if (cov != "") printf "%s @%sx\\t%s\\t%s\\t%s\\n", s, cov, cov, reads, asym; cov = "" }
             ' "$yml"
         done
-    } > multiqc_work/methurator_mqc.tsv
+    } > "$WORK"/methurator_mqc.tsv
 fi
 # Multi-panel targeted sequencing: per-panel HsMetrics directories + the
 # generated per-panel MultiQC config, and per-panel methylation summaries
@@ -8397,16 +8430,16 @@ if [ "{config.run_targeted_sequencing}" = "true" ] && [ -n "{config.target_panel
     if [ "{config.collecthsmetrics}" = "true" ] && [ -f "{config.out_dir}/targeted/panels/multiqc_config_target_panels.yml" ]; then
         panels_config="--config {config.out_dir}/targeted/panels/multiqc_config_target_panels.yml"
         for s in $(echo {config.samples_list} | tr ',' ' '); do
-            [ -d "{config.out_dir}/targeted/panels/enrichment_metrics/$s" ] && ln -sf "$out_dir_abs/targeted/panels/enrichment_metrics/$s" "multiqc_work/panels_hsmetrics_$s"
+            [ -d "{config.out_dir}/targeted/panels/enrichment_metrics/$s" ] && ln -sf "$out_dir_abs/targeted/panels/enrichment_metrics/$s" "$WORK/panels_hsmetrics_$s"
         done
     fi
     for s in $(echo {config.samples_list} | tr ',' ' '); do
-        [ -d "{config.out_dir}/targeted/panels/methylation_summary/$s" ] && ln -sf "$out_dir_abs/targeted/panels/methylation_summary/$s" "multiqc_work/panels_summary_$s"
+        [ -d "{config.out_dir}/targeted/panels/methylation_summary/$s" ] && ln -sf "$out_dir_abs/targeted/panels/methylation_summary/$s" "$WORK/panels_summary_$s"
     done
 fi
 if [ "{config.run_targeted_sequencing}" = "true" ]; then
     for s in $(echo {config.samples_list} | tr ',' ' '); do
-        [ -d "{config.out_dir}/targeted/panel_summary/$s" ] && ln -sf "$out_dir_abs/targeted/panel_summary/$s" "multiqc_work/panel_summary_$s"
+        [ -d "{config.out_dir}/targeted/panel_summary/$s" ] && ln -sf "$out_dir_abs/targeted/panel_summary/$s" "$WORK/panel_summary_$s"
     done
 fi
 args=""
@@ -8419,16 +8452,17 @@ if [ "{config.skip_trimming}" != "true" ] && [ "{config.skip_fastqc}" != "true" 
 fi
 multiqc \\
     --force \\
+    --outdir "$SCRATCH" \\
     $args \\
     $cfg \\
     $panels_config \\
-    multiqc_work/
+    "$WORK"/
 mkdir -p {config.out_dir}/multiqc/{config.aligner}
 # Relative deletion: absolute out_dir values would otherwise trigger the
 # engine's dangerous-recursive-deletion guard.
 (cd {config.out_dir}/multiqc/{config.aligner} && rm -rf multiqc_data)
-mv multiqc_report.html {output[0]}
-mv multiqc_data {output[1]}
+mv "$SCRATCH/multiqc_report.html" {output[0]}
+mv "$SCRATCH/multiqc_data" {output[1]}
 """
 
 [rules.resources]
@@ -8477,8 +8511,10 @@ depends_on = ["config_guard", "riker_multi", "riker_multi_se", "methurator_plot"
 # no paired-end files and vice versa, and skip_* flags remove whole groups
 optional = "any"
 shell = """
-rm -rf multiqc_work multiqc_data
-mkdir -p multiqc_work
+SCRATCH=$(mktemp -d "${TMPDIR:-/tmp}/multiqc_bwamem.XXXXXX") || exit 1
+trap 'rm -rf "$SCRATCH"' EXIT
+WORK="$SCRATCH/multiqc_work"
+mkdir -p "$WORK"
 # Absolute symlink targets: multiqc only scans the staging directory
 case "{config.out_dir}" in
     /*) out_dir_abs="{config.out_dir}" ;;
@@ -8486,8 +8522,8 @@ case "{config.out_dir}" in
 esac
 for f in {input}; do
     case "$f" in
-        /*) ln -sf "$f" multiqc_work/ ;;
-        *)  ln -sf "$PWD/$f" multiqc_work/ ;;
+        /*) ln -sf "$f" "$WORK"/ ;;
+        *)  ln -sf "$PWD/$f" "$WORK"/ ;;
     esac
 done
 # Conditional extras: picard metrics, qualimap results, preseq logs
@@ -8495,29 +8531,29 @@ done
 # rastair outputs are not fed to MultiQC, exactly like upstream)
 if [ "{config.skip_deduplication}" != "true" ]; then
     for s in $(echo {config.samples_list} | tr ',' ' '); do
-        [ -f "{config.out_dir}/bwamem/deduplicated/picard_metrics/$s.markdup.sorted.metrics.txt" ] && ln -sf "$out_dir_abs/bwamem/deduplicated/picard_metrics/$s.markdup.sorted.metrics.txt" multiqc_work/
+        [ -f "{config.out_dir}/bwamem/deduplicated/picard_metrics/$s.markdup.sorted.metrics.txt" ] && ln -sf "$out_dir_abs/bwamem/deduplicated/picard_metrics/$s.markdup.sorted.metrics.txt" "$WORK"/
     done
 fi
 if [ "{config.run_qualimap}" = "true" ]; then
     for s in $(echo {config.samples_list} | tr ',' ' '); do
-        [ -d "{config.out_dir}/bwamem/qualimap/bamqc/$s" ] && ln -sf "$out_dir_abs/bwamem/qualimap/bamqc/$s" multiqc_work/
+        [ -d "{config.out_dir}/bwamem/qualimap/bamqc/$s" ] && ln -sf "$out_dir_abs/bwamem/qualimap/bamqc/$s" "$WORK"/
     done
 fi
 if [ "{config.run_preseq}" = "true" ]; then
     for s in $(echo {config.samples_list} | tr ',' ' '); do
-        [ -f "{config.out_dir}/bwamem/preseq/log/$s.command.log" ] && ln -sf "$out_dir_abs/bwamem/preseq/log/$s.command.log" multiqc_work/
+        [ -f "{config.out_dir}/bwamem/preseq/log/$s.command.log" ] && ln -sf "$out_dir_abs/bwamem/preseq/log/$s.command.log" "$WORK"/
     done
 fi
 if [ "{config.run_targeted_sequencing}" = "true" ] && [ "{config.collecthsmetrics}" = "true" ]; then
     for s in $(echo {config.samples_list} | tr ',' ' '); do
-        [ -f "{config.out_dir}/enrichment_metrics/$s.CollectHsMetrics.coverage_metrics" ] && ln -sf "$out_dir_abs/enrichment_metrics/$s.CollectHsMetrics.coverage_metrics" multiqc_work/
+        [ -f "{config.out_dir}/enrichment_metrics/$s.CollectHsMetrics.coverage_metrics" ] && ln -sf "$out_dir_abs/enrichment_metrics/$s.CollectHsMetrics.coverage_metrics" "$WORK"/
     done
 fi
 # rastair 2 outputs: bcftools stats and the per-sample summary directory
 if [ "{config.taps_caller}" = "rastair2" ]; then
     for s in $(echo {config.samples_list} | tr ',' ' '); do
-        [ -f "{config.out_dir}/rastair2/bcftools_stats/$s.bcftools_stats.txt" ] && ln -sf "$out_dir_abs/rastair2/bcftools_stats/$s.bcftools_stats.txt" multiqc_work/
-        [ -d "{config.out_dir}/rastair2/summary/$s" ] && ln -sf "$out_dir_abs/rastair2/summary/$s" multiqc_work/
+        [ -f "{config.out_dir}/rastair2/bcftools_stats/$s.bcftools_stats.txt" ] && ln -sf "$out_dir_abs/rastair2/bcftools_stats/$s.bcftools_stats.txt" "$WORK"/
+        [ -d "{config.out_dir}/rastair2/summary/$s" ] && ln -sf "$out_dir_abs/rastair2/summary/$s" "$WORK"/
     done
 fi
 # ------------------------------------------------------- Phase 3 extras
@@ -8536,7 +8572,7 @@ if [ "{config.with_umi}" = "true" ] && [ "{config.skip_deduplication}" != "true"
                 }
             ' "$f"
         done
-    } > multiqc_work/fgumi_dedup_mqc.tsv
+    } > "$WORK"/fgumi_dedup_mqc.tsv
 fi
 # Bismark alignment mode table (combined CT+GA index or per strand)
 if [ "{config.aligner}" = "bismark" ] || [ "{config.aligner}" = "bismark_hisat" ]; then
@@ -8552,27 +8588,27 @@ if [ "{config.aligner}" = "bismark" ] || [ "{config.aligner}" = "bismark_hisat" 
                 grep -q 'Combined-index mode' "$report" && mode="combined index"
                 printf '%s\\t%s\\n' "$s" "$mode"
             done
-        } > multiqc_work/bismark_alignment_mode_mqc.tsv
+        } > "$WORK"/bismark_alignment_mode_mqc.tsv
     fi
 fi
 # General methylation summary tables (per sample, written by
 # methylation_summary with their own custom-content headers)
 if { [ "{config.run_methylation_summary}" = "true" ] || [ "{config.control_contigs}" != "" ] || [ "{config.control_fasta}" != "" ]; }; then
     for s in $(echo {config.samples_list} | tr ',' ' '); do
-        [ -d "{config.out_dir}/methylation_summary/$s" ] && ln -sf "$out_dir_abs/methylation_summary/$s" "multiqc_work/methylation_summary_$s"
+        [ -d "{config.out_dir}/methylation_summary/$s" ] && ln -sf "$out_dir_abs/methylation_summary/$s" "$WORK/methylation_summary_$s"
     done
 fi
 # methylsieve whole-BAM and region tables
 if [ "{config.run_methylsieve}" = "true" ]; then
     for s in $(echo {config.samples_list} | tr ',' ' '); do
-        [ -d "{config.out_dir}/methylsieve/$s" ] && ln -sf "$out_dir_abs/methylsieve/$s" "multiqc_work/methylsieve_$s"
-        [ -d "{config.out_dir}/methylsieve/regions/$s" ] && ln -sf "$out_dir_abs/methylsieve/regions/$s" "multiqc_work/methylsieve_regions_$s"
+        [ -d "{config.out_dir}/methylsieve/$s" ] && ln -sf "$out_dir_abs/methylsieve/$s" "$WORK/methylsieve_$s"
+        [ -d "{config.out_dir}/methylsieve/regions/$s" ] && ln -sf "$out_dir_abs/methylsieve/regions/$s" "$WORK/methylsieve_regions_$s"
     done
 fi
 # riker txt tables (MultiQC 1.35 parses them natively)
 if [ "{config.run_riker}" = "true" ]; then
     for f in {config.out_dir}/riker/*.txt; do
-        [ -f "$f" ] && ln -sf "$out_dir_abs/riker/$(basename "$f")" multiqc_work/
+        [ -f "$f" ] && ln -sf "$out_dir_abs/riker/$(basename "$f")" "$WORK"/
     done
 fi
 # methurator custom content: a compact table from each summary YAML (upstream
@@ -8591,7 +8627,7 @@ if [ "{config.run_methurator}" = "true" ]; then
                 /^ *data:/ { if (cov != "") printf "%s @%sx\\t%s\\t%s\\t%s\\n", s, cov, cov, reads, asym; cov = "" }
             ' "$yml"
         done
-    } > multiqc_work/methurator_mqc.tsv
+    } > "$WORK"/methurator_mqc.tsv
 fi
 # Multi-panel targeted sequencing: per-panel HsMetrics directories + the
 # generated per-panel MultiQC config, and per-panel methylation summaries
@@ -8600,16 +8636,16 @@ if [ "{config.run_targeted_sequencing}" = "true" ] && [ -n "{config.target_panel
     if [ "{config.collecthsmetrics}" = "true" ] && [ -f "{config.out_dir}/targeted/panels/multiqc_config_target_panels.yml" ]; then
         panels_config="--config {config.out_dir}/targeted/panels/multiqc_config_target_panels.yml"
         for s in $(echo {config.samples_list} | tr ',' ' '); do
-            [ -d "{config.out_dir}/targeted/panels/enrichment_metrics/$s" ] && ln -sf "$out_dir_abs/targeted/panels/enrichment_metrics/$s" "multiqc_work/panels_hsmetrics_$s"
+            [ -d "{config.out_dir}/targeted/panels/enrichment_metrics/$s" ] && ln -sf "$out_dir_abs/targeted/panels/enrichment_metrics/$s" "$WORK/panels_hsmetrics_$s"
         done
     fi
     for s in $(echo {config.samples_list} | tr ',' ' '); do
-        [ -d "{config.out_dir}/targeted/panels/methylation_summary/$s" ] && ln -sf "$out_dir_abs/targeted/panels/methylation_summary/$s" "multiqc_work/panels_summary_$s"
+        [ -d "{config.out_dir}/targeted/panels/methylation_summary/$s" ] && ln -sf "$out_dir_abs/targeted/panels/methylation_summary/$s" "$WORK/panels_summary_$s"
     done
 fi
 if [ "{config.run_targeted_sequencing}" = "true" ]; then
     for s in $(echo {config.samples_list} | tr ',' ' '); do
-        [ -d "{config.out_dir}/targeted/panel_summary/$s" ] && ln -sf "$out_dir_abs/targeted/panel_summary/$s" "multiqc_work/panel_summary_$s"
+        [ -d "{config.out_dir}/targeted/panel_summary/$s" ] && ln -sf "$out_dir_abs/targeted/panel_summary/$s" "$WORK/panel_summary_$s"
     done
 fi
 args=""
@@ -8622,16 +8658,17 @@ if [ "{config.skip_trimming}" != "true" ] && [ "{config.skip_fastqc}" != "true" 
 fi
 multiqc \\
     --force \\
+    --outdir "$SCRATCH" \\
     $args \\
     $cfg \\
     $panels_config \\
-    multiqc_work/
+    "$WORK"/
 mkdir -p {config.out_dir}/multiqc/{config.aligner}
 # Relative deletion: absolute out_dir values would otherwise trigger the
 # engine's dangerous-recursive-deletion guard.
 (cd {config.out_dir}/multiqc/{config.aligner} && rm -rf multiqc_data)
-mv multiqc_report.html {output[0]}
-mv multiqc_data {output[1]}
+mv "$SCRATCH/multiqc_report.html" {output[0]}
+mv "$SCRATCH/multiqc_data" {output[1]}
 """
 
 [rules.resources]
@@ -8677,22 +8714,24 @@ when = "!config.skip_multiqc && config.aligner == \"bwamem3\""
 depends_on = ["config_guard", "riker_multi", "riker_multi_se", "methurator_plot", "methylsieve", "methylsieve_regions", "methylation_summary", "targeted_methylation_summary_rastair2", "targeted_panels_methylation_summary", "picard_collecthsmetrics", "picard_collecthsmetrics_alt", "picard_collecthsmetrics_bwamem3", "picard_collecthsmetrics_panels", "filter_cov_targets", "filter_cov_panels", "bedtools_intersect", "bedtools_intersect_bwameth", "bedtools_intersect_bwameth_chg", "bedtools_intersect_bwameth_chh", "bedtools_intersect_rastair", "bedtools_intersect_rastair2", "filter_bedgraph_panels", "fgumi_extract", "fgumi_fastq", "fgumi_fastq_se", "fgumi_runall", "fgumi_zipper", "fgumi_dedup", "fgumi_dedup_bwamem3", "fgumi_sort_coordinate", "fgumi_sort_bwamem3", "fgumi_sort_bwamem3_nodedup", "bismark_unmapped", "bismark_unmapped_se", "target_panels_multiqc_config"]
 optional = "any"
 shell = """
-rm -rf multiqc_work multiqc_data
-mkdir -p multiqc_work
+SCRATCH=$(mktemp -d "${TMPDIR:-/tmp}/multiqc_bwamem3.XXXXXX") || exit 1
+trap 'rm -rf "$SCRATCH"' EXIT
+WORK="$SCRATCH/multiqc_work"
+mkdir -p "$WORK"
 case "{config.out_dir}" in
     /*) out_dir_abs="{config.out_dir}" ;;
     *)  out_dir_abs="$PWD/{config.out_dir}" ;;
 esac
 for f in {input}; do
     case "$f" in
-        /*) ln -sf "$f" multiqc_work/ ;;
-        *)  ln -sf "$PWD/$f" multiqc_work/ ;;
+        /*) ln -sf "$f" "$WORK"/ ;;
+        *)  ln -sf "$PWD/$f" "$WORK"/ ;;
     esac
 done
 # Picard metrics (dedup_tool = picard) or the dupblaster custom-content table
 if [ "{config.dedup_tool}" = "picard" ] && [ "{config.skip_deduplication}" != "true" ] && [ "{config.rrbs}" != "true" ]; then
     for s in $(echo {config.samples_list} | tr ',' ' '); do
-        [ -f "{config.out_dir}/bwamem3/deduplicated/picard_metrics/$s.markdup.sorted.metrics.txt" ] && ln -sf "$out_dir_abs/bwamem3/deduplicated/picard_metrics/$s.markdup.sorted.metrics.txt" multiqc_work/
+        [ -f "{config.out_dir}/bwamem3/deduplicated/picard_metrics/$s.markdup.sorted.metrics.txt" ] && ln -sf "$out_dir_abs/bwamem3/deduplicated/picard_metrics/$s.markdup.sorted.metrics.txt" "$WORK"/
     done
 fi
 if [ "{config.dedup_tool}" != "picard" ] && [ "{config.skip_deduplication}" != "true" ] && [ "{config.rrbs}" != "true" ]; then
@@ -8707,27 +8746,27 @@ if [ "{config.dedup_tool}" != "picard" ] && [ "{config.skip_deduplication}" != "
                 { printf "%s\\t%s\\t%s\\t%.2f\\t%s\\t%s\\t%s\\t%s\\n", s, $c["total_templates"], $c["duplicate_templates"], $c["frac_duplicates"] * 100, $c["duplicate_pairs"], $c["corrected_sequencing_duplicate_pairs"], $c["duplicate_orphans"], $c["estimated_library_size"] }
             ' "$f"
         done
-    } > multiqc_work/dupblaster_mqc.tsv
+    } > "$WORK"/dupblaster_mqc.tsv
 fi
 if [ "{config.run_qualimap}" = "true" ]; then
     for s in $(echo {config.samples_list} | tr ',' ' '); do
-        [ -d "{config.out_dir}/bwamem3/qualimap/bamqc/$s" ] && ln -sf "$out_dir_abs/bwamem3/qualimap/bamqc/$s" multiqc_work/
+        [ -d "{config.out_dir}/bwamem3/qualimap/bamqc/$s" ] && ln -sf "$out_dir_abs/bwamem3/qualimap/bamqc/$s" "$WORK"/
     done
 fi
 if [ "{config.run_preseq}" = "true" ]; then
     for s in $(echo {config.samples_list} | tr ',' ' '); do
-        [ -f "{config.out_dir}/bwamem3/preseq/log/$s.command.log" ] && ln -sf "$out_dir_abs/bwamem3/preseq/log/$s.command.log" multiqc_work/
+        [ -f "{config.out_dir}/bwamem3/preseq/log/$s.command.log" ] && ln -sf "$out_dir_abs/bwamem3/preseq/log/$s.command.log" "$WORK"/
     done
 fi
 if [ "{config.run_targeted_sequencing}" = "true" ] && [ "{config.collecthsmetrics}" = "true" ]; then
     for s in $(echo {config.samples_list} | tr ',' ' '); do
-        [ -f "{config.out_dir}/enrichment_metrics/$s.CollectHsMetrics.coverage_metrics" ] && ln -sf "$out_dir_abs/enrichment_metrics/$s.CollectHsMetrics.coverage_metrics" multiqc_work/
+        [ -f "{config.out_dir}/enrichment_metrics/$s.CollectHsMetrics.coverage_metrics" ] && ln -sf "$out_dir_abs/enrichment_metrics/$s.CollectHsMetrics.coverage_metrics" "$WORK"/
     done
 fi
 if [ "{config.taps_caller}" = "rastair2" ]; then
     for s in $(echo {config.samples_list} | tr ',' ' '); do
-        [ -f "{config.out_dir}/rastair2/bcftools_stats/$s.bcftools_stats.txt" ] && ln -sf "$out_dir_abs/rastair2/bcftools_stats/$s.bcftools_stats.txt" multiqc_work/
-        [ -d "{config.out_dir}/rastair2/summary/$s" ] && ln -sf "$out_dir_abs/rastair2/summary/$s" multiqc_work/
+        [ -f "{config.out_dir}/rastair2/bcftools_stats/$s.bcftools_stats.txt" ] && ln -sf "$out_dir_abs/rastair2/bcftools_stats/$s.bcftools_stats.txt" "$WORK"/
+        [ -d "{config.out_dir}/rastair2/summary/$s" ] && ln -sf "$out_dir_abs/rastair2/summary/$s" "$WORK"/
     done
 fi
 # ------------------------------------------------------- Phase 3 extras
@@ -8746,7 +8785,7 @@ if [ "{config.with_umi}" = "true" ] && [ "{config.skip_deduplication}" != "true"
                 }
             ' "$f"
         done
-    } > multiqc_work/fgumi_dedup_mqc.tsv
+    } > "$WORK"/fgumi_dedup_mqc.tsv
 fi
 # Bismark alignment mode table (combined CT+GA index or per strand)
 if [ "{config.aligner}" = "bismark" ] || [ "{config.aligner}" = "bismark_hisat" ]; then
@@ -8762,27 +8801,27 @@ if [ "{config.aligner}" = "bismark" ] || [ "{config.aligner}" = "bismark_hisat" 
                 grep -q 'Combined-index mode' "$report" && mode="combined index"
                 printf '%s\\t%s\\n' "$s" "$mode"
             done
-        } > multiqc_work/bismark_alignment_mode_mqc.tsv
+        } > "$WORK"/bismark_alignment_mode_mqc.tsv
     fi
 fi
 # General methylation summary tables (per sample, written by
 # methylation_summary with their own custom-content headers)
 if { [ "{config.run_methylation_summary}" = "true" ] || [ "{config.control_contigs}" != "" ] || [ "{config.control_fasta}" != "" ]; }; then
     for s in $(echo {config.samples_list} | tr ',' ' '); do
-        [ -d "{config.out_dir}/methylation_summary/$s" ] && ln -sf "$out_dir_abs/methylation_summary/$s" "multiqc_work/methylation_summary_$s"
+        [ -d "{config.out_dir}/methylation_summary/$s" ] && ln -sf "$out_dir_abs/methylation_summary/$s" "$WORK/methylation_summary_$s"
     done
 fi
 # methylsieve whole-BAM and region tables
 if [ "{config.run_methylsieve}" = "true" ]; then
     for s in $(echo {config.samples_list} | tr ',' ' '); do
-        [ -d "{config.out_dir}/methylsieve/$s" ] && ln -sf "$out_dir_abs/methylsieve/$s" "multiqc_work/methylsieve_$s"
-        [ -d "{config.out_dir}/methylsieve/regions/$s" ] && ln -sf "$out_dir_abs/methylsieve/regions/$s" "multiqc_work/methylsieve_regions_$s"
+        [ -d "{config.out_dir}/methylsieve/$s" ] && ln -sf "$out_dir_abs/methylsieve/$s" "$WORK/methylsieve_$s"
+        [ -d "{config.out_dir}/methylsieve/regions/$s" ] && ln -sf "$out_dir_abs/methylsieve/regions/$s" "$WORK/methylsieve_regions_$s"
     done
 fi
 # riker txt tables (MultiQC 1.35 parses them natively)
 if [ "{config.run_riker}" = "true" ]; then
     for f in {config.out_dir}/riker/*.txt; do
-        [ -f "$f" ] && ln -sf "$out_dir_abs/riker/$(basename "$f")" multiqc_work/
+        [ -f "$f" ] && ln -sf "$out_dir_abs/riker/$(basename "$f")" "$WORK"/
     done
 fi
 # methurator custom content: a compact table from each summary YAML (upstream
@@ -8801,7 +8840,7 @@ if [ "{config.run_methurator}" = "true" ]; then
                 /^ *data:/ { if (cov != "") printf "%s @%sx\\t%s\\t%s\\t%s\\n", s, cov, cov, reads, asym; cov = "" }
             ' "$yml"
         done
-    } > multiqc_work/methurator_mqc.tsv
+    } > "$WORK"/methurator_mqc.tsv
 fi
 # Multi-panel targeted sequencing: per-panel HsMetrics directories + the
 # generated per-panel MultiQC config, and per-panel methylation summaries
@@ -8810,16 +8849,16 @@ if [ "{config.run_targeted_sequencing}" = "true" ] && [ -n "{config.target_panel
     if [ "{config.collecthsmetrics}" = "true" ] && [ -f "{config.out_dir}/targeted/panels/multiqc_config_target_panels.yml" ]; then
         panels_config="--config {config.out_dir}/targeted/panels/multiqc_config_target_panels.yml"
         for s in $(echo {config.samples_list} | tr ',' ' '); do
-            [ -d "{config.out_dir}/targeted/panels/enrichment_metrics/$s" ] && ln -sf "$out_dir_abs/targeted/panels/enrichment_metrics/$s" "multiqc_work/panels_hsmetrics_$s"
+            [ -d "{config.out_dir}/targeted/panels/enrichment_metrics/$s" ] && ln -sf "$out_dir_abs/targeted/panels/enrichment_metrics/$s" "$WORK/panels_hsmetrics_$s"
         done
     fi
     for s in $(echo {config.samples_list} | tr ',' ' '); do
-        [ -d "{config.out_dir}/targeted/panels/methylation_summary/$s" ] && ln -sf "$out_dir_abs/targeted/panels/methylation_summary/$s" "multiqc_work/panels_summary_$s"
+        [ -d "{config.out_dir}/targeted/panels/methylation_summary/$s" ] && ln -sf "$out_dir_abs/targeted/panels/methylation_summary/$s" "$WORK/panels_summary_$s"
     done
 fi
 if [ "{config.run_targeted_sequencing}" = "true" ]; then
     for s in $(echo {config.samples_list} | tr ',' ' '); do
-        [ -d "{config.out_dir}/targeted/panel_summary/$s" ] && ln -sf "$out_dir_abs/targeted/panel_summary/$s" "multiqc_work/panel_summary_$s"
+        [ -d "{config.out_dir}/targeted/panel_summary/$s" ] && ln -sf "$out_dir_abs/targeted/panel_summary/$s" "$WORK/panel_summary_$s"
     done
 fi
 args=""
@@ -8830,14 +8869,15 @@ if [ "{config.skip_trimming}" != "true" ] && [ "{config.skip_fastqc}" != "true" 
 fi
 multiqc \\
     --force \\
+    --outdir "$SCRATCH" \\
     $args \\
     $cfg \\
     $panels_config \\
-    multiqc_work/
+    "$WORK"/
 mkdir -p {config.out_dir}/multiqc/{config.aligner}
 (cd {config.out_dir}/multiqc/{config.aligner} && rm -rf multiqc_data)
-mv multiqc_report.html {output[0]}
-mv multiqc_data {output[1]}
+mv "$SCRATCH/multiqc_report.html" {output[0]}
+mv "$SCRATCH/multiqc_data" {output[1]}
 """
 
 [rules.resources]
