@@ -282,18 +282,128 @@ the raw (`*_raw_fastqc`) and trimmed FastQC reports, exactly as upstream
   `table_columns_visible`; and the methurator MultiQC table keeps one row
   per minimum coverage instead of collapsing to the last row.
 
+## Live-audit hardening (2026-12-19)
+
+An independent scientific/engineering audit was fixed on top of the 5.0.0
+port. The changes and the evidence behind them:
+
+- **Panel/control label collisions** — `config_guard` now derives the
+  canonical MultiQC label (`lower case`, every character outside `[a-z0-9]`
+  as `_`) before checking `seen_sanitized`, so panel names such as `A-B`,
+  `A_B`, `A.B` or `PanelA`/`panela` can no longer collide in
+  `methylsieve_summary.sh` / `methylation_summary.sh` output names and ids;
+  `control_contigs` entries that collide under the same normalisation are
+  rejected too. The two summary scripts share the same normalisation.
+- **`--unmapped` staging/publication** — alignment rules clear this sample's
+  stale staged files and cwd residue before running without touching other
+  samples; publication clears the per-sample output directory, moves only
+  the explicit sample files, treats absence as zero-unmapped success, rejects
+  an incomplete pair, and fails on any `mv` error (no `|| true`).
+- **Declared directory outputs** — every rule declaring a directory output
+  clears its sample-scoped output directory before publishing, so reruns
+  after a panel/control/configuration change cannot leave stale tables,
+  per-region directories, metrics or plots for MultiQC. `methylation_summary`
+  also ignores CHG/CHH bedGraphs unless `all_contexts = true`, and the
+  CpG-only MethylDackel rules remove stale CHG/CHH bedGraphs.
+- **`methylation_summary` fail-closed inputs** — the route and PE/SE
+  endedness are selected explicitly (metadata `endedness` when
+  `single_end_mode = true`), the selected call file and the optional
+  spike-in control files must exist and copy successfully, and non-empty
+  calls must yield at least one sample table. The single-panel targeted
+  summary stages only this sample's exact filtered file(s) (Bismark
+  `*.targeted.cov`, rastair/rastair2 `{sample}.targeted.bed`, MethylDackel
+  `{sample}...CpG/CHG/CHH.targeted.bedGraph` as applicable) and fails if a
+  required per-sample file is missing, instead of globbing the shared
+  directories and mixing in other samples. `|| true` fallbacks are gone.
+- **Bismark 3.6.0 empty-context files** — `bin/bismark_move_calls.sh` parses
+  the extractor's own `was empty -> deleted` / `created empty (no
+  methylation calls) -> kept` log lines and writes an empty gzip placeholder
+  only for contexts the log reports empty; a missing context without such a
+  line is fatal. Every published `.txt.gz` is checked with `gzip -t` and the
+  data/empty counts are logged.
+- **Symlink outputs and the Web boundary** — on the local CLI and Slurm
+  runners of oxo-flow v0.36.1, symlinked declared file outputs and symlinks
+  inside declared directory outputs pass output validation and
+  `--verify-outputs`/`--rerun` (verified with the v0.36.1 source and bounded
+  isolated runs on macOS arm64 and the Linux bench binary; the older
+  other-repo comment came from a dangling relative symlink). The workflow
+  stages references and skip-dedup BAMs as absolute symlinks so multi-GB
+  inputs are not copied; a gzipped reference is decompressed to a regular
+  file by the index/faidx rules, and `bwameth_index` removes its uncompressed
+  FASTA link after indexing (the Bismark/bwa-mem/bwa-mem3 index rules and
+  `samtools_faidx` keep their link). **Web boundary:** oxo-flow v0.36.1's
+  Web remote-pull/result archive rejects symlink members whose target is
+  absolute or contains `..`
+  (`crates/oxo-flow-core/src/archive.rs:321-346`,
+  `oxo-flow-web/src/domains/clusters/remote.rs:286-308`; see
+  `run-on-cluster.md:706-725`), and Web file serving refuses terminal
+  symlinks. Because all declared workflow symlinks are absolute, a Web
+  remote pull of a run that leaves one fails archive extraction — including
+  the default uncompressed fixture FASTA, which leaves
+  `refs/BismarkIndex/reference.fa` as an absolute symlink. Use the local CLI
+  or Slurm runner for uncompressed references (or a `.gz` reference plus no
+  skip-dedup symlinks) if Web archiving is needed; the Web rejection is
+  established from the v0.36.1 source, not exercised in this audit. The
+  historical live runs under "Test" used v0.35.0, so this v0.36.1 Web
+  boundary was not part of that evidence. `test/run.sh` probes local CLI
+  `--verify-outputs`/`--rerun` acceptance and checks the `samtools_faidx`
+  and skip-dedup symlink targets resolve; the other reference-index symlink
+  producers share the same absolute-path staging pattern and are covered by
+  expanded-shell checks rather than individual runtime assertions.
+- **Systematic fail-closed sweep** — masked `|| true`/`|| :` idioms are gone;
+  alignment/sort/filter pipelines fail on any stage (`pipefail` plus explicit
+  failure branches), samtools stats/flagstat/idxstats no longer publish empty
+  redirected files on failure, `bwameth_index` no longer masks a failed
+  `bwameth.py` behind its trailing `rm` and checks the index files,
+  `bwameth_align` aligns a gzipped reference against the decompressed FASTA
+  the index was built from (it previously overwrote that link with the
+  `.gz`), `dupblaster`/`rastair2_summary`/riker optional moves/controls and
+  the MethylDackel rules fail closed, and the MethylDackel rules run in
+  private per-sample scratch directories (no shared cwd symlinks, no writes
+  beside the input BAM). `samtools_faidx` now decompresses a `.gz` reference
+  to a private temp file, requires gzip success and non-empty output before
+  publishing, and guards the `faidx` call and `.fai` check, so a corrupt,
+  truncated or empty gzip cannot publish a 0-byte/partial reference with exit
+  0; a sweep of the other `gzip -cd` sites confirmed they are strict or
+  guarded. `trimgalore_nofastqc`/`trimgalore_se_nofastqc` now
+  use the fgumi-stripped reads when `with_umi = true` and `skip_fastqc = true`.
+- **Environment/CI pins** — `bismark` env pins `gzip=1.13` (the extractor
+  shell validates gzip and writes placeholders); the Linux-64 solve was
+  verified. CI installs oxo-flow v0.36.1 with the versioned asset and its
+  SHA-256.
+
+Executed-vs-static test matrix: `test/run.sh` (including
+`test/audit_fixes.sh`) executes with boundary stubs every branch touched
+above (panels/controls, PE/SE/rastair/MethyDackel summaries including the
+per-sample single-panel targeted Bismark/SE/MethyDackel/rastair routes,
+controls, extractor split/comprehensive/SE and zero-call sets, unmapped
+PE/SE/5-Base staging and publication, directory cleanup, methyldackel
+scratch isolation, riker optional outputs, pipelines/failure injection, all
+six samtools flagstat/stats/idxstats shells including
+`samtools_idxstats_bwamem3`, corrupt/truncated/empty-gzip `samtools_faidx`,
+MultiQC staging/failure, symlink engine probe and the
+`samtools_faidx`/skip-dedup shells, plus a real `config_guard` run), with
+rerun/stale/failure cases, numeric/scientific assertions and mutations that
+revert each guard to confirm the tests fail; the env-pin, container, CI-pin,
+no-`|| true`, directory-cleanup, samtools-family guard, exact
+targeted-summary path and `samtools_faidx` decompression checks are static
+Python assertions over `envs/*.yaml`, `main.oxoflow` and
+`.github/workflows/ci.yml`. Full 5.0.0 upstream data runs are not repeated
+here; the historical live-verification notes under "Test" remain the record
+of the earlier live runs with oxo-flow 0.35.0.
+
 ## Installation
 
 ### 1. Install oxo-flow
 
-Requires **oxo-flow >= 0.35.0** (the engine version this release is tested
-against; the workflow uses the metadata binding, `input_groups`,
-`expand_inputs` and rule `extends`, and the CI pins v0.35.0). Recommended:
-the prebuilt release binary for Linux x86_64:
+Requires **oxo-flow >= 0.35.0** (the workflow uses the metadata binding,
+`input_groups`, `expand_inputs` and rule `extends`; CI pins **v0.36.1** with
+a SHA-256 check). Recommended: the prebuilt release binary for Linux x86_64:
 
 ```bash
 curl -fL -o oxo-flow.tar.gz \
-  https://github.com/Traitome/oxo-flow/releases/download/v0.35.0/oxo-flow-v0.35.0-x86_64-unknown-linux-gnu.tar.gz
+  https://github.com/Traitome/oxo-flow/releases/download/v0.36.1/oxo-flow-v0.36.1-x86_64-unknown-linux-gnu.tar.gz
+echo "bd5bd067a211aea105c5c8ddb33ab4e17fa243f7a1b9669b13aed504775b158f  oxo-flow.tar.gz" | sha256sum -c -
 tar xzf oxo-flow.tar.gz
 sudo mv oxo-flow /usr/local/bin/
 ```
@@ -677,8 +787,9 @@ limitation — never a silent claim of parity:
    `picard_bedtointervallist` writes `target_regions.intervallist` (upstream
    uses the BED file's basename).
 6. **Envs consolidated** — the upstream GUNZIP/UNTAR coreutils env is merged
-   into the tool envs (gzip added to `bismark_genomeprep`/`samtools_faidx`),
-   and the four upstream rastair 0.8 envs are consolidated into one
+   into the tool envs (gzip added to `bismark_genomeprep`/`samtools_faidx`,
+   and `conda-forge::gzip=1.13` to `bismark` for the extractor's gzip
+   validation/placeholder writes), and the four upstream rastair 0.8 envs are consolidated into one
    (`rastair=0.8.2=*_2` + `r-base=4.4.0`). The rastair 2 env keeps
    upstream's `htslib=1.24`/`rastair=2.2.0` pins and adds
    `r-base=4.4.3`, the version its conda-forge `r-markdown`/`r-digest`
@@ -730,6 +841,12 @@ limitation — never a silent claim of parity:
 16. **`comprehensive` variants** — oxo-flow validates every declared output,
     so the split (default) and merged (`comprehensive = true`) call files are
     separate rules with complementary `when` gates sharing one shell.
+    Bismark 3.6.0 removes empty per-context files at finalize time;
+    `bin/bismark_move_calls.sh` reads the extractor's own `was empty ->
+    deleted` / `created empty (no methylation calls) -> kept` log lines and
+    writes a valid empty gzip placeholder only for contexts reported empty
+    (a missing file with no such log line is fatal), validates every gzip
+    with `gzip -t`, and logs the data/empty counts.
 17. **FastQC without fastqc** — the `skip_fastqc` and default paths are
     separate Trim Galore rules because the raw/trimmed FastQC outputs are
     conditional; the trimmed-read/report paths are shared and the
@@ -742,7 +859,10 @@ limitation — never a silent claim of parity:
     `<sample>_trimmed.fq.gz_unmapped_reads.fq.gz`, under
     `results/bismark/alignments/unmapped/<sample>/` (see deviation 34).
     With zero unmapped reads the per-sample directory is empty, matching
-    upstream's glob that publishes nothing. Applies to the plain
+    upstream's glob that publishes nothing. Alignment clears this sample's
+    stale staging files/cwd residue before running (scoped by sample) and
+    publication clears the per-sample output dir first and fails on any
+    incomplete pair or failed move. Applies to the plain
     bismark/bismark_hisat routes, including 5-Base/TAPS mode.
 19. **rastair 0.8 single-end warning** — upstream 5.0.0 warns that rastair
     0.8 cannot call single-end TAPS samples. The three rastair 0.8 call
@@ -851,18 +971,48 @@ limitation — never a silent claim of parity:
     matching upstream's glob that publishes nothing.
 35. **Per-sample scratch directories** — the engine runs rule instances in
     the project working directory, so every rule that needs scratch (the
-    Phase 3 per-sample rules, Picard/QualiMap/dupblaster/mako/fgumi temp
-    dirs, samtools collate/sort temp prefixes, the bismark2report/summary
-    staging dirs, the targeted widening/filtering scratch and the MultiQC
-    staging dir) creates a private
-    `mktemp -d "${TMPDIR:-/tmp}/<rule>[.<sample>].XXXXXX"` directory and
-    removes it with an `EXIT` trap; `--tmp-dir`/`--TMP_DIR`/
+    Phase 3 per-sample rules, the Bismark extractor log, Picard/QualiMap/
+    dupblaster/mako/fgumi temp dirs, the MethylDackel rules, samtools
+    collate/sort temp prefixes, the bismark2report/summary staging dirs, the
+    targeted widening/filtering scratch and the MultiQC staging dir) creates
+    a private `mktemp -d "${TMPDIR:-/tmp}/<rule>[.<sample>].XXXXXX"` directory
+    and removes it with an `EXIT` trap; `--tmp-dir`/`--TMP_DIR`/
     `_JAVA_OPTIONS`/`-T` point there, so no scratch is written into the
-    shared repo root. Tools run from inside the directory receive absolute
+    shared repo root. The MethylDackel branches stage the BAM/BAI as symlinks
+    inside that private scratch, so no fixed cwd symlinks or files beside
+    the input BAM exist. Tools run from inside the directory receive absolute
     reference/input paths where needed. This keeps `-j 2` multi-sample runs
     isolated; upstream uses per-task Nextflow work directories. Test-only
     `OXO_TEST_SUMMARY_SLEEP` widens the summary window in the concurrency
     regression and is unset in normal runs.
+36. **Declared symlink outputs and the Web boundary** — `samtools_faidx`
+    declares `refs/FastaRef/reference.fa` (an absolute symlink to an
+    uncompressed configured FASTA, or a decompressed regular file for a `.gz`
+    FASTA). Uncompressed FASTAs are also staged as absolute symlinks by
+    `bismark_genomepreparation`, `bwa_index`, `bwamem3_index` and
+    `control_bismark_genomepreparation`; `bwameth_index` removes its
+    uncompressed FASTA link after indexing because `bwameth_align` points
+    bwameth.py at the configured FASTA (for `.gz` inputs all these rules
+    keep a decompressed regular file). The skip-dedup stage rules publish
+    canonical-name absolute symlinks to the alignment BAM. On the local CLI
+    and Slurm runners of oxo-flow v0.36.1 these symlinks pass output
+    validation including `--verify-outputs` and `--rerun` (verified in
+    source and with isolated runs on macOS arm64 and the Linux bench binary;
+    an older comment that blamed engine output validation came from a
+    dangling relative symlink). **Web boundary:** the v0.36.1 Web
+    remote-pull/result archive rejects symlink members with absolute or `..`
+    targets, and Web file serving refuses terminal symlinks, so a Web pull
+    of a run that leaves such a symlink fails extraction (for example the
+    default uncompressed fixture FASTA leaves
+    `refs/BismarkIndex/reference.fa` as an absolute symlink). This boundary
+    is source-inspected (`crates/oxo-flow-core/src/archive.rs:321-346`,
+    `oxo-flow-web/src/domains/clusters/remote.rs:286-308`;
+    `run-on-cluster.md:706-725`), not exercised by the suite; use CLI/Slurm
+    (or gzipped FASTAs without skip-dedup symlinks) for Web runs. The
+    symlinks are kept deliberately so multi-GB references and BAMs are not
+    copied; `test/run.sh` probes local CLI symlink acceptance and checks the
+    `samtools_faidx` and skip-dedup symlink targets resolve; the other
+    reference-index symlink shells are covered by expanded-shell checks.
 
 ## Upstream 5.0.0 feature inventory
 
@@ -963,13 +1113,19 @@ two-sample summary scratch isolation, case-insensitive methylsieve region
 collection, control-FASTA validation, the distinct TAPS fixture, MultiQC
 module order/table visibility, per-panel methurator rows, sanitised panel
 labels and the single-end control `--minins`/`--maxins` gate.
+`test/audit_fixes.sh` (sourced at the end of `test/run.sh`) adds the
+2026-12-19 audit matrix described under "Live-audit hardening": executed
+boundary-stub branch/failure/rerun tests with numeric assertions, mutation
+self-tests, the engine v0.36.1 symlink probe, and the static env-pin /
+container / CI-pin / directory-cleanup sweep. The suite uses the pinned CI
+engine when run as `OXO=/path/to/oxo-flow bash test/run.sh`.
 
 ```bash
 bash test/run.sh
 ```
 
-The CI workflow installs the pinned oxo-flow v0.35.0 release and runs the
-same suite.
+The CI workflow installs the pinned oxo-flow v0.36.1 release (versioned
+Linux x86_64 asset, SHA-256 verified) and runs the same suite.
 
 ### Phase 2 live verification
 
