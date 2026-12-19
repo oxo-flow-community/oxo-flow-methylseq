@@ -309,22 +309,47 @@ port. The changes and the evidence behind them:
   endedness are selected explicitly (metadata `endedness` when
   `single_end_mode = true`), the selected call file and the optional
   spike-in control files must exist and copy successfully, and non-empty
-  calls must yield at least one sample table. `|| true` fallbacks are gone.
+  calls must yield at least one sample table. The single-panel targeted
+  summary stages only this sample's exact filtered file(s) (Bismark
+  `*.targeted.cov`, rastair/rastair2 `{sample}.targeted.bed`, MethylDackel
+  `{sample}...CpG/CHG/CHH.targeted.bedGraph` as applicable) and fails if a
+  required per-sample file is missing, instead of globbing the shared
+  directories and mixing in other samples. `|| true` fallbacks are gone.
 - **Bismark 3.6.0 empty-context files** — `bin/bismark_move_calls.sh` parses
   the extractor's own `was empty -> deleted` / `created empty (no
   methylation calls) -> kept` log lines and writes an empty gzip placeholder
   only for contexts the log reports empty; a missing context without such a
   line is fatal. Every published `.txt.gz` is checked with `gzip -t` and the
   data/empty counts are logged.
-- **Declared symlink outputs** — the engine accepts symlinked declared file
-  outputs and symlinks inside declared directory outputs (verified with
-  oxo-flow v0.36.1 source and bounded isolated runs on macOS and the Linux
-  bench binary; the older other-repo comment came from a dangling relative
-  symlink). `samtools_faidx`, the reference-index staging and the
-  skip-dedup rules keep symlinks so multi-GB references/BAMs are not copied;
-  the test suite now probes engine symlink acceptance with `--verify-outputs`
-  and asserts the workflow's symlink targets resolve correctly (a gzipped
-  FASTA is decompressed to a regular file instead).
+- **Symlink outputs and the Web boundary** — on the local CLI and Slurm
+  runners of oxo-flow v0.36.1, symlinked declared file outputs and symlinks
+  inside declared directory outputs pass output validation and
+  `--verify-outputs`/`--rerun` (verified with the v0.36.1 source and bounded
+  isolated runs on macOS arm64 and the Linux bench binary; the older
+  other-repo comment came from a dangling relative symlink). The workflow
+  stages references and skip-dedup BAMs as absolute symlinks so multi-GB
+  inputs are not copied; a gzipped reference is decompressed to a regular
+  file by the index/faidx rules, and `bwameth_index` removes its uncompressed
+  FASTA link after indexing (the Bismark/bwa-mem/bwa-mem3 index rules and
+  `samtools_faidx` keep their link). **Web boundary:** oxo-flow v0.36.1's
+  Web remote-pull/result archive rejects symlink members whose target is
+  absolute or contains `..`
+  (`crates/oxo-flow-core/src/archive.rs:321-346`,
+  `oxo-flow-web/src/domains/clusters/remote.rs:286-308`; see
+  `run-on-cluster.md:706-725`), and Web file serving refuses terminal
+  symlinks. Because all declared workflow symlinks are absolute, a Web
+  remote pull of a run that leaves one fails archive extraction — including
+  the default uncompressed fixture FASTA, which leaves
+  `refs/BismarkIndex/reference.fa` as an absolute symlink. Use the local CLI
+  or Slurm runner for uncompressed references (or a `.gz` reference plus no
+  skip-dedup symlinks) if Web archiving is needed; the Web rejection is
+  established from the v0.36.1 source, not exercised in this audit. The
+  historical live runs under "Test" used v0.35.0, so this v0.36.1 Web
+  boundary was not part of that evidence. `test/run.sh` probes local CLI
+  `--verify-outputs`/`--rerun` acceptance and checks the `samtools_faidx`
+  and skip-dedup symlink targets resolve; the other reference-index symlink
+  producers share the same absolute-path staging pattern and are covered by
+  expanded-shell checks rather than individual runtime assertions.
 - **Systematic fail-closed sweep** — masked `|| true`/`|| :` idioms are gone;
   alignment/sort/filter pipelines fail on any stage (`pipefail` plus explicit
   failure branches), samtools stats/flagstat/idxstats no longer publish empty
@@ -335,7 +360,12 @@ port. The changes and the evidence behind them:
   `.gz`), `dupblaster`/`rastair2_summary`/riker optional moves/controls and
   the MethylDackel rules fail closed, and the MethylDackel rules run in
   private per-sample scratch directories (no shared cwd symlinks, no writes
-  beside the input BAM). `trimgalore_nofastqc`/`trimgalore_se_nofastqc` now
+  beside the input BAM). `samtools_faidx` now decompresses a `.gz` reference
+  to a private temp file, requires gzip success and non-empty output before
+  publishing, and guards the `faidx` call and `.fai` check, so a corrupt,
+  truncated or empty gzip cannot publish a 0-byte/partial reference with exit
+  0; a sweep of the other `gzip -cd` sites confirmed they are strict or
+  guarded. `trimgalore_nofastqc`/`trimgalore_se_nofastqc` now
   use the fgumi-stripped reads when `with_umi = true` and `skip_fastqc = true`.
 - **Environment/CI pins** — `bismark` env pins `gzip=1.13` (the extractor
   shell validates gzip and writes placeholders); the Linux-64 solve was
@@ -344,18 +374,23 @@ port. The changes and the evidence behind them:
 
 Executed-vs-static test matrix: `test/run.sh` (including
 `test/audit_fixes.sh`) executes with boundary stubs every branch touched
-above (panels/controls, PE/SE/rastair/MethyDackel summaries, controls,
-extractor split/comprehensive/SE and zero-call sets, unmapped PE/SE/5-Base
-staging and publication, directory cleanup, methyldackel scratch isolation,
-riker optional outputs, pipelines/failure injection, symlink engine probe
-and the `samtools_faidx`/skip-dedup shells, plus a real `config_guard` run),
-with rerun/stale/failure cases, numeric/scientific assertions and mutations
-that revert each guard to confirm the tests fail; the env-pin, container,
-CI-pin, no-`|| true` and directory-cleanup checks are static Python
-assertions over `envs/*.yaml`, `main.oxoflow` and `.github/workflows/ci.yml`.
-Full 5.0.0 upstream data runs are not repeated here; the historical
-live-verification notes under "Test" remain the record of the earlier live
-runs with oxo-flow 0.35.0.
+above (panels/controls, PE/SE/rastair/MethyDackel summaries including the
+per-sample single-panel targeted Bismark/SE/MethyDackel/rastair routes,
+controls, extractor split/comprehensive/SE and zero-call sets, unmapped
+PE/SE/5-Base staging and publication, directory cleanup, methyldackel
+scratch isolation, riker optional outputs, pipelines/failure injection, all
+six samtools flagstat/stats/idxstats shells including
+`samtools_idxstats_bwamem3`, corrupt/truncated/empty-gzip `samtools_faidx`,
+MultiQC staging/failure, symlink engine probe and the
+`samtools_faidx`/skip-dedup shells, plus a real `config_guard` run), with
+rerun/stale/failure cases, numeric/scientific assertions and mutations that
+revert each guard to confirm the tests fail; the env-pin, container, CI-pin,
+no-`|| true`, directory-cleanup, samtools-family guard, exact
+targeted-summary path and `samtools_faidx` decompression checks are static
+Python assertions over `envs/*.yaml`, `main.oxoflow` and
+`.github/workflows/ci.yml`. Full 5.0.0 upstream data runs are not repeated
+here; the historical live-verification notes under "Test" remain the record
+of the earlier live runs with oxo-flow 0.35.0.
 
 ## Installation
 
@@ -950,18 +985,34 @@ limitation — never a silent claim of parity:
     isolated; upstream uses per-task Nextflow work directories. Test-only
     `OXO_TEST_SUMMARY_SLEEP` widens the summary window in the concurrency
     regression and is unset in normal runs.
-36. **Declared symlink outputs** — `samtools_faidx` declares
-    `refs/FastaRef/reference.fa` (an absolute symlink to an uncompressed
-    configured FASTA, or a decompressed regular file for a `.gz` FASTA), the
-    reference-index dirs keep the FASTA link, and the skip-dedup stage rules
-    publish canonical-name symlinks to the alignment BAM. oxo-flow v0.36.1
-    accepts symlinked declared outputs and symlinks inside declared directory
-    outputs (verified in source and with isolated `--verify-outputs` runs on
-    macOS arm64 and the Linux bench binary; the comment in an older repo
-    that blamed engine output validation came from a dangling relative
-    symlink). The symlinks are kept deliberately so multi-GB references and
-    BAMs are not copied; `test/run.sh` probes engine symlink acceptance and
-    checks each workflow symlink resolves to its target.
+36. **Declared symlink outputs and the Web boundary** — `samtools_faidx`
+    declares `refs/FastaRef/reference.fa` (an absolute symlink to an
+    uncompressed configured FASTA, or a decompressed regular file for a `.gz`
+    FASTA). Uncompressed FASTAs are also staged as absolute symlinks by
+    `bismark_genomepreparation`, `bwa_index`, `bwamem3_index` and
+    `control_bismark_genomepreparation`; `bwameth_index` removes its
+    uncompressed FASTA link after indexing because `bwameth_align` points
+    bwameth.py at the configured FASTA (for `.gz` inputs all these rules
+    keep a decompressed regular file). The skip-dedup stage rules publish
+    canonical-name absolute symlinks to the alignment BAM. On the local CLI
+    and Slurm runners of oxo-flow v0.36.1 these symlinks pass output
+    validation including `--verify-outputs` and `--rerun` (verified in
+    source and with isolated runs on macOS arm64 and the Linux bench binary;
+    an older comment that blamed engine output validation came from a
+    dangling relative symlink). **Web boundary:** the v0.36.1 Web
+    remote-pull/result archive rejects symlink members with absolute or `..`
+    targets, and Web file serving refuses terminal symlinks, so a Web pull
+    of a run that leaves such a symlink fails extraction (for example the
+    default uncompressed fixture FASTA leaves
+    `refs/BismarkIndex/reference.fa` as an absolute symlink). This boundary
+    is source-inspected (`crates/oxo-flow-core/src/archive.rs:321-346`,
+    `oxo-flow-web/src/domains/clusters/remote.rs:286-308`;
+    `run-on-cluster.md:706-725`), not exercised by the suite; use CLI/Slurm
+    (or gzipped FASTAs without skip-dedup symlinks) for Web runs. The
+    symlinks are kept deliberately so multi-GB references and BAMs are not
+    copied; `test/run.sh` probes local CLI symlink acceptance and checks the
+    `samtools_faidx` and skip-dedup symlink targets resolve; the other
+    reference-index symlink shells are covered by expanded-shell checks.
 
 ## Upstream 5.0.0 feature inventory
 

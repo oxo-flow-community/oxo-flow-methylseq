@@ -1243,6 +1243,115 @@ cmp -s "$SB/refs/FastaRef/reference.fa" test/fixtures/refs/genome.fa \
 [ -f "$SB/refs/FastaRef/reference.fa.fai" ] \
     || fail "samtools_faidx did not index the decompressed FASTA"
 
+# B4: corrupt / truncated / empty gzip references fail closed before samtools
+# runs; no reference or .fai is published.
+make_stub "$SB/stubs/samtools" <<'STUB'
+#!/usr/bin/env bash
+printf 'samtools %s\n' "$*" >> "$STUB_LOG"
+last=""; for a in "$@"; do last=$a; done
+printf 'chr1\t1000\t5\t60\t61\n' > "$last.fai"
+STUB
+gzip -c test/fixtures/refs/genome.fa | head -c 300 > "$SB/test/fixtures/refs/genome.fa.gz"
+rm -rf "$SB/refs/FastaRef"; rm -f "$SB/samtools.log"
+if ( cd "$SB" && PATH="$SB/stubs:$PATH" STUB_LOG="$SB/samtools.log" \
+    bash "$TMPDIR_TEST/a5-faidx-gz.sh" ) > "$TMPDIR_TEST/a5-faidx-gz-trunc.log" 2>&1; then
+    fail "samtools_faidx accepted a truncated gzip reference"
+fi
+grep -q 'could not decompress reference .*genome.fa.gz' "$TMPDIR_TEST/a5-faidx-gz-trunc.log" \
+    || { cat "$TMPDIR_TEST/a5-faidx-gz-trunc.log" >&2; fail "samtools_faidx truncated-gzip error lacks detail"; }
+[ ! -e "$SB/refs/FastaRef/reference.fa" ] && [ ! -e "$SB/refs/FastaRef/reference.fa.fai" ] \
+    || fail "samtools_faidx published a reference/index from a truncated gzip"
+[ ! -e "$SB/samtools.log" ] \
+    || fail "samtools_faidx invoked samtools on a truncated gzip reference"
+
+printf 'NOT A GZIP FILE\n' > "$SB/test/fixtures/refs/genome.fa.gz"
+rm -rf "$SB/refs/FastaRef"; rm -f "$SB/samtools.log"
+if ( cd "$SB" && PATH="$SB/stubs:$PATH" STUB_LOG="$SB/samtools.log" \
+    bash "$TMPDIR_TEST/a5-faidx-gz.sh" ) > "$TMPDIR_TEST/a5-faidx-gz-corrupt.log" 2>&1; then
+    fail "samtools_faidx accepted a corrupt gzip reference"
+fi
+grep -q 'could not decompress reference .*genome.fa.gz' "$TMPDIR_TEST/a5-faidx-gz-corrupt.log" \
+    || { cat "$TMPDIR_TEST/a5-faidx-gz-corrupt.log" >&2; fail "samtools_faidx corrupt-gzip error lacks detail"; }
+[ ! -e "$SB/refs/FastaRef/reference.fa" ] && [ ! -e "$SB/refs/FastaRef/reference.fa.fai" ] \
+    || fail "samtools_faidx published a reference/index from a corrupt gzip"
+[ ! -e "$SB/samtools.log" ] \
+    || fail "samtools_faidx invoked samtools on a corrupt gzip reference"
+
+printf '' | gzip > "$SB/test/fixtures/refs/genome.fa.gz"
+rm -rf "$SB/refs/FastaRef"; rm -f "$SB/samtools.log"
+if ( cd "$SB" && PATH="$SB/stubs:$PATH" STUB_LOG="$SB/samtools.log" \
+    bash "$TMPDIR_TEST/a5-faidx-gz.sh" ) > "$TMPDIR_TEST/a5-faidx-gz-empty.log" 2>&1; then
+    fail "samtools_faidx accepted an empty gzip reference"
+fi
+grep -q 'decompressed reference .* is empty' "$TMPDIR_TEST/a5-faidx-gz-empty.log" \
+    || { cat "$TMPDIR_TEST/a5-faidx-gz-empty.log" >&2; fail "samtools_faidx empty-gzip error lacks detail"; }
+[ ! -e "$SB/refs/FastaRef/reference.fa" ] && [ ! -e "$SB/refs/FastaRef/reference.fa.fai" ] \
+    || fail "samtools_faidx published a reference/index from an empty gzip"
+[ ! -e "$SB/samtools.log" ] \
+    || fail "samtools_faidx invoked samtools on an empty gzip reference"
+
+# samtools failure must fail the rule and remove the partial staged reference
+gzip -c test/fixtures/refs/genome.fa > "$SB/test/fixtures/refs/genome.fa.gz"
+make_stub "$SB/stubs/samtools" <<'STUB'
+#!/usr/bin/env bash
+echo "injected samtools faidx failure" >&2
+exit 1
+STUB
+rm -rf "$SB/refs/FastaRef"
+if ( cd "$SB" && PATH="$SB/stubs:$PATH" STUB_LOG="$SB/samtools.log" \
+    bash "$TMPDIR_TEST/a5-faidx-gz.sh" ) > "$TMPDIR_TEST/a5-faidx-gz-samfail.log" 2>&1; then
+    fail "samtools_faidx masked a samtools faidx failure"
+fi
+grep -q 'samtools faidx failed for .*genome.fa.gz' "$TMPDIR_TEST/a5-faidx-gz-samfail.log" \
+    || fail "samtools_faidx samtools-failure error lacks detail"
+[ ! -e "$SB/refs/FastaRef/reference.fa" ] && [ ! -e "$SB/refs/FastaRef/reference.fa.fai" ] \
+    || fail "samtools_faidx kept partial outputs after a samtools failure"
+
+# Mutation: restoring the old unguarded `gzip -cd > refs/...` lets a corrupt
+# gzip pass (samtools succeeds on the empty/partial file); the test above
+# catches that regression.
+printf 'NOT A GZIP FILE\n' > "$SB/test/fixtures/refs/genome.fa.gz"
+make_stub "$SB/stubs/samtools" <<'STUB'
+#!/usr/bin/env bash
+last=""; for a in "$@"; do last=$a; done
+printf 'chr1\t1000\t5\t60\t61\n' > "$last.fai"
+STUB
+python3 - .phase3-audit-faidx-gz.oxoflow .phase3-audit-mut-faidx.oxoflow <<'PY'
+import re, sys
+s = open(sys.argv[1]).read()
+old = '''rm -rf refs/FastaRef
+mkdir -p refs/FastaRef
+if [[ {config.fasta} == *.gz ]]; then
+    gzip -cd {config.fasta} > refs/FastaRef/reference.fa
+else
+    case "{config.fasta}" in
+        /*) fasta_abs="{config.fasta}" ;;
+        *)  fasta_abs="$PWD/{config.fasta}" ;;
+    esac
+    ln -sf "$fasta_abs" refs/FastaRef/reference.fa
+fi
+samtools \\\\
+    faidx \\\\
+    refs/FastaRef/reference.fa'''
+pat = re.compile(r'(name = "samtools_faidx".*?shell = """\n).*?(\n""")', re.S)
+s2, n = pat.subn(lambda m: m.group(1) + old + m.group(2), s, count=1)
+assert n == 1
+open(sys.argv[2], "w").write(s2)
+PY
+if cmp -s .phase3-audit-faidx-gz.oxoflow .phase3-audit-mut-faidx.oxoflow; then
+    fail "samtools_faidx decompression mutation did not change the workflow"
+fi
+expanded_instance samtools_faidx samtools_faidx .phase3-audit-mut-faidx.oxoflow \
+    "$TMPDIR_TEST/a5-faidx-mut.sh"
+rm -rf "$SB/refs/FastaRef"
+if ! ( cd "$SB" && PATH="$SB/stubs:$PATH" STUB_LOG="$SB/samtools.log" \
+    bash "$TMPDIR_TEST/a5-faidx-mut.sh" ) > "$TMPDIR_TEST/a5-faidx-mut.log" 2>&1; then
+    cat "$TMPDIR_TEST/a5-faidx-mut.log" >&2
+    fail "mutation self-test: the unguarded samtools_faidx unexpectedly rejected a corrupt gzip"
+fi
+[ -e "$SB/refs/FastaRef/reference.fa" ] && [ -e "$SB/refs/FastaRef/reference.fa.fai" ] \
+    || fail "mutation self-test: the unguarded samtools_faidx did not publish the corrupt-gzip reference (test would not catch it)"
+
 # Stage-skipdedup outputs resolve to the alignment BAMs
 expanded_instance bismark_stage_skipdedup bismark_stage_skipdedup_cohort_S1 \
     .phase3-check-skipdedup.oxoflow "$TMPDIR_TEST/a5-stage.sh"
@@ -1269,6 +1378,217 @@ mkdir -p "$SB/results/bismark/alignments" "$SB/results/bismark/deduplicated"
 [ "$(realpath_py "$SB/results/bismark/deduplicated/S3_trimmed_bismark_bt2.deduplicated.bam")" = \
   "$(realpath_py "$SB/results/bismark/alignments/S3_trimmed_bismark_bt2.bam")" ] \
     || fail "bismark_stage_skipdedup_se symlink does not resolve to the SE alignment BAM"
+
+echo "==> audit 7: single-panel targeted methylation_summary is per-sample and fail-closed"
+# B2: the single-panel targeted summary must stage only this sample's exact
+# filtered file(s), never glob the shared directory (S1 100% + S2 0% must
+# stay 100.00 for S1, not pool to 50.00; a missing S1 file must not be
+# masked by S2's file).
+make_variant .phase3-audit-target-summary-bismark.oxoflow run_targeted_sequencing=true \
+    target_regions_file=test/fixtures/refs/targets.bed run_methylation_summary=true
+expanded_instance methylation_summary methylation_summary_cohort_S1 \
+    .phase3-audit-target-summary-bismark.oxoflow "$TMPDIR_TEST/a7-tsum-bis-s1.sh"
+SB="$TMPDIR_TEST/a7-tsum-bis-sb"
+COV_DIR="$SB/results/bismark/methylation_calls/methylation_coverage"
+mkdir -p "$SB/bin" "$COV_DIR" "$SB/results/methylation_summary" "$SB/stubs"
+cp -R bin/. "$SB/bin/"
+printf 'chr1\t500\t501\t100\t2\t0\n' | gzip > \
+    "$COV_DIR/S1_1_val_1_bismark_bt2_pe.deduplicated.bismark.cov.gz"
+printf 'chr1\t500\t501\t100\t2\t0\n' > \
+    "$COV_DIR/S1_1_val_1_bismark_bt2_pe.deduplicated.bismark.cov.targeted.cov"
+printf 'chr1\t500\t501\t0\t0\t2\n' > \
+    "$COV_DIR/S2_1_val_1_bismark_bt2_pe.deduplicated.bismark.cov.targeted.cov"
+( cd "$SB" && bash "$TMPDIR_TEST/a7-tsum-bis-s1.sh" ) \
+    > "$TMPDIR_TEST/a7-tsum-bis-s1.log" 2>&1 \
+    || { cat "$TMPDIR_TEST/a7-tsum-bis-s1.log" >&2; fail "single-panel targeted Bismark summary shell failed"; }
+awk -F '\t' '$1 == "S1" && $2 == "100.00" && $3 == 1 && $4 == "2.00" { ok = 1 } END { exit ok ? 0 : 1 }' \
+    "$SB/results/methylation_summary/S1/S1.bismark_targets_generalstats_mqc.tsv" \
+    || fail "single-panel targeted summary pooled S2 into S1 (expected 100.00%, not 50.00%)"
+grep -q 'bismark_targets_cpg_meth' \
+    "$SB/results/methylation_summary/S1/S1.bismark_targets_generalstats_mqc.tsv" \
+    || fail "single-panel targeted summary did not use the target label"
+# missing S1 panel file must fail even while S2's file exists
+rm -f "$COV_DIR/S1_1_val_1_bismark_bt2_pe.deduplicated.bismark.cov.targeted.cov"
+if ( cd "$SB" && bash "$TMPDIR_TEST/a7-tsum-bis-s1.sh" ) \
+    > "$TMPDIR_TEST/a7-tsum-bis-miss.log" 2>&1; then
+    fail "single-panel targeted summary accepted a missing S1 file while S2's was present"
+fi
+grep -q 'no targeted Bismark coverage file' "$TMPDIR_TEST/a7-tsum-bis-miss.log" \
+    || { cat "$TMPDIR_TEST/a7-tsum-bis-miss.log" >&2; fail "missing-S1 targeted-summary error lacks detail"; }
+[ ! -e "$SB/results/methylation_summary/S1/S1.bismark_targets_generalstats_mqc.tsv" ] \
+    || fail "single-panel targeted summary kept a stale panel table after failing on missing S1"
+
+# SE Bismark targeted file: filter_cov_targets publishes the fixed PE-style
+# name even for a single-end sample, and the summary selects that exact path.
+make_se_variant .phase3-audit-target-summary-se.oxoflow run_targeted_sequencing=true \
+    target_regions_file=test/fixtures/refs/targets.bed run_methylation_summary=true
+expanded_instance methylation_summary methylation_summary_cohort_S3 \
+    .phase3-audit-target-summary-se.oxoflow "$TMPDIR_TEST/a7-tsum-bis-se.sh"
+SB="$TMPDIR_TEST/a7-tsum-bis-se-sb"
+COV_DIR="$SB/results/bismark/methylation_calls/methylation_coverage"
+mkdir -p "$SB/bin" "$COV_DIR" "$SB/results/methylation_summary" "$SB/stubs"
+cp -R bin/. "$SB/bin/"
+printf 'chr1\t500\t501\t25\t1\t3\n' | gzip > \
+    "$COV_DIR/S3_trimmed_bismark_bt2.deduplicated.bismark.cov.gz"
+printf 'chr1\t500\t501\t25\t1\t3\n' > \
+    "$COV_DIR/S3_1_val_1_bismark_bt2_pe.deduplicated.bismark.cov.targeted.cov"
+printf 'chr1\t500\t501\t0\t0\t4\n' > \
+    "$COV_DIR/S1_1_val_1_bismark_bt2_pe.deduplicated.bismark.cov.targeted.cov"
+( cd "$SB" && bash "$TMPDIR_TEST/a7-tsum-bis-se.sh" ) \
+    > "$TMPDIR_TEST/a7-tsum-bis-se.log" 2>&1 \
+    || { cat "$TMPDIR_TEST/a7-tsum-bis-se.log" >&2; fail "single-panel targeted SE summary shell failed"; }
+awk -F '\t' '$1 == "S3" && $2 == "25.00" && $3 == 1 && $4 == "4.00" { ok = 1 } END { exit ok ? 0 : 1 }' \
+    "$SB/results/methylation_summary/S3/S3.bismark_targets_generalstats_mqc.tsv" \
+    || fail "single-panel targeted SE summary did not use the fixed PE-style targeted file"
+
+# Mutation: restoring the shared-directory glob makes S1 pool S2's 0% file
+# to 50.00 and lets S2's file mask a missing S1 file; the tests above catch
+# both failures.
+python3 - .phase3-audit-target-summary-bismark.oxoflow .phase3-audit-mut-b2.oxoflow <<'PY'
+import sys
+s = open(sys.argv[1]).read()
+new = '''    if [ "{config.aligner}" = "bismark" ] || [ "{config.aligner}" = "bismark_hisat" ]; then
+        panel_src="{config.out_dir}/bismark/methylation_calls/methylation_coverage/{sample}_1_val_1_bismark_bt2_pe.deduplicated.bismark.cov.targeted.cov"
+        if [ ! -f "$panel_src" ]; then
+            echo "error: methylation_summary: run_targeted_sequencing is enabled but sample {sample} has no targeted Bismark coverage file ($panel_src)" >&2
+            exit 1
+        fi
+        cp "$panel_src" "$SCRATCH/panel_calls/" || { echo "error: methylation_summary: could not copy panel coverage $panel_src for sample {sample}" >&2; exit 1; }
+        panel_files="panel_calls/$(basename "$panel_src")"
+    elif [ "$taps_route" = true ]; then'''
+old = '''    if [ "{config.aligner}" = "bismark" ] || [ "{config.aligner}" = "bismark_hisat" ]; then
+        for f in {config.out_dir}/bismark/methylation_calls/methylation_coverage/*.targeted.cov; do
+            if [ -f "$f" ]; then
+                cp "$f" "$SCRATCH/panel_calls/" || { echo "error: methylation_summary: could not copy panel coverage $f" >&2; exit 1; }
+                panel_files="$panel_files panel_calls/$(basename "$f")"
+            fi
+        done
+    elif [ "$taps_route" = true ]; then'''
+assert s.count(new) == 1, s.count(new)
+open(sys.argv[2], "w").write(s.replace(new, old, 1))
+PY
+if cmp -s .phase3-audit-target-summary-bismark.oxoflow .phase3-audit-mut-b2.oxoflow; then
+    fail "targeted-summary glob mutation did not change the workflow"
+fi
+expanded_instance methylation_summary methylation_summary_cohort_S1 \
+    .phase3-audit-mut-b2.oxoflow "$TMPDIR_TEST/a7-tsum-bis-mut.sh"
+SB="$TMPDIR_TEST/a7-tsum-bis-sb"
+COV_DIR="$SB/results/bismark/methylation_calls/methylation_coverage"
+printf 'chr1\t500\t501\t100\t2\t0\n' > \
+    "$COV_DIR/S1_1_val_1_bismark_bt2_pe.deduplicated.bismark.cov.targeted.cov"
+( cd "$SB" && bash "$TMPDIR_TEST/a7-tsum-bis-mut.sh" ) \
+    > "$TMPDIR_TEST/a7-tsum-bis-mut.log" 2>&1 \
+    || { cat "$TMPDIR_TEST/a7-tsum-bis-mut.log" >&2; fail "mutated glob targeted-summary shell failed on S1+S2"; }
+awk -F '\t' '$1 == "S1" && $2 == "50.00" && $3 == 2 && $4 == "2.00" { ok = 1 } END { exit ok ? 0 : 1 }' \
+    "$SB/results/methylation_summary/S1/S1.bismark_targets_generalstats_mqc.tsv" \
+    || fail "mutation self-test: the glob did not pool S1 and S2 to 50.00 (test would not catch contamination)"
+rm -f "$COV_DIR/S1_1_val_1_bismark_bt2_pe.deduplicated.bismark.cov.targeted.cov"
+if ! ( cd "$SB" && bash "$TMPDIR_TEST/a7-tsum-bis-mut.sh" ) \
+    > "$TMPDIR_TEST/a7-tsum-bis-mut-miss.log" 2>&1; then
+    cat "$TMPDIR_TEST/a7-tsum-bis-mut-miss.log" >&2
+    fail "mutation self-test: the glob unexpectedly failed when only S2's file was present"
+fi
+awk -F '\t' '$1 == "S1" && $2 == "0.00" && $3 == 1 { ok = 1 } END { exit ok ? 0 : 1 }' \
+    "$SB/results/methylation_summary/S1/S1.bismark_targets_generalstats_mqc.tsv" \
+    || fail "mutation self-test: the glob did not use S2's file for a missing S1 (missing-S1 test would not catch it)"
+
+# MethyDackel targeted route (all_contexts): exact per-sample CpG/CHG/CHH
+# targeted bedGraphs; S2's CpG file is not pooled in; missing CHG fails.
+make_variant .phase3-audit-target-summary-mdc.oxoflow aligner=bwameth all_contexts=true \
+    run_targeted_sequencing=true target_regions_file=test/fixtures/refs/targets.bed \
+    run_methylation_summary=true
+expanded_instance methylation_summary methylation_summary_cohort_S1 \
+    .phase3-audit-target-summary-mdc.oxoflow "$TMPDIR_TEST/a7-tsum-mdc.sh"
+SB="$TMPDIR_TEST/a7-tsum-mdc-sb"
+MDC="$SB/results/methyldackel"
+mkdir -p "$SB/bin" "$MDC" "$SB/results/methylation_summary" "$SB/stubs"
+cp -R bin/. "$SB/bin/"
+printf 'chr1\t500\t501\t100\t2\t0\n' > "$MDC/S1.markdup.sorted_CpG.bedGraph"
+printf 'chr1\t500\t501\t0\t0\t2\n' > "$MDC/S1.markdup.sorted_CHG.bedGraph"
+printf 'chr1\t500\t501\t0\t0\t2\n' > "$MDC/S1.markdup.sorted_CHH.bedGraph"
+printf 'chr1\t500\t501\t100\t2\t0\n' > "$MDC/S1.markdup.sorted_CpG.targeted.bedGraph"
+printf 'chr1\t500\t501\t0\t0\t2\n' > "$MDC/S1.markdup.sorted_CHG.targeted.bedGraph"
+printf 'chr1\t500\t501\t0\t0\t2\n' > "$MDC/S1.markdup.sorted_CHH.targeted.bedGraph"
+printf 'chr1\t500\t501\t0\t0\t2\n' > "$MDC/S2.markdup.sorted_CpG.targeted.bedGraph"
+( cd "$SB" && bash "$TMPDIR_TEST/a7-tsum-mdc.sh" ) \
+    > "$TMPDIR_TEST/a7-tsum-mdc.log" 2>&1 \
+    || { cat "$TMPDIR_TEST/a7-tsum-mdc.log" >&2; fail "targeted MethyDackel all_contexts summary shell failed"; }
+awk -F '\t' '$1 == "S1" && $2 == "100.00" && $3 == 1 && $4 == "2.00" && $5 == "0.00" && $6 == "0.00" { ok = 1 } END { exit ok ? 0 : 1 }' \
+    "$SB/results/methylation_summary/S1/S1.methyldackel_targets_generalstats_mqc.tsv" \
+    || fail "targeted MethyDackel all_contexts summary pooled S2 or lost a context"
+rm -f "$MDC/S1.markdup.sorted_CHG.targeted.bedGraph"
+if ( cd "$SB" && bash "$TMPDIR_TEST/a7-tsum-mdc.sh" ) \
+    > "$TMPDIR_TEST/a7-tsum-mdc-chgmiss.log" 2>&1; then
+    fail "targeted MethyDackel all_contexts summary accepted a missing CHG file"
+fi
+grep -q 'requires the targeted CHG bedGraph' "$TMPDIR_TEST/a7-tsum-mdc-chgmiss.log" \
+    || { cat "$TMPDIR_TEST/a7-tsum-mdc-chgmiss.log" >&2; fail "missing targeted CHG error lacks detail"; }
+[ ! -e "$SB/results/methylation_summary/S1/S1.methyldackel_targets_generalstats_mqc.tsv" ] \
+    || fail "targeted MethyDackel summary kept a stale panel table after failing on missing CHG"
+
+# MethyDackel targeted CpG-only: only the CpG targeted file is staged; a decoy
+# S2 CpG file or stray targeted CHG/CHH files cannot enter the panel summary.
+make_variant .phase3-audit-target-summary-mdc-cpg.oxoflow aligner=bwameth \
+    run_targeted_sequencing=true target_regions_file=test/fixtures/refs/targets.bed \
+    run_methylation_summary=true
+expanded_instance methylation_summary methylation_summary_cohort_S1 \
+    .phase3-audit-target-summary-mdc-cpg.oxoflow "$TMPDIR_TEST/a7-tsum-mdc-cpg.sh"
+SB="$TMPDIR_TEST/a7-tsum-mdc-cpg-sb"
+MDC="$SB/results/methyldackel"
+mkdir -p "$SB/bin" "$MDC" "$SB/results/methylation_summary" "$SB/stubs"
+cp -R bin/. "$SB/bin/"
+printf 'chr1\t500\t501\t100\t2\t0\n' > "$MDC/S1.markdup.sorted_CpG.bedGraph"
+printf 'chr1\t500\t501\t100\t2\t0\n' > "$MDC/S1.markdup.sorted_CpG.targeted.bedGraph"
+printf 'chr1\t500\t501\t0\t0\t2\n' > "$MDC/S2.markdup.sorted_CpG.targeted.bedGraph"
+printf 'chr1\t500\t501\t0\t0\t2\n' > "$MDC/S1.markdup.sorted_CHG.targeted.bedGraph"
+( cd "$SB" && bash "$TMPDIR_TEST/a7-tsum-mdc-cpg.sh" ) \
+    > "$TMPDIR_TEST/a7-tsum-mdc-cpg.log" 2>&1 \
+    || { cat "$TMPDIR_TEST/a7-tsum-mdc-cpg.log" >&2; fail "targeted MethyDackel CpG-only summary shell failed"; }
+PANEL="$SB/results/methylation_summary/S1/S1.methyldackel_targets_generalstats_mqc.tsv"
+awk -F '\t' '$1 == "S1" && $2 == "100.00" && $3 == 1 && $4 == "2.00" { ok = 1 } END { exit ok ? 0 : 1 }' \
+    "$PANEL" || fail "targeted MethyDackel CpG-only summary pooled S2 or counted contexts"
+if grep -q 'chg_meth' "$PANEL"; then
+    fail "targeted MethyDackel CpG-only summary picked up a stray CHG targeted file"
+fi
+rm -f "$MDC/S1.markdup.sorted_CpG.targeted.bedGraph"
+if ( cd "$SB" && bash "$TMPDIR_TEST/a7-tsum-mdc-cpg.sh" ) \
+    > "$TMPDIR_TEST/a7-tsum-mdc-cpg-miss.log" 2>&1; then
+    fail "targeted MethyDackel CpG-only summary accepted a missing CpG file"
+fi
+grep -q 'no targeted MethylDackel CpG bedGraph' "$TMPDIR_TEST/a7-tsum-mdc-cpg-miss.log" \
+    || { cat "$TMPDIR_TEST/a7-tsum-mdc-cpg-miss.log" >&2; fail "missing targeted MethylDackel CpG error lacks detail"; }
+
+# rastair 0.8 TAPS targeted route: exact S1.targeted.bed; S2 decoy ignored;
+# missing S1 targeted call fails closed.
+make_variant .phase3-audit-target-summary-rastair.oxoflow aligner=bwamem taps=true \
+    run_targeted_sequencing=true target_regions_file=test/fixtures/refs/targets.bed \
+    run_methylation_summary=true
+expanded_instance methylation_summary methylation_summary_cohort_S1 \
+    .phase3-audit-target-summary-rastair.oxoflow "$TMPDIR_TEST/a7-tsum-rastair.sh"
+SB="$TMPDIR_TEST/a7-tsum-rastair-sb"
+mkdir -p "$SB/bin" "$SB/results/rastair/call" "$SB/results/methylation_summary" "$SB/stubs"
+cp -R bin/. "$SB/bin/"
+printf '#chrom\tpos\tstrand\tunmod\tmod\nchr1\t500\t+\t1\t1\n' \
+    > "$SB/results/rastair/call/S1.rastair_call.txt"
+printf '#chrom\tpos\tstrand\tunmod\tmod\nchr1\t500\t+\t1\t1\n' \
+    > "$SB/results/rastair/call/S1.targeted.bed"
+printf '#chrom\tpos\tstrand\tunmod\tmod\nchr1\t500\t+\t2\t0\n' \
+    > "$SB/results/rastair/call/S2.targeted.bed"
+( cd "$SB" && bash "$TMPDIR_TEST/a7-tsum-rastair.sh" ) \
+    > "$TMPDIR_TEST/a7-tsum-rastair.log" 2>&1 \
+    || { cat "$TMPDIR_TEST/a7-tsum-rastair.log" >&2; fail "targeted rastair summary shell failed"; }
+awk -F '\t' '$1 == "S1" && $2 == "50.00" && $3 == 1 && $4 == "2.00" { ok = 1 } END { exit ok ? 0 : 1 }' \
+    "$SB/results/methylation_summary/S1/S1.rastair_targets_generalstats_mqc.tsv" \
+    || fail "targeted rastair summary pooled S2 or lost the numeric value"
+rm -f "$SB/results/rastair/call/S1.targeted.bed"
+if ( cd "$SB" && bash "$TMPDIR_TEST/a7-tsum-rastair.sh" ) \
+    > "$TMPDIR_TEST/a7-tsum-rastair-miss.log" 2>&1; then
+    fail "targeted rastair summary accepted a missing S1 targeted call while S2's existed"
+fi
+grep -q 'no targeted rastair call file' "$TMPDIR_TEST/a7-tsum-rastair-miss.log" \
+    || { cat "$TMPDIR_TEST/a7-tsum-rastair-miss.log" >&2; fail "missing targeted rastair error lacks detail"; }
+[ ! -e "$SB/results/methylation_summary/S1/S1.rastair_targets_generalstats_mqc.tsv" ] \
+    || fail "targeted rastair summary kept a stale panel table after failing"
 
 echo "==> audit sweep: fail-closed pipelines, masked-exit fixes, scratch isolation"
 # bwameth_index: tool failure is not masked by the trailing rm; index files checked
@@ -1474,6 +1794,100 @@ fi
 grep -q '^100 + 0 in total' "$SB/results/bwameth/alignments/samtools_stats/S1.flagstat" \
     || fail "samtools_flagstat did not publish the numeric output"
 
+# B1: samtools_idxstats_bwamem3 (bwa-mem3 branch) must fail closed like the
+# other five samtools family rules; failed or empty runs publish nothing.
+make_variant .phase3-audit-bwamem3.oxoflow aligner=bwamem3
+expanded_instance samtools_idxstats_bwamem3 samtools_idxstats_bwamem3_cohort_S1 \
+    .phase3-audit-bwamem3.oxoflow "$TMPDIR_TEST/a7-idxstats-b3.sh"
+SB="$TMPDIR_TEST/a7-idxstats-b3-sb"
+mkdir -p "$SB/results/bwamem3/deduplicated" \
+    "$SB/results/bwamem3/alignments/samtools_stats" "$SB/stubs"
+: > "$SB/results/bwamem3/deduplicated/S1.markdup.sorted.bam"
+printf 'stale cwd\n' > "$SB/S1.idxstats"
+make_stub "$SB/stubs/samtools" <<'STUB'
+#!/usr/bin/env bash
+if [ "${STUB_FAIL:-0}" = 1 ]; then
+    # Partial stdout from a failing tool: the shell must discard it.
+    printf 'chr1\t1000\t10\t1\n'
+    echo "injected samtools failure" >&2
+    exit 1
+fi
+printf 'chr1\t1000\t10\t1\n*\t0\t0\t1\n'
+STUB
+if ( cd "$SB" && PATH="$SB/stubs:$PATH" STUB_FAIL=1 \
+    bash "$TMPDIR_TEST/a7-idxstats-b3.sh" ) > "$TMPDIR_TEST/a7-idxstats-b3-fail.log" 2>&1; then
+    fail "samtools_idxstats_bwamem3 masked a samtools failure and published a partial file"
+fi
+grep -q 'samtools idxstats failed for sample S1' "$TMPDIR_TEST/a7-idxstats-b3-fail.log" \
+    || { cat "$TMPDIR_TEST/a7-idxstats-b3-fail.log" >&2; fail "samtools_idxstats_bwamem3 failure error lacks detail"; }
+[ ! -e "$SB/results/bwamem3/alignments/samtools_stats/S1.idxstats" ] \
+    || fail "samtools_idxstats_bwamem3 published a file after a failed samtools run"
+[ ! -e "$SB/S1.idxstats" ] \
+    || fail "samtools_idxstats_bwamem3 left its partial cwd output behind"
+make_stub "$SB/stubs/samtools" <<'STUB'
+#!/usr/bin/env bash
+exit 0
+STUB
+if ( cd "$SB" && PATH="$SB/stubs:$PATH" bash "$TMPDIR_TEST/a7-idxstats-b3.sh" ) \
+    > "$TMPDIR_TEST/a7-idxstats-b3-empty.log" 2>&1; then
+    fail "samtools_idxstats_bwamem3 accepted an empty idxstats output"
+fi
+grep -q 'samtools idxstats wrote no output for sample S1' "$TMPDIR_TEST/a7-idxstats-b3-empty.log" \
+    || { cat "$TMPDIR_TEST/a7-idxstats-b3-empty.log" >&2; fail "samtools_idxstats_bwamem3 empty-output error lacks detail"; }
+[ ! -e "$SB/results/bwamem3/alignments/samtools_stats/S1.idxstats" ] \
+    || fail "samtools_idxstats_bwamem3 published an empty idxstats file"
+make_stub "$SB/stubs/samtools" <<'STUB'
+#!/usr/bin/env bash
+printf 'chr1\t1000\t10\t1\n*\t0\t0\t1\n'
+STUB
+( cd "$SB" && PATH="$SB/stubs:$PATH" bash "$TMPDIR_TEST/a7-idxstats-b3.sh" ) \
+    > "$TMPDIR_TEST/a7-idxstats-b3.log" 2>&1 \
+    || { cat "$TMPDIR_TEST/a7-idxstats-b3.log" >&2; fail "samtools_idxstats_bwamem3 success shell failed"; }
+awk -F '\t' '$1 == "chr1" && $2 == 1000 && $3 == 10 && $4 == 1 { ok = 1 } END { exit ok ? 0 : 1 }' \
+    "$SB/results/bwamem3/alignments/samtools_stats/S1.idxstats" \
+    || fail "samtools_idxstats_bwamem3 did not publish the numeric idxstats row"
+awk -F '\t' '$1 == "*" && $2 == 0 && $3 == 0 && $4 == 1 { ok = 1 } END { exit ok ? 0 : 1 }' \
+    "$SB/results/bwamem3/alignments/samtools_stats/S1.idxstats" \
+    || fail "samtools_idxstats_bwamem3 dropped the unplaced row"
+
+# Mutation: reverting samtools_idxstats_bwamem3 to the old bare command lets
+# a failing samtools publish its partial stdout; the test above catches it.
+python3 - .phase3-audit-bwamem3.oxoflow .phase3-audit-mut-b1.oxoflow <<'PY'
+import re, sys
+s = open(sys.argv[1]).read()
+old = '''bam="{input[0]}"
+[ ! -f "$bam" ] && bam="{input[1]}"
+samtools \\\\
+    idxstats \\\\
+    --threads $(({threads} - 1)) \\\\
+    "$bam" \\\\
+    > {sample}.idxstats
+mv {sample}.idxstats {output[0]}'''
+pat = re.compile(r'(name = "samtools_idxstats_bwamem3".*?shell = """\n).*?(\n""")', re.S)
+s2, n = pat.subn(lambda m: m.group(1) + old + m.group(2), s, count=1)
+assert n == 1
+open(sys.argv[2], "w").write(s2)
+PY
+if cmp -s .phase3-audit-bwamem3.oxoflow .phase3-audit-mut-b1.oxoflow; then
+    fail "samtools_idxstats_bwamem3 mutation did not change the workflow"
+fi
+expanded_instance samtools_idxstats_bwamem3 samtools_idxstats_bwamem3_cohort_S1 \
+    .phase3-audit-mut-b1.oxoflow "$TMPDIR_TEST/a7-idxstats-b3-mut.sh"
+make_stub "$SB/stubs/samtools" <<'STUB'
+#!/usr/bin/env bash
+printf 'partial\trow\n'
+echo "injected samtools failure" >&2
+exit 1
+STUB
+rm -f "$SB/results/bwamem3/alignments/samtools_stats/S1.idxstats" "$SB/S1.idxstats"
+if ! ( cd "$SB" && PATH="$SB/stubs:$PATH" bash "$TMPDIR_TEST/a7-idxstats-b3-mut.sh" ) \
+    > "$TMPDIR_TEST/a7-idxstats-b3-mut.log" 2>&1; then
+    cat "$TMPDIR_TEST/a7-idxstats-b3-mut.log" >&2
+    fail "mutation self-test: the bare samtools_idxstats_bwamem3 unexpectedly failed"
+fi
+grep -q '^partial	row$' "$SB/results/bwamem3/alignments/samtools_stats/S1.idxstats" \
+    || fail "mutation self-test: the bare idxstats command did not publish partial output (test would not catch it)"
+
 # dupblaster: a failed tool writing partial files must fail (trailing rm no
 # longer masks the status)
 make_variant .phase3-audit-bwamem3.oxoflow aligner=bwamem3
@@ -1677,8 +2091,9 @@ for s in S1 S2; do
 done
 [ ! -e "$SB/S1.markdup.sorted.bam" ] && [ ! -e "$SB/S2.markdup.sorted.bam" ] \
     || fail "methyldackel_extract left fixed staging symlinks in the shared cwd"
-[ -n "$(find "$SB/tmp" -mindepth 1 -print -quit)" ] \
-    && fail "methyldackel_extract leaked its per-sample scratch dir" || true
+if [ -n "$(find "$SB/tmp" -mindepth 1 -print -quit)" ]; then
+    fail "methyldackel_extract leaked its per-sample scratch dir"
+fi
 grep -q 'METHYL_OK=S1' "$SB/s1.log" && grep -q 'METHYL_OK=S2' "$SB/s2.log" \
     || fail "methyldackel_extract did not run both concurrent samples in their own scratch"
 
@@ -2037,6 +2452,53 @@ if ( cd "$SB" && PATH="$SB/stubs:$PATH" STUB_LOG="$SB/calls.log" STUB_FAIL=1 \
     fail "qualimap_bamqc masked a qualimap failure"
 fi
 
+# MultiQC staging/cleanup is fail-closed: success clears stale data; failed
+# multiqc or staging ln aborts the rule with a clear error.
+expanded_instance multiqc multiqc main.oxoflow "$TMPDIR_TEST/a8-multiqc.sh"
+SB="$TMPDIR_TEST/a8-multiqc-sb"
+mkdir -p "$SB/results/multiqc/bismark/multiqc_data" "$SB/stubs"
+printf 'stale\n' > "$SB/results/multiqc/bismark/multiqc_data/stale.txt"
+printf 'stale\n' > "$SB/results/multiqc/bismark/multiqc_report.html"
+make_stub "$SB/stubs/multiqc" <<'STUB'
+#!/usr/bin/env bash
+printf 'multiqc %s\n' "$*" >> "$STUB_LOG"
+outdir=""; args=("$@")
+for ((i = 0; i < ${#args[@]}; i++)); do
+    [ "${args[$i]}" = "--outdir" ] && outdir=${args[$((i + 1))]}
+done
+if [ "${STUB_FAIL:-0}" = 1 ]; then echo "injected multiqc failure" >&2; exit 1; fi
+mkdir -p "$outdir/multiqc_data"
+printf '<html>report</html>\n' > "$outdir/multiqc_report.html"
+printf 'log\n' > "$outdir/multiqc_data/multiqc.log"
+STUB
+( cd "$SB" && PATH="$SB/stubs:$PATH" STUB_LOG="$SB/calls.log" STUB_FAIL=0 \
+    bash "$TMPDIR_TEST/a8-multiqc.sh" ) > "$TMPDIR_TEST/a8-multiqc.log" 2>&1 \
+    || { cat "$TMPDIR_TEST/a8-multiqc.log" >&2; fail "multiqc shell failed"; }
+[ ! -e "$SB/results/multiqc/bismark/multiqc_data/stale.txt" ] \
+    || fail "multiqc kept a stale multiqc_data file"
+[ -f "$SB/results/multiqc/bismark/multiqc_report.html" ] \
+    && [ -f "$SB/results/multiqc/bismark/multiqc_data/multiqc.log" ] \
+    || fail "multiqc did not publish its report/data"
+grep -q '^multiqc ' "$SB/calls.log" || fail "multiqc was not invoked"
+printf 'stale\n' > "$SB/results/multiqc/bismark/multiqc_report.html"
+if ( cd "$SB" && PATH="$SB/stubs:$PATH" STUB_LOG="$SB/calls.log" STUB_FAIL=1 \
+    bash "$TMPDIR_TEST/a8-multiqc.sh" ) > "$TMPDIR_TEST/a8-multiqc-fail.log" 2>&1; then
+    fail "multiqc masked a multiqc failure"
+fi
+grep -q 'error: multiqc failed' "$TMPDIR_TEST/a8-multiqc-fail.log" \
+    || fail "multiqc failure error lacks detail"
+make_stub "$SB/stubs/ln" <<'STUB'
+#!/usr/bin/env bash
+echo "injected ln failure" >&2
+exit 1
+STUB
+if ( cd "$SB" && PATH="$SB/stubs:$PATH" STUB_LOG="$SB/calls.log" STUB_FAIL=0 \
+    bash "$TMPDIR_TEST/a8-multiqc.sh" ) > "$TMPDIR_TEST/a8-multiqc-ln.log" 2>&1; then
+    fail "multiqc masked an input staging ln failure"
+fi
+grep -q 'could not stage input' "$TMPDIR_TEST/a8-multiqc-ln.log" \
+    || fail "multiqc staging failure error lacks detail"
+
 echo "==> static sweep: env pins, container-free workflow, CI pin, dir cleanup idioms"
 AUDIT_TMPDIR="$TMPDIR_TEST" python3 - <<'PY' || fail "static env/container/CI sweep failed"
 import os, re, subprocess, sys, tempfile, pathlib
@@ -2107,6 +2569,54 @@ for name in dir_rules:
     cleared = ('rm -rf -- ./*' in sh) or ('rm -rf multiqc_data' in sh) or bool(re.search(r'rm -rf \{sample\}', sh))
     check(cleared, f"{name}: declared directory output is not cleared before publishing")
 check(bool(dir_rules), "no declared directory outputs found")
+
+# B1: all six samtools flagstat/stats/idxstats rules (bwameth/bwamem and
+# bwa-mem3) must guard tool failure, reject empty redirected output, and
+# check the publishing mv.
+samtools_family = [
+    "samtools_flagstat", "samtools_stats", "samtools_idxstats",
+    "samtools_flagstat_bwamem3", "samtools_stats_bwamem3",
+    "samtools_idxstats_bwamem3",
+]
+for name in samtools_family:
+    sh = shells.get(name, '')
+    check("if ! samtools" in sh, f"{name}: samtools invocation is not guarded")
+    check('|| { echo "error: could not publish' in sh, f"{name}: publication mv is not guarded")
+    check(re.search(r'\[ -s \{sample\}\.[A-Za-z]+ \] \|\|', sh) is not None,
+          f"{name}: empty redirected output is not rejected")
+
+# B2: methylation_summary must stage exact per-sample filtered files, never
+# glob the shared coverage/bedGraph directories, and depend on the filter rules.
+ms_block = next((b for b in blocks if re.search(r'(?m)^name = "methylation_summary"', b)), '')
+ms_sh = shells.get("methylation_summary", '')
+check("*.targeted.cov" not in ms_sh, "methylation_summary still globs shared .targeted.cov files")
+check("*.targeted.bedGraph" not in ms_sh, "methylation_summary still globs shared .targeted.bedGraph files")
+for exact in (
+    "{sample}_1_val_1_bismark_bt2_pe.deduplicated.bismark.cov.targeted.cov",
+    "{sample}.markdup.sorted_CpG.targeted.bedGraph",
+    "{sample}.markdup.sorted_${ctx}.targeted.bedGraph",
+    "{sample}.targeted.bed",
+):
+    check(exact in ms_sh, f"methylation_summary missing exact targeted path {exact}")
+check("for ctx in CHG CHH; do" in ms_sh,
+      "methylation_summary does not iterate the CHG/CHH targeted bedGraphs")
+check('if [ "{config.all_contexts}" = "true" ]; then' in ms_sh,
+      "methylation_summary does not gate targeted CHG/CHH on all_contexts")
+for dep in ("filter_cov_targets", "bedtools_intersect_bwameth",
+            "bedtools_intersect_bwameth_chg", "bedtools_intersect_bwameth_chh",
+            "bedtools_intersect_rastair", "bedtools_intersect_rastair2"):
+    check(dep in ms_block, f"methylation_summary does not depend on {dep}")
+
+# B4: samtools_faidx must be strict, decompress to a temp file, validate both
+# gzip status and non-empty output, and guard samtools/faidx failures.
+faidx = shells.get("samtools_faidx", '')
+check(faidx.lstrip().startswith("set -euo pipefail"), "samtools_faidx shell is not strict")
+check("if ! gzip -cd -- \"$fasta\" > \"$tmp\"; then" in faidx,
+      "samtools_faidx does not guard gzip decompression into a temp file")
+check("trap 'rm -f \"$tmp\"' EXIT" in faidx, "samtools_faidx does not clean its temp reference")
+check('if [ ! -s "$tmp" ]; then' in faidx, "samtools_faidx does not reject an empty decompressed reference")
+check("if ! samtools faidx refs/FastaRef/reference.fa; then" in faidx,
+      "samtools_faidx does not guard samtools faidx")
 
 ci = (root / ".github/workflows/ci.yml").read_text()
 check("oxo-flow-v0.36.1-x86_64-unknown-linux-gnu.tar.gz" in ci, "CI does not install the versioned v0.36.1 linux asset")

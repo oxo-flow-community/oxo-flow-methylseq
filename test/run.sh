@@ -1455,7 +1455,7 @@ cp -R bin/. "$SB/bin/"
 printf 'chr1\t500\t501\t50\t1\t1\n' | gzip > \
     "$SB/results/bismark/methylation_calls/methylation_coverage/S1_1_val_1_bismark_bt2_pe.deduplicated.bismark.cov.gz"
 printf 'chr1\t500\t501\t50\t1\t1\n' > \
-    "$SB/results/bismark/methylation_calls/methylation_coverage/S1.targeted.cov"
+    "$SB/results/bismark/methylation_calls/methylation_coverage/S1_1_val_1_bismark_bt2_pe.deduplicated.bismark.cov.targeted.cov"
 ( cd "$SB" && bash "$TMPDIR_TEST/reg-l15.sh" ) > "$TMPDIR_TEST/reg-l15.log" 2>&1 \
     || { cat "$TMPDIR_TEST/reg-l15.log" >&2; fail "the single-panel labelled summary failed"; }
 if find "$SB/results/methylation_summary/S1" -name '*My Panel*' | grep -q .; then

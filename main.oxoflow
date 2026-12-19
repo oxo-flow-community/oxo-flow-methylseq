@@ -743,7 +743,12 @@ if [ -n "{config.control_contigs}" ]; then
     # sanitising each control contig; reject names that collide there.
     seen_contig_names=""
     seen_contig_keys=""
-    for contig in $(printf '%s\n' "{config.control_contigs}" | tr ',' ' '); do
+    contig_list="{config.control_contigs}"
+    while [ -n "$contig_list" ]; do
+        case "$contig_list" in
+            *,*) contig="${contig_list%%,*}"; contig_list="${contig_list#*,}" ;;
+            *)   contig="$contig_list"; contig_list="" ;;
+        esac
         contig_key=$(sanitize_label "$contig")
         if printf '%s\n' "$seen_contig_keys" | grep -qxF -- "$contig_key"; then
             if ! printf '%s\n' "$seen_contig_names" | grep -qxF -- "$contig"; then
@@ -1128,20 +1133,38 @@ output = [
 description = "Index the reference FASTA with samtools faidx (upstream SAMTOOLS_FAIDX)"
 when = "config.aligner == \"bwameth\" || config.aligner == \"bwamem\" || config.aligner == \"bwamem3\" || config.run_targeted_sequencing || config.run_riker || config.run_methurator || (config.aligner == \"bismark\" && (config.taps || config.illumina_5base))"
 shell = """
+set -euo pipefail
+fasta="{config.fasta}"
 rm -rf refs/FastaRef
-mkdir -p refs/FastaRef
-if [[ {config.fasta} == *.gz ]]; then
-    gzip -cd {config.fasta} > refs/FastaRef/reference.fa
+mkdir -p refs/FastaRef || { echo "error: samtools_faidx: could not create refs/FastaRef" >&2; exit 1; }
+if [[ "$fasta" == *.gz ]]; then
+    # Decompress to a private temp file and publish only after gzip exits 0
+    # and the result is non-empty (corrupt/truncated/empty gzip fails closed).
+    tmp="refs/FastaRef/.reference.fa.tmp.$$"
+    trap 'rm -f "$tmp"' EXIT
+    if ! gzip -cd -- "$fasta" > "$tmp"; then
+        echo "error: samtools_faidx: could not decompress reference $fasta (corrupt or truncated gzip?)" >&2
+        exit 1
+    fi
+    if [ ! -s "$tmp" ]; then
+        echo "error: samtools_faidx: decompressed reference $fasta is empty" >&2
+        exit 1
+    fi
+    mv "$tmp" refs/FastaRef/reference.fa || { echo "error: samtools_faidx: could not publish the decompressed reference" >&2; exit 1; }
+    trap - EXIT
 else
-    case "{config.fasta}" in
-        /*) fasta_abs="{config.fasta}" ;;
-        *)  fasta_abs="$PWD/{config.fasta}" ;;
+    case "$fasta" in
+        /*) fasta_abs="$fasta" ;;
+        *)  fasta_abs="$PWD/$fasta" ;;
     esac
-    ln -sf "$fasta_abs" refs/FastaRef/reference.fa
+    ln -sf "$fasta_abs" refs/FastaRef/reference.fa || { echo "error: samtools_faidx: could not stage the reference symlink" >&2; exit 1; }
 fi
-samtools \\
-    faidx \\
-    refs/FastaRef/reference.fa
+if ! samtools faidx refs/FastaRef/reference.fa; then
+    echo "error: samtools_faidx: samtools faidx failed for $fasta" >&2
+    rm -rf refs/FastaRef
+    exit 1
+fi
+[ -s refs/FastaRef/reference.fa.fai ] || { echo "error: samtools_faidx: samtools faidx produced no reference.fa.fai for $fasta" >&2; rm -rf refs/FastaRef; exit 1; }
 """
 
 [rules.resources]
@@ -3069,12 +3092,19 @@ when = "config.aligner == \"bwamem3\""
 shell = """
 bam="{input[0]}"
 [ ! -f "$bam" ] && bam="{input[1]}"
-samtools \\
+# Note: --threads value represents *additional* CPUs (total = 1 + --threads)
+rm -f {sample}.idxstats
+if ! samtools \\
     idxstats \\
     --threads $(({threads} - 1)) \\
     "$bam" \\
-    > {sample}.idxstats
-mv {sample}.idxstats {output[0]}
+    > {sample}.idxstats; then
+    echo "error: samtools idxstats failed for sample {sample}" >&2
+    rm -f {sample}.idxstats
+    exit 1
+fi
+[ -s {sample}.idxstats ] || { echo "error: samtools idxstats wrote no output for sample {sample}" >&2; exit 1; }
+mv {sample}.idxstats {output[0]} || { echo "error: could not publish the idxstats for sample {sample}" >&2; exit 1; }
 """
 
 [rules.resources]
@@ -5348,10 +5378,10 @@ qualimap \\
     -p non-strand-specific \\
     -outdir {sample} \\
     -nt {threads} || { echo "error: qualimap bamqc failed for sample {sample}" >&2; exit 1; }
-mkdir -p {config.out_dir}/bismark/qualimap/bamqc
+mkdir -p {config.out_dir}/bismark/qualimap/bamqc || { echo "error: qualimap bamqc: could not create the output directory" >&2; exit 1; }
 # Relative deletion: absolute out_dir values would otherwise trigger the
 # engine's dangerous-recursive-deletion guard.
-(cd {config.out_dir}/bismark/qualimap/bamqc && rm -rf {sample})
+(cd {config.out_dir}/bismark/qualimap/bamqc && rm -rf {sample}) || { echo "error: qualimap bamqc: could not clear the stale output directory for sample {sample}" >&2; exit 1; }
 mv {sample} {config.out_dir}/bismark/qualimap/bamqc/{sample} || { echo "error: qualimap wrote no result directory for sample {sample}" >&2; exit 1; }
 """
 
@@ -5390,8 +5420,8 @@ qualimap \\
     -p non-strand-specific \\
     -outdir {sample} \\
     -nt {threads} || { echo "error: qualimap bamqc failed for sample {sample}" >&2; exit 1; }
-mkdir -p {config.out_dir}/{config.aligner}/qualimap/bamqc
-(cd {config.out_dir}/{config.aligner}/qualimap/bamqc && rm -rf {sample})
+mkdir -p {config.out_dir}/{config.aligner}/qualimap/bamqc || { echo "error: qualimap bamqc: could not create the output directory" >&2; exit 1; }
+(cd {config.out_dir}/{config.aligner}/qualimap/bamqc && rm -rf {sample}) || { echo "error: qualimap bamqc: could not clear the stale output directory for sample {sample}" >&2; exit 1; }
 mv {sample} {config.out_dir}/{config.aligner}/qualimap/bamqc/{sample} || { echo "error: qualimap wrote no result directory for sample {sample}" >&2; exit 1; }
 """
 
@@ -5499,8 +5529,8 @@ qualimap \\
     -p non-strand-specific \\
     -outdir {sample} \\
     -nt {threads} || { echo "error: qualimap bamqc failed for sample {sample}" >&2; exit 1; }
-mkdir -p {config.out_dir}/bwamem3/qualimap/bamqc
-(cd {config.out_dir}/bwamem3/qualimap/bamqc && rm -rf {sample})
+mkdir -p {config.out_dir}/bwamem3/qualimap/bamqc || { echo "error: qualimap bamqc: could not create the output directory" >&2; exit 1; }
+(cd {config.out_dir}/bwamem3/qualimap/bamqc && rm -rf {sample}) || { echo "error: qualimap bamqc: could not clear the stale output directory for sample {sample}" >&2; exit 1; }
 mv {sample} {config.out_dir}/bwamem3/qualimap/bamqc/{sample} || { echo "error: qualimap wrote no result directory for sample {sample}" >&2; exit 1; }
 """
 
@@ -6759,7 +6789,7 @@ optional = "any"
 output = ["{config.out_dir}/methylation_summary/{sample}/"]
 description = "Summarise the methylation calls for MultiQC (General Statistics, beta distribution, per-contig tables)"
 when = "(config.run_methylation_summary || config.control_contigs != \"\" || config.control_fasta != \"\") && !(config.taps_caller == \"rastair2\" && (config.taps || config.illumina_5base || config.aligner == \"bwamem\") && !(config.aligner == \"bismark\" && (config.taps || config.illumina_5base))) && !((config.aligner == \"bismark\" || config.aligner == \"bismark_hisat\") && config.nomeseq)"
-depends_on = ["config_guard", "control_contigs_check"]
+depends_on = ["config_guard", "control_contigs_check", "filter_cov_targets", "bedtools_intersect_bwameth", "bedtools_intersect_bwameth_chg", "bedtools_intersect_bwameth_chh", "bedtools_intersect_rastair", "bedtools_intersect_rastair2"]
 shell = """
 set -euo pipefail
 root=$PWD
@@ -6893,7 +6923,10 @@ if [ -z "$(find "$SCRATCH" -maxdepth 1 -type f -name '*_mqc.tsv' -print -quit)" 
 fi
 # Single-panel targeted summary (upstream METHYLATION_SUMMARY_TARGETS with
 # one BED: -l <bed basename> over the filtered calls). Multi-panel runs get
-# theirs from targeted_panels_methylation_summary.
+# theirs from targeted_panels_methylation_summary. Stage only this sample's
+# exact filtered file(s): globbing the shared coverage/bedGraph directories
+# would mix in other samples' files (contaminating the value) or let another
+# sample's file mask a missing file for this sample.
 if [ "{config.run_targeted_sequencing}" = "true" ] && [ -n "{config.target_regions_file}" ]; then
     label=$(basename "{config.target_regions_file}")
     label=${label%.gz}
@@ -6902,37 +6935,52 @@ if [ "{config.run_targeted_sequencing}" = "true" ] && [ -n "{config.target_regio
     mkdir -p "$SCRATCH/panel_calls"
     panel_files=""
     if [ "{config.aligner}" = "bismark" ] || [ "{config.aligner}" = "bismark_hisat" ]; then
-        for f in {config.out_dir}/bismark/methylation_calls/methylation_coverage/*.targeted.cov; do
-            if [ -f "$f" ]; then
-                cp "$f" "$SCRATCH/panel_calls/" || { echo "error: methylation_summary: could not copy panel coverage $f" >&2; exit 1; }
-                panel_files="$panel_files panel_calls/$(basename "$f")"
-            fi
-        done
+        panel_src="{config.out_dir}/bismark/methylation_calls/methylation_coverage/{sample}_1_val_1_bismark_bt2_pe.deduplicated.bismark.cov.targeted.cov"
+        if [ ! -f "$panel_src" ]; then
+            echo "error: methylation_summary: run_targeted_sequencing is enabled but sample {sample} has no targeted Bismark coverage file ($panel_src)" >&2
+            exit 1
+        fi
+        cp "$panel_src" "$SCRATCH/panel_calls/" || { echo "error: methylation_summary: could not copy panel coverage $panel_src for sample {sample}" >&2; exit 1; }
+        panel_files="panel_calls/$(basename "$panel_src")"
     elif [ "$taps_route" = true ]; then
         if [ "{config.taps_caller}" = "rastair2" ]; then
-            f={config.out_dir}/rastair2/call/{sample}.targeted.bed
+            panel_src={config.out_dir}/rastair2/call/{sample}.targeted.bed
         else
-            f={config.out_dir}/rastair/call/{sample}.targeted.bed
+            panel_src={config.out_dir}/rastair/call/{sample}.targeted.bed
         fi
-        if [ -f "$f" ]; then
-            cp "$f" "$SCRATCH/panel_calls/" || { echo "error: methylation_summary: could not copy panel calls $f" >&2; exit 1; }
-            panel_files="panel_calls/$(basename "$f")"
+        if [ ! -f "$panel_src" ]; then
+            echo "error: methylation_summary: run_targeted_sequencing is enabled but sample {sample} has no targeted rastair call file ($panel_src)" >&2
+            exit 1
         fi
+        cp "$panel_src" "$SCRATCH/panel_calls/" || { echo "error: methylation_summary: could not copy panel calls $panel_src for sample {sample}" >&2; exit 1; }
+        panel_files="panel_calls/$(basename "$panel_src")"
     else
-        for f in {config.out_dir}/methyldackel/*.targeted.bedGraph; do
-            if [ -f "$f" ]; then
-                cp "$f" "$SCRATCH/panel_calls/" || { echo "error: methylation_summary: could not copy panel bedGraph $f" >&2; exit 1; }
-                panel_files="$panel_files panel_calls/$(basename "$f")"
-            fi
-        done
+        panel_src="{config.out_dir}/methyldackel/{sample}.markdup.sorted_CpG.targeted.bedGraph"
+        if [ ! -f "$panel_src" ]; then
+            echo "error: methylation_summary: run_targeted_sequencing is enabled but sample {sample} has no targeted MethylDackel CpG bedGraph ($panel_src)" >&2
+            exit 1
+        fi
+        cp "$panel_src" "$SCRATCH/panel_calls/" || { echo "error: methylation_summary: could not copy panel bedGraph $panel_src for sample {sample}" >&2; exit 1; }
+        panel_files="panel_calls/$(basename "$panel_src")"
+        if [ "{config.all_contexts}" = "true" ]; then
+            for ctx in CHG CHH; do
+                panel_src="{config.out_dir}/methyldackel/{sample}.markdup.sorted_${ctx}.targeted.bedGraph"
+                if [ ! -f "$panel_src" ]; then
+                    echo "error: methylation_summary: run_targeted_sequencing with all_contexts = true requires the targeted $ctx bedGraph for sample {sample} ($panel_src)" >&2
+                    exit 1
+                fi
+                cp "$panel_src" "$SCRATCH/panel_calls/" || { echo "error: methylation_summary: could not copy panel bedGraph $panel_src for sample {sample}" >&2; exit 1; }
+                panel_files="$panel_files panel_calls/$(basename "$panel_src")"
+            done
+        fi
     fi
     if [ -z "$panel_files" ]; then
-        echo "warning: run_targeted_sequencing: no filtered calls for panel $label, so sample {sample} gets no per-panel methylation summary for it." >&2
-    else
-        if [ -n "${OXO_TEST_SUMMARY_SLEEP:-}" ]; then sleep "$OXO_TEST_SUMMARY_SLEEP"; fi
-        # shellcheck disable=SC2086
-        ( cd "$SCRATCH" && "$root/bin/methylation_summary.sh" $args -l "$label" -H -- {sample} $panel_files )
+        echo "error: methylation_summary: run_targeted_sequencing is enabled but no panel calls were staged for sample {sample}" >&2
+        exit 1
     fi
+    if [ -n "${OXO_TEST_SUMMARY_SLEEP:-}" ]; then sleep "$OXO_TEST_SUMMARY_SLEEP"; fi
+    # shellcheck disable=SC2086
+    ( cd "$SCRATCH" && "$root/bin/methylation_summary.sh" $args -l "$label" -H -- {sample} $panel_files )
 fi
 "$root/bin/collect_mqc_outputs.sh" "$out" "$SCRATCH"
 """
@@ -8588,7 +8636,7 @@ shell = """
 SCRATCH=$(mktemp -d "${TMPDIR:-/tmp}/multiqc.XXXXXX") || exit 1
 trap 'rm -rf "$SCRATCH"' EXIT
 WORK="$SCRATCH/multiqc_work"
-mkdir -p "$WORK"
+mkdir -p "$WORK" || { echo "error: multiqc: could not create the staging directory" >&2; exit 1; }
 # Absolute symlink targets: multiqc only scans the staging directory
 case "{config.out_dir}" in
     /*) out_dir_abs="{config.out_dir}" ;;
@@ -8596,25 +8644,25 @@ case "{config.out_dir}" in
 esac
 for f in {input}; do
     case "$f" in
-        /*) ln -sf "$f" "$WORK"/ ;;
-        *)  ln -sf "$PWD/$f" "$WORK"/ ;;
+        /*) ln -sf "$f" "$WORK"/ || { echo "error: multiqc: could not stage input $f" >&2; exit 1; } ;;
+        *)  ln -sf "$PWD/$f" "$WORK"/ || { echo "error: multiqc: could not stage input $PWD/$f" >&2; exit 1; } ;;
     esac
 done
 # Conditional branch extras (upstream mixes these into MultiQC only when
 # their branches ran): qualimap results, preseq logs, HS metrics
 if [ "{config.run_qualimap}" = "true" ]; then
     for s in $(echo {config.samples_list} | tr ',' ' '); do
-        [ -d "{config.out_dir}/bismark/qualimap/bamqc/$s" ] && ln -sf "$out_dir_abs/bismark/qualimap/bamqc/$s" "$WORK"/
+        if [ -d "{config.out_dir}/bismark/qualimap/bamqc/$s" ]; then ln -sf "$out_dir_abs/bismark/qualimap/bamqc/$s" "$WORK"/ || { echo "error: multiqc: could not stage an optional input into the staging directory" >&2; exit 1; }; fi
     done
 fi
 if [ "{config.run_preseq}" = "true" ]; then
     for s in $(echo {config.samples_list} | tr ',' ' '); do
-        [ -f "{config.out_dir}/bismark/preseq/log/$s.command.log" ] && ln -sf "$out_dir_abs/bismark/preseq/log/$s.command.log" "$WORK"/
+        if [ -f "{config.out_dir}/bismark/preseq/log/$s.command.log" ]; then ln -sf "$out_dir_abs/bismark/preseq/log/$s.command.log" "$WORK"/ || { echo "error: multiqc: could not stage an optional input into the staging directory" >&2; exit 1; }; fi
     done
 fi
 if [ "{config.run_targeted_sequencing}" = "true" ] && [ "{config.collecthsmetrics}" = "true" ]; then
     for s in $(echo {config.samples_list} | tr ',' ' '); do
-        [ -f "{config.out_dir}/enrichment_metrics/$s.CollectHsMetrics.coverage_metrics" ] && ln -sf "$out_dir_abs/enrichment_metrics/$s.CollectHsMetrics.coverage_metrics" "$WORK"/
+        if [ -f "{config.out_dir}/enrichment_metrics/$s.CollectHsMetrics.coverage_metrics" ]; then ln -sf "$out_dir_abs/enrichment_metrics/$s.CollectHsMetrics.coverage_metrics" "$WORK"/ || { echo "error: multiqc: could not stage an optional input into the staging directory" >&2; exit 1; }; fi
     done
 fi
 # ------------------------------------------------------- Phase 3 extras
@@ -8633,7 +8681,7 @@ if [ "{config.with_umi}" = "true" ] && [ "{config.skip_deduplication}" != "true"
                 }
             ' "$f"
         done
-    } > "$WORK"/fgumi_dedup_mqc.tsv
+    } > "$WORK"/fgumi_dedup_mqc.tsv || { echo "error: multiqc: could not write custom content table" >&2; exit 1; }
 fi
 # Bismark alignment mode table (combined CT+GA index or per strand)
 if [ "{config.aligner}" = "bismark" ] || [ "{config.aligner}" = "bismark_hisat" ]; then
@@ -8649,27 +8697,27 @@ if [ "{config.aligner}" = "bismark" ] || [ "{config.aligner}" = "bismark_hisat" 
                 grep -q 'Combined-index mode' "$report" && mode="combined index"
                 printf '%s\\t%s\\n' "$s" "$mode"
             done
-        } > "$WORK"/bismark_alignment_mode_mqc.tsv
+        } > "$WORK"/bismark_alignment_mode_mqc.tsv || { echo "error: multiqc: could not write custom content table" >&2; exit 1; }
     fi
 fi
 # General methylation summary tables (per sample, written by
 # methylation_summary with their own custom-content headers)
 if { [ "{config.run_methylation_summary}" = "true" ] || [ "{config.control_contigs}" != "" ] || [ "{config.control_fasta}" != "" ]; }; then
     for s in $(echo {config.samples_list} | tr ',' ' '); do
-        [ -d "{config.out_dir}/methylation_summary/$s" ] && ln -sf "$out_dir_abs/methylation_summary/$s" "$WORK/methylation_summary_$s"
+        if [ -d "{config.out_dir}/methylation_summary/$s" ]; then ln -sf "$out_dir_abs/methylation_summary/$s" "$WORK/methylation_summary_$s" || { echo "error: multiqc: could not stage an optional input into the staging directory" >&2; exit 1; }; fi
     done
 fi
 # methylsieve whole-BAM and region tables
 if [ "{config.run_methylsieve}" = "true" ]; then
     for s in $(echo {config.samples_list} | tr ',' ' '); do
-        [ -d "{config.out_dir}/methylsieve/$s" ] && ln -sf "$out_dir_abs/methylsieve/$s" "$WORK/methylsieve_$s"
-        [ -d "{config.out_dir}/methylsieve/regions/$s" ] && ln -sf "$out_dir_abs/methylsieve/regions/$s" "$WORK/methylsieve_regions_$s"
+        if [ -d "{config.out_dir}/methylsieve/$s" ]; then ln -sf "$out_dir_abs/methylsieve/$s" "$WORK/methylsieve_$s" || { echo "error: multiqc: could not stage an optional input into the staging directory" >&2; exit 1; }; fi
+        if [ -d "{config.out_dir}/methylsieve/regions/$s" ]; then ln -sf "$out_dir_abs/methylsieve/regions/$s" "$WORK/methylsieve_regions_$s" || { echo "error: multiqc: could not stage an optional input into the staging directory" >&2; exit 1; }; fi
     done
 fi
 # riker txt tables (MultiQC 1.35 parses them natively)
 if [ "{config.run_riker}" = "true" ]; then
     for f in {config.out_dir}/riker/*.txt; do
-        [ -f "$f" ] && ln -sf "$out_dir_abs/riker/$(basename "$f")" "$WORK"/
+        if [ -f "$f" ]; then ln -sf "$out_dir_abs/riker/$(basename "$f")" "$WORK"/ || { echo "error: multiqc: could not stage an optional input into the staging directory" >&2; exit 1; }; fi
     done
 fi
 # methurator custom content: a compact table from each summary YAML (upstream
@@ -8688,7 +8736,7 @@ if [ "{config.run_methurator}" = "true" ]; then
                 /^ *data:/ { if (cov != "") printf "%s @%sx\\t%s\\t%s\\t%s\\n", s, cov, cov, reads, asym; cov = "" }
             ' "$yml"
         done
-    } > "$WORK"/methurator_mqc.tsv
+    } > "$WORK"/methurator_mqc.tsv || { echo "error: multiqc: could not write custom content table" >&2; exit 1; }
 fi
 # Multi-panel targeted sequencing: per-panel HsMetrics directories + the
 # generated per-panel MultiQC config, and per-panel methylation summaries
@@ -8697,16 +8745,16 @@ if [ "{config.run_targeted_sequencing}" = "true" ] && [ -n "{config.target_panel
     if [ "{config.collecthsmetrics}" = "true" ] && [ -f "{config.out_dir}/targeted/panels/multiqc_config_target_panels.yml" ]; then
         panels_config="--config {config.out_dir}/targeted/panels/multiqc_config_target_panels.yml"
         for s in $(echo {config.samples_list} | tr ',' ' '); do
-            [ -d "{config.out_dir}/targeted/panels/enrichment_metrics/$s" ] && ln -sf "$out_dir_abs/targeted/panels/enrichment_metrics/$s" "$WORK/panels_hsmetrics_$s"
+            if [ -d "{config.out_dir}/targeted/panels/enrichment_metrics/$s" ]; then ln -sf "$out_dir_abs/targeted/panels/enrichment_metrics/$s" "$WORK/panels_hsmetrics_$s" || { echo "error: multiqc: could not stage an optional input into the staging directory" >&2; exit 1; }; fi
         done
     fi
     for s in $(echo {config.samples_list} | tr ',' ' '); do
-        [ -d "{config.out_dir}/targeted/panels/methylation_summary/$s" ] && ln -sf "$out_dir_abs/targeted/panels/methylation_summary/$s" "$WORK/panels_summary_$s"
+        if [ -d "{config.out_dir}/targeted/panels/methylation_summary/$s" ]; then ln -sf "$out_dir_abs/targeted/panels/methylation_summary/$s" "$WORK/panels_summary_$s" || { echo "error: multiqc: could not stage an optional input into the staging directory" >&2; exit 1; }; fi
     done
 fi
 if [ "{config.run_targeted_sequencing}" = "true" ]; then
     for s in $(echo {config.samples_list} | tr ',' ' '); do
-        [ -d "{config.out_dir}/targeted/panel_summary/$s" ] && ln -sf "$out_dir_abs/targeted/panel_summary/$s" "$WORK/panel_summary_$s"
+        if [ -d "{config.out_dir}/targeted/panel_summary/$s" ]; then ln -sf "$out_dir_abs/targeted/panel_summary/$s" "$WORK/panel_summary_$s" || { echo "error: multiqc: could not stage an optional input into the staging directory" >&2; exit 1; }; fi
     done
 fi
 args=""
@@ -8724,11 +8772,11 @@ multiqc \\
     $cfg \\
     $panels_config \\
     "$WORK"/ || { echo "error: multiqc failed" >&2; exit 1; }
-mkdir -p {config.out_dir}/multiqc/{config.aligner}
+mkdir -p {config.out_dir}/multiqc/{config.aligner} || { echo "error: multiqc: could not create the output directory" >&2; exit 1; }
 # Relative deletion: absolute out_dir values would otherwise trigger the
 # engine's dangerous-recursive-deletion guard.
-(cd {config.out_dir}/multiqc/{config.aligner} && rm -rf multiqc_data)
-rm -f {config.out_dir}/multiqc/{config.aligner}/multiqc_report.html
+(cd {config.out_dir}/multiqc/{config.aligner} && rm -rf multiqc_data) || { echo "error: multiqc: could not clear the stale multiqc_data directory" >&2; exit 1; }
+rm -f {config.out_dir}/multiqc/{config.aligner}/multiqc_report.html || { echo "error: multiqc: could not remove the stale report" >&2; exit 1; }
 mv "$SCRATCH/multiqc_report.html" {output[0]} || { echo "error: multiqc wrote no HTML report" >&2; exit 1; }
 mv "$SCRATCH/multiqc_data" {output[1]} || { echo "error: multiqc wrote no multiqc_data directory" >&2; exit 1; }
 """
@@ -8781,7 +8829,7 @@ shell = """
 SCRATCH=$(mktemp -d "${TMPDIR:-/tmp}/multiqc_bwameth.XXXXXX") || exit 1
 trap 'rm -rf "$SCRATCH"' EXIT
 WORK="$SCRATCH/multiqc_work"
-mkdir -p "$WORK"
+mkdir -p "$WORK" || { echo "error: multiqc: could not create the staging directory" >&2; exit 1; }
 # Absolute symlink targets: multiqc only scans the staging directory
 case "{config.out_dir}" in
     /*) out_dir_abs="{config.out_dir}" ;;
@@ -8789,8 +8837,8 @@ case "{config.out_dir}" in
 esac
 for f in {input}; do
     case "$f" in
-        /*) ln -sf "$f" "$WORK"/ ;;
-        *)  ln -sf "$PWD/$f" "$WORK"/ ;;
+        /*) ln -sf "$f" "$WORK"/ || { echo "error: multiqc: could not stage input $f" >&2; exit 1; } ;;
+        *)  ln -sf "$PWD/$f" "$WORK"/ || { echo "error: multiqc: could not stage input $PWD/$f" >&2; exit 1; } ;;
     esac
 done
 # Conditional extras: picard metrics, qualimap results, preseq logs, HS
@@ -8798,29 +8846,29 @@ done
 # the methyldackel outputs are not fed to MultiQC, exactly like upstream)
 if [ "{config.skip_deduplication}" != "true" ] && [ "{config.rrbs}" != "true" ]; then
     for s in $(echo {config.samples_list} | tr ',' ' '); do
-        [ -f "{config.out_dir}/bwameth/deduplicated/picard_metrics/$s.markdup.sorted.metrics.txt" ] && ln -sf "$out_dir_abs/bwameth/deduplicated/picard_metrics/$s.markdup.sorted.metrics.txt" "$WORK"/
+        if [ -f "{config.out_dir}/bwameth/deduplicated/picard_metrics/$s.markdup.sorted.metrics.txt" ]; then ln -sf "$out_dir_abs/bwameth/deduplicated/picard_metrics/$s.markdup.sorted.metrics.txt" "$WORK"/ || { echo "error: multiqc: could not stage an optional input into the staging directory" >&2; exit 1; }; fi
     done
 fi
 if [ "{config.run_qualimap}" = "true" ]; then
     for s in $(echo {config.samples_list} | tr ',' ' '); do
-        [ -d "{config.out_dir}/bwameth/qualimap/bamqc/$s" ] && ln -sf "$out_dir_abs/bwameth/qualimap/bamqc/$s" "$WORK"/
+        if [ -d "{config.out_dir}/bwameth/qualimap/bamqc/$s" ]; then ln -sf "$out_dir_abs/bwameth/qualimap/bamqc/$s" "$WORK"/ || { echo "error: multiqc: could not stage an optional input into the staging directory" >&2; exit 1; }; fi
     done
 fi
 if [ "{config.run_preseq}" = "true" ]; then
     for s in $(echo {config.samples_list} | tr ',' ' '); do
-        [ -f "{config.out_dir}/bwameth/preseq/log/$s.command.log" ] && ln -sf "$out_dir_abs/bwameth/preseq/log/$s.command.log" "$WORK"/
+        if [ -f "{config.out_dir}/bwameth/preseq/log/$s.command.log" ]; then ln -sf "$out_dir_abs/bwameth/preseq/log/$s.command.log" "$WORK"/ || { echo "error: multiqc: could not stage an optional input into the staging directory" >&2; exit 1; }; fi
     done
 fi
 if [ "{config.run_targeted_sequencing}" = "true" ] && [ "{config.collecthsmetrics}" = "true" ]; then
     for s in $(echo {config.samples_list} | tr ',' ' '); do
-        [ -f "{config.out_dir}/enrichment_metrics/$s.CollectHsMetrics.coverage_metrics" ] && ln -sf "$out_dir_abs/enrichment_metrics/$s.CollectHsMetrics.coverage_metrics" "$WORK"/
+        if [ -f "{config.out_dir}/enrichment_metrics/$s.CollectHsMetrics.coverage_metrics" ]; then ln -sf "$out_dir_abs/enrichment_metrics/$s.CollectHsMetrics.coverage_metrics" "$WORK"/ || { echo "error: multiqc: could not stage an optional input into the staging directory" >&2; exit 1; }; fi
     done
 fi
 # rastair 2 outputs: bcftools stats and the per-sample summary directory
 if [ "{config.taps_caller}" = "rastair2" ] && { [ "{config.taps}" = "true" ] || [ "{config.illumina_5base}" = "true" ]; }; then
     for s in $(echo {config.samples_list} | tr ',' ' '); do
-        [ -f "{config.out_dir}/rastair2/bcftools_stats/$s.bcftools_stats.txt" ] && ln -sf "$out_dir_abs/rastair2/bcftools_stats/$s.bcftools_stats.txt" "$WORK"/
-        [ -d "{config.out_dir}/rastair2/summary/$s" ] && ln -sf "$out_dir_abs/rastair2/summary/$s" "$WORK"/
+        if [ -f "{config.out_dir}/rastair2/bcftools_stats/$s.bcftools_stats.txt" ]; then ln -sf "$out_dir_abs/rastair2/bcftools_stats/$s.bcftools_stats.txt" "$WORK"/ || { echo "error: multiqc: could not stage an optional input into the staging directory" >&2; exit 1; }; fi
+        if [ -d "{config.out_dir}/rastair2/summary/$s" ]; then ln -sf "$out_dir_abs/rastair2/summary/$s" "$WORK"/ || { echo "error: multiqc: could not stage an optional input into the staging directory" >&2; exit 1; }; fi
     done
 fi
 # ------------------------------------------------------- Phase 3 extras
@@ -8839,7 +8887,7 @@ if [ "{config.with_umi}" = "true" ] && [ "{config.skip_deduplication}" != "true"
                 }
             ' "$f"
         done
-    } > "$WORK"/fgumi_dedup_mqc.tsv
+    } > "$WORK"/fgumi_dedup_mqc.tsv || { echo "error: multiqc: could not write custom content table" >&2; exit 1; }
 fi
 # Bismark alignment mode table (combined CT+GA index or per strand)
 if [ "{config.aligner}" = "bismark" ] || [ "{config.aligner}" = "bismark_hisat" ]; then
@@ -8855,27 +8903,27 @@ if [ "{config.aligner}" = "bismark" ] || [ "{config.aligner}" = "bismark_hisat" 
                 grep -q 'Combined-index mode' "$report" && mode="combined index"
                 printf '%s\\t%s\\n' "$s" "$mode"
             done
-        } > "$WORK"/bismark_alignment_mode_mqc.tsv
+        } > "$WORK"/bismark_alignment_mode_mqc.tsv || { echo "error: multiqc: could not write custom content table" >&2; exit 1; }
     fi
 fi
 # General methylation summary tables (per sample, written by
 # methylation_summary with their own custom-content headers)
 if { [ "{config.run_methylation_summary}" = "true" ] || [ "{config.control_contigs}" != "" ] || [ "{config.control_fasta}" != "" ]; }; then
     for s in $(echo {config.samples_list} | tr ',' ' '); do
-        [ -d "{config.out_dir}/methylation_summary/$s" ] && ln -sf "$out_dir_abs/methylation_summary/$s" "$WORK/methylation_summary_$s"
+        if [ -d "{config.out_dir}/methylation_summary/$s" ]; then ln -sf "$out_dir_abs/methylation_summary/$s" "$WORK/methylation_summary_$s" || { echo "error: multiqc: could not stage an optional input into the staging directory" >&2; exit 1; }; fi
     done
 fi
 # methylsieve whole-BAM and region tables
 if [ "{config.run_methylsieve}" = "true" ]; then
     for s in $(echo {config.samples_list} | tr ',' ' '); do
-        [ -d "{config.out_dir}/methylsieve/$s" ] && ln -sf "$out_dir_abs/methylsieve/$s" "$WORK/methylsieve_$s"
-        [ -d "{config.out_dir}/methylsieve/regions/$s" ] && ln -sf "$out_dir_abs/methylsieve/regions/$s" "$WORK/methylsieve_regions_$s"
+        if [ -d "{config.out_dir}/methylsieve/$s" ]; then ln -sf "$out_dir_abs/methylsieve/$s" "$WORK/methylsieve_$s" || { echo "error: multiqc: could not stage an optional input into the staging directory" >&2; exit 1; }; fi
+        if [ -d "{config.out_dir}/methylsieve/regions/$s" ]; then ln -sf "$out_dir_abs/methylsieve/regions/$s" "$WORK/methylsieve_regions_$s" || { echo "error: multiqc: could not stage an optional input into the staging directory" >&2; exit 1; }; fi
     done
 fi
 # riker txt tables (MultiQC 1.35 parses them natively)
 if [ "{config.run_riker}" = "true" ]; then
     for f in {config.out_dir}/riker/*.txt; do
-        [ -f "$f" ] && ln -sf "$out_dir_abs/riker/$(basename "$f")" "$WORK"/
+        if [ -f "$f" ]; then ln -sf "$out_dir_abs/riker/$(basename "$f")" "$WORK"/ || { echo "error: multiqc: could not stage an optional input into the staging directory" >&2; exit 1; }; fi
     done
 fi
 # methurator custom content: a compact table from each summary YAML (upstream
@@ -8894,7 +8942,7 @@ if [ "{config.run_methurator}" = "true" ]; then
                 /^ *data:/ { if (cov != "") printf "%s @%sx\\t%s\\t%s\\t%s\\n", s, cov, cov, reads, asym; cov = "" }
             ' "$yml"
         done
-    } > "$WORK"/methurator_mqc.tsv
+    } > "$WORK"/methurator_mqc.tsv || { echo "error: multiqc: could not write custom content table" >&2; exit 1; }
 fi
 # Multi-panel targeted sequencing: per-panel HsMetrics directories + the
 # generated per-panel MultiQC config, and per-panel methylation summaries
@@ -8903,16 +8951,16 @@ if [ "{config.run_targeted_sequencing}" = "true" ] && [ -n "{config.target_panel
     if [ "{config.collecthsmetrics}" = "true" ] && [ -f "{config.out_dir}/targeted/panels/multiqc_config_target_panels.yml" ]; then
         panels_config="--config {config.out_dir}/targeted/panels/multiqc_config_target_panels.yml"
         for s in $(echo {config.samples_list} | tr ',' ' '); do
-            [ -d "{config.out_dir}/targeted/panels/enrichment_metrics/$s" ] && ln -sf "$out_dir_abs/targeted/panels/enrichment_metrics/$s" "$WORK/panels_hsmetrics_$s"
+            if [ -d "{config.out_dir}/targeted/panels/enrichment_metrics/$s" ]; then ln -sf "$out_dir_abs/targeted/panels/enrichment_metrics/$s" "$WORK/panels_hsmetrics_$s" || { echo "error: multiqc: could not stage an optional input into the staging directory" >&2; exit 1; }; fi
         done
     fi
     for s in $(echo {config.samples_list} | tr ',' ' '); do
-        [ -d "{config.out_dir}/targeted/panels/methylation_summary/$s" ] && ln -sf "$out_dir_abs/targeted/panels/methylation_summary/$s" "$WORK/panels_summary_$s"
+        if [ -d "{config.out_dir}/targeted/panels/methylation_summary/$s" ]; then ln -sf "$out_dir_abs/targeted/panels/methylation_summary/$s" "$WORK/panels_summary_$s" || { echo "error: multiqc: could not stage an optional input into the staging directory" >&2; exit 1; }; fi
     done
 fi
 if [ "{config.run_targeted_sequencing}" = "true" ]; then
     for s in $(echo {config.samples_list} | tr ',' ' '); do
-        [ -d "{config.out_dir}/targeted/panel_summary/$s" ] && ln -sf "$out_dir_abs/targeted/panel_summary/$s" "$WORK/panel_summary_$s"
+        if [ -d "{config.out_dir}/targeted/panel_summary/$s" ]; then ln -sf "$out_dir_abs/targeted/panel_summary/$s" "$WORK/panel_summary_$s" || { echo "error: multiqc: could not stage an optional input into the staging directory" >&2; exit 1; }; fi
     done
 fi
 args=""
@@ -8930,11 +8978,11 @@ multiqc \\
     $cfg \\
     $panels_config \\
     "$WORK"/ || { echo "error: multiqc failed" >&2; exit 1; }
-mkdir -p {config.out_dir}/multiqc/{config.aligner}
+mkdir -p {config.out_dir}/multiqc/{config.aligner} || { echo "error: multiqc: could not create the output directory" >&2; exit 1; }
 # Relative deletion: absolute out_dir values would otherwise trigger the
 # engine's dangerous-recursive-deletion guard.
-(cd {config.out_dir}/multiqc/{config.aligner} && rm -rf multiqc_data)
-rm -f {config.out_dir}/multiqc/{config.aligner}/multiqc_report.html
+(cd {config.out_dir}/multiqc/{config.aligner} && rm -rf multiqc_data) || { echo "error: multiqc: could not clear the stale multiqc_data directory" >&2; exit 1; }
+rm -f {config.out_dir}/multiqc/{config.aligner}/multiqc_report.html || { echo "error: multiqc: could not remove the stale report" >&2; exit 1; }
 mv "$SCRATCH/multiqc_report.html" {output[0]} || { echo "error: multiqc wrote no HTML report" >&2; exit 1; }
 mv "$SCRATCH/multiqc_data" {output[1]} || { echo "error: multiqc wrote no multiqc_data directory" >&2; exit 1; }
 """
@@ -8988,7 +9036,7 @@ shell = """
 SCRATCH=$(mktemp -d "${TMPDIR:-/tmp}/multiqc_bwamem.XXXXXX") || exit 1
 trap 'rm -rf "$SCRATCH"' EXIT
 WORK="$SCRATCH/multiqc_work"
-mkdir -p "$WORK"
+mkdir -p "$WORK" || { echo "error: multiqc: could not create the staging directory" >&2; exit 1; }
 # Absolute symlink targets: multiqc only scans the staging directory
 case "{config.out_dir}" in
     /*) out_dir_abs="{config.out_dir}" ;;
@@ -8996,8 +9044,8 @@ case "{config.out_dir}" in
 esac
 for f in {input}; do
     case "$f" in
-        /*) ln -sf "$f" "$WORK"/ ;;
-        *)  ln -sf "$PWD/$f" "$WORK"/ ;;
+        /*) ln -sf "$f" "$WORK"/ || { echo "error: multiqc: could not stage input $f" >&2; exit 1; } ;;
+        *)  ln -sf "$PWD/$f" "$WORK"/ || { echo "error: multiqc: could not stage input $PWD/$f" >&2; exit 1; } ;;
     esac
 done
 # Conditional extras: picard metrics, qualimap results, preseq logs
@@ -9005,29 +9053,29 @@ done
 # rastair outputs are not fed to MultiQC, exactly like upstream)
 if [ "{config.skip_deduplication}" != "true" ]; then
     for s in $(echo {config.samples_list} | tr ',' ' '); do
-        [ -f "{config.out_dir}/bwamem/deduplicated/picard_metrics/$s.markdup.sorted.metrics.txt" ] && ln -sf "$out_dir_abs/bwamem/deduplicated/picard_metrics/$s.markdup.sorted.metrics.txt" "$WORK"/
+        if [ -f "{config.out_dir}/bwamem/deduplicated/picard_metrics/$s.markdup.sorted.metrics.txt" ]; then ln -sf "$out_dir_abs/bwamem/deduplicated/picard_metrics/$s.markdup.sorted.metrics.txt" "$WORK"/ || { echo "error: multiqc: could not stage an optional input into the staging directory" >&2; exit 1; }; fi
     done
 fi
 if [ "{config.run_qualimap}" = "true" ]; then
     for s in $(echo {config.samples_list} | tr ',' ' '); do
-        [ -d "{config.out_dir}/bwamem/qualimap/bamqc/$s" ] && ln -sf "$out_dir_abs/bwamem/qualimap/bamqc/$s" "$WORK"/
+        if [ -d "{config.out_dir}/bwamem/qualimap/bamqc/$s" ]; then ln -sf "$out_dir_abs/bwamem/qualimap/bamqc/$s" "$WORK"/ || { echo "error: multiqc: could not stage an optional input into the staging directory" >&2; exit 1; }; fi
     done
 fi
 if [ "{config.run_preseq}" = "true" ]; then
     for s in $(echo {config.samples_list} | tr ',' ' '); do
-        [ -f "{config.out_dir}/bwamem/preseq/log/$s.command.log" ] && ln -sf "$out_dir_abs/bwamem/preseq/log/$s.command.log" "$WORK"/
+        if [ -f "{config.out_dir}/bwamem/preseq/log/$s.command.log" ]; then ln -sf "$out_dir_abs/bwamem/preseq/log/$s.command.log" "$WORK"/ || { echo "error: multiqc: could not stage an optional input into the staging directory" >&2; exit 1; }; fi
     done
 fi
 if [ "{config.run_targeted_sequencing}" = "true" ] && [ "{config.collecthsmetrics}" = "true" ]; then
     for s in $(echo {config.samples_list} | tr ',' ' '); do
-        [ -f "{config.out_dir}/enrichment_metrics/$s.CollectHsMetrics.coverage_metrics" ] && ln -sf "$out_dir_abs/enrichment_metrics/$s.CollectHsMetrics.coverage_metrics" "$WORK"/
+        if [ -f "{config.out_dir}/enrichment_metrics/$s.CollectHsMetrics.coverage_metrics" ]; then ln -sf "$out_dir_abs/enrichment_metrics/$s.CollectHsMetrics.coverage_metrics" "$WORK"/ || { echo "error: multiqc: could not stage an optional input into the staging directory" >&2; exit 1; }; fi
     done
 fi
 # rastair 2 outputs: bcftools stats and the per-sample summary directory
 if [ "{config.taps_caller}" = "rastair2" ]; then
     for s in $(echo {config.samples_list} | tr ',' ' '); do
-        [ -f "{config.out_dir}/rastair2/bcftools_stats/$s.bcftools_stats.txt" ] && ln -sf "$out_dir_abs/rastair2/bcftools_stats/$s.bcftools_stats.txt" "$WORK"/
-        [ -d "{config.out_dir}/rastair2/summary/$s" ] && ln -sf "$out_dir_abs/rastair2/summary/$s" "$WORK"/
+        if [ -f "{config.out_dir}/rastair2/bcftools_stats/$s.bcftools_stats.txt" ]; then ln -sf "$out_dir_abs/rastair2/bcftools_stats/$s.bcftools_stats.txt" "$WORK"/ || { echo "error: multiqc: could not stage an optional input into the staging directory" >&2; exit 1; }; fi
+        if [ -d "{config.out_dir}/rastair2/summary/$s" ]; then ln -sf "$out_dir_abs/rastair2/summary/$s" "$WORK"/ || { echo "error: multiqc: could not stage an optional input into the staging directory" >&2; exit 1; }; fi
     done
 fi
 # ------------------------------------------------------- Phase 3 extras
@@ -9046,7 +9094,7 @@ if [ "{config.with_umi}" = "true" ] && [ "{config.skip_deduplication}" != "true"
                 }
             ' "$f"
         done
-    } > "$WORK"/fgumi_dedup_mqc.tsv
+    } > "$WORK"/fgumi_dedup_mqc.tsv || { echo "error: multiqc: could not write custom content table" >&2; exit 1; }
 fi
 # Bismark alignment mode table (combined CT+GA index or per strand)
 if [ "{config.aligner}" = "bismark" ] || [ "{config.aligner}" = "bismark_hisat" ]; then
@@ -9062,27 +9110,27 @@ if [ "{config.aligner}" = "bismark" ] || [ "{config.aligner}" = "bismark_hisat" 
                 grep -q 'Combined-index mode' "$report" && mode="combined index"
                 printf '%s\\t%s\\n' "$s" "$mode"
             done
-        } > "$WORK"/bismark_alignment_mode_mqc.tsv
+        } > "$WORK"/bismark_alignment_mode_mqc.tsv || { echo "error: multiqc: could not write custom content table" >&2; exit 1; }
     fi
 fi
 # General methylation summary tables (per sample, written by
 # methylation_summary with their own custom-content headers)
 if { [ "{config.run_methylation_summary}" = "true" ] || [ "{config.control_contigs}" != "" ] || [ "{config.control_fasta}" != "" ]; }; then
     for s in $(echo {config.samples_list} | tr ',' ' '); do
-        [ -d "{config.out_dir}/methylation_summary/$s" ] && ln -sf "$out_dir_abs/methylation_summary/$s" "$WORK/methylation_summary_$s"
+        if [ -d "{config.out_dir}/methylation_summary/$s" ]; then ln -sf "$out_dir_abs/methylation_summary/$s" "$WORK/methylation_summary_$s" || { echo "error: multiqc: could not stage an optional input into the staging directory" >&2; exit 1; }; fi
     done
 fi
 # methylsieve whole-BAM and region tables
 if [ "{config.run_methylsieve}" = "true" ]; then
     for s in $(echo {config.samples_list} | tr ',' ' '); do
-        [ -d "{config.out_dir}/methylsieve/$s" ] && ln -sf "$out_dir_abs/methylsieve/$s" "$WORK/methylsieve_$s"
-        [ -d "{config.out_dir}/methylsieve/regions/$s" ] && ln -sf "$out_dir_abs/methylsieve/regions/$s" "$WORK/methylsieve_regions_$s"
+        if [ -d "{config.out_dir}/methylsieve/$s" ]; then ln -sf "$out_dir_abs/methylsieve/$s" "$WORK/methylsieve_$s" || { echo "error: multiqc: could not stage an optional input into the staging directory" >&2; exit 1; }; fi
+        if [ -d "{config.out_dir}/methylsieve/regions/$s" ]; then ln -sf "$out_dir_abs/methylsieve/regions/$s" "$WORK/methylsieve_regions_$s" || { echo "error: multiqc: could not stage an optional input into the staging directory" >&2; exit 1; }; fi
     done
 fi
 # riker txt tables (MultiQC 1.35 parses them natively)
 if [ "{config.run_riker}" = "true" ]; then
     for f in {config.out_dir}/riker/*.txt; do
-        [ -f "$f" ] && ln -sf "$out_dir_abs/riker/$(basename "$f")" "$WORK"/
+        if [ -f "$f" ]; then ln -sf "$out_dir_abs/riker/$(basename "$f")" "$WORK"/ || { echo "error: multiqc: could not stage an optional input into the staging directory" >&2; exit 1; }; fi
     done
 fi
 # methurator custom content: a compact table from each summary YAML (upstream
@@ -9101,7 +9149,7 @@ if [ "{config.run_methurator}" = "true" ]; then
                 /^ *data:/ { if (cov != "") printf "%s @%sx\\t%s\\t%s\\t%s\\n", s, cov, cov, reads, asym; cov = "" }
             ' "$yml"
         done
-    } > "$WORK"/methurator_mqc.tsv
+    } > "$WORK"/methurator_mqc.tsv || { echo "error: multiqc: could not write custom content table" >&2; exit 1; }
 fi
 # Multi-panel targeted sequencing: per-panel HsMetrics directories + the
 # generated per-panel MultiQC config, and per-panel methylation summaries
@@ -9110,16 +9158,16 @@ if [ "{config.run_targeted_sequencing}" = "true" ] && [ -n "{config.target_panel
     if [ "{config.collecthsmetrics}" = "true" ] && [ -f "{config.out_dir}/targeted/panels/multiqc_config_target_panels.yml" ]; then
         panels_config="--config {config.out_dir}/targeted/panels/multiqc_config_target_panels.yml"
         for s in $(echo {config.samples_list} | tr ',' ' '); do
-            [ -d "{config.out_dir}/targeted/panels/enrichment_metrics/$s" ] && ln -sf "$out_dir_abs/targeted/panels/enrichment_metrics/$s" "$WORK/panels_hsmetrics_$s"
+            if [ -d "{config.out_dir}/targeted/panels/enrichment_metrics/$s" ]; then ln -sf "$out_dir_abs/targeted/panels/enrichment_metrics/$s" "$WORK/panels_hsmetrics_$s" || { echo "error: multiqc: could not stage an optional input into the staging directory" >&2; exit 1; }; fi
         done
     fi
     for s in $(echo {config.samples_list} | tr ',' ' '); do
-        [ -d "{config.out_dir}/targeted/panels/methylation_summary/$s" ] && ln -sf "$out_dir_abs/targeted/panels/methylation_summary/$s" "$WORK/panels_summary_$s"
+        if [ -d "{config.out_dir}/targeted/panels/methylation_summary/$s" ]; then ln -sf "$out_dir_abs/targeted/panels/methylation_summary/$s" "$WORK/panels_summary_$s" || { echo "error: multiqc: could not stage an optional input into the staging directory" >&2; exit 1; }; fi
     done
 fi
 if [ "{config.run_targeted_sequencing}" = "true" ]; then
     for s in $(echo {config.samples_list} | tr ',' ' '); do
-        [ -d "{config.out_dir}/targeted/panel_summary/$s" ] && ln -sf "$out_dir_abs/targeted/panel_summary/$s" "$WORK/panel_summary_$s"
+        if [ -d "{config.out_dir}/targeted/panel_summary/$s" ]; then ln -sf "$out_dir_abs/targeted/panel_summary/$s" "$WORK/panel_summary_$s" || { echo "error: multiqc: could not stage an optional input into the staging directory" >&2; exit 1; }; fi
     done
 fi
 args=""
@@ -9137,11 +9185,11 @@ multiqc \\
     $cfg \\
     $panels_config \\
     "$WORK"/ || { echo "error: multiqc failed" >&2; exit 1; }
-mkdir -p {config.out_dir}/multiqc/{config.aligner}
+mkdir -p {config.out_dir}/multiqc/{config.aligner} || { echo "error: multiqc: could not create the output directory" >&2; exit 1; }
 # Relative deletion: absolute out_dir values would otherwise trigger the
 # engine's dangerous-recursive-deletion guard.
-(cd {config.out_dir}/multiqc/{config.aligner} && rm -rf multiqc_data)
-rm -f {config.out_dir}/multiqc/{config.aligner}/multiqc_report.html
+(cd {config.out_dir}/multiqc/{config.aligner} && rm -rf multiqc_data) || { echo "error: multiqc: could not clear the stale multiqc_data directory" >&2; exit 1; }
+rm -f {config.out_dir}/multiqc/{config.aligner}/multiqc_report.html || { echo "error: multiqc: could not remove the stale report" >&2; exit 1; }
 mv "$SCRATCH/multiqc_report.html" {output[0]} || { echo "error: multiqc wrote no HTML report" >&2; exit 1; }
 mv "$SCRATCH/multiqc_data" {output[1]} || { echo "error: multiqc wrote no multiqc_data directory" >&2; exit 1; }
 """
@@ -9192,21 +9240,21 @@ shell = """
 SCRATCH=$(mktemp -d "${TMPDIR:-/tmp}/multiqc_bwamem3.XXXXXX") || exit 1
 trap 'rm -rf "$SCRATCH"' EXIT
 WORK="$SCRATCH/multiqc_work"
-mkdir -p "$WORK"
+mkdir -p "$WORK" || { echo "error: multiqc: could not create the staging directory" >&2; exit 1; }
 case "{config.out_dir}" in
     /*) out_dir_abs="{config.out_dir}" ;;
     *)  out_dir_abs="$PWD/{config.out_dir}" ;;
 esac
 for f in {input}; do
     case "$f" in
-        /*) ln -sf "$f" "$WORK"/ ;;
-        *)  ln -sf "$PWD/$f" "$WORK"/ ;;
+        /*) ln -sf "$f" "$WORK"/ || { echo "error: multiqc: could not stage input $f" >&2; exit 1; } ;;
+        *)  ln -sf "$PWD/$f" "$WORK"/ || { echo "error: multiqc: could not stage input $PWD/$f" >&2; exit 1; } ;;
     esac
 done
 # Picard metrics (dedup_tool = picard) or the dupblaster custom-content table
 if [ "{config.dedup_tool}" = "picard" ] && [ "{config.skip_deduplication}" != "true" ] && [ "{config.rrbs}" != "true" ]; then
     for s in $(echo {config.samples_list} | tr ',' ' '); do
-        [ -f "{config.out_dir}/bwamem3/deduplicated/picard_metrics/$s.markdup.sorted.metrics.txt" ] && ln -sf "$out_dir_abs/bwamem3/deduplicated/picard_metrics/$s.markdup.sorted.metrics.txt" "$WORK"/
+        if [ -f "{config.out_dir}/bwamem3/deduplicated/picard_metrics/$s.markdup.sorted.metrics.txt" ]; then ln -sf "$out_dir_abs/bwamem3/deduplicated/picard_metrics/$s.markdup.sorted.metrics.txt" "$WORK"/ || { echo "error: multiqc: could not stage an optional input into the staging directory" >&2; exit 1; }; fi
     done
 fi
 if [ "{config.dedup_tool}" != "picard" ] && [ "{config.skip_deduplication}" != "true" ] && [ "{config.rrbs}" != "true" ]; then
@@ -9221,27 +9269,27 @@ if [ "{config.dedup_tool}" != "picard" ] && [ "{config.skip_deduplication}" != "
                 { printf "%s\\t%s\\t%s\\t%.2f\\t%s\\t%s\\t%s\\t%s\\n", s, $c["total_templates"], $c["duplicate_templates"], $c["frac_duplicates"] * 100, $c["duplicate_pairs"], $c["corrected_sequencing_duplicate_pairs"], $c["duplicate_orphans"], $c["estimated_library_size"] }
             ' "$f"
         done
-    } > "$WORK"/dupblaster_mqc.tsv
+    } > "$WORK"/dupblaster_mqc.tsv || { echo "error: multiqc: could not write custom content table" >&2; exit 1; }
 fi
 if [ "{config.run_qualimap}" = "true" ]; then
     for s in $(echo {config.samples_list} | tr ',' ' '); do
-        [ -d "{config.out_dir}/bwamem3/qualimap/bamqc/$s" ] && ln -sf "$out_dir_abs/bwamem3/qualimap/bamqc/$s" "$WORK"/
+        if [ -d "{config.out_dir}/bwamem3/qualimap/bamqc/$s" ]; then ln -sf "$out_dir_abs/bwamem3/qualimap/bamqc/$s" "$WORK"/ || { echo "error: multiqc: could not stage an optional input into the staging directory" >&2; exit 1; }; fi
     done
 fi
 if [ "{config.run_preseq}" = "true" ]; then
     for s in $(echo {config.samples_list} | tr ',' ' '); do
-        [ -f "{config.out_dir}/bwamem3/preseq/log/$s.command.log" ] && ln -sf "$out_dir_abs/bwamem3/preseq/log/$s.command.log" "$WORK"/
+        if [ -f "{config.out_dir}/bwamem3/preseq/log/$s.command.log" ]; then ln -sf "$out_dir_abs/bwamem3/preseq/log/$s.command.log" "$WORK"/ || { echo "error: multiqc: could not stage an optional input into the staging directory" >&2; exit 1; }; fi
     done
 fi
 if [ "{config.run_targeted_sequencing}" = "true" ] && [ "{config.collecthsmetrics}" = "true" ]; then
     for s in $(echo {config.samples_list} | tr ',' ' '); do
-        [ -f "{config.out_dir}/enrichment_metrics/$s.CollectHsMetrics.coverage_metrics" ] && ln -sf "$out_dir_abs/enrichment_metrics/$s.CollectHsMetrics.coverage_metrics" "$WORK"/
+        if [ -f "{config.out_dir}/enrichment_metrics/$s.CollectHsMetrics.coverage_metrics" ]; then ln -sf "$out_dir_abs/enrichment_metrics/$s.CollectHsMetrics.coverage_metrics" "$WORK"/ || { echo "error: multiqc: could not stage an optional input into the staging directory" >&2; exit 1; }; fi
     done
 fi
 if [ "{config.taps_caller}" = "rastair2" ]; then
     for s in $(echo {config.samples_list} | tr ',' ' '); do
-        [ -f "{config.out_dir}/rastair2/bcftools_stats/$s.bcftools_stats.txt" ] && ln -sf "$out_dir_abs/rastair2/bcftools_stats/$s.bcftools_stats.txt" "$WORK"/
-        [ -d "{config.out_dir}/rastair2/summary/$s" ] && ln -sf "$out_dir_abs/rastair2/summary/$s" "$WORK"/
+        if [ -f "{config.out_dir}/rastair2/bcftools_stats/$s.bcftools_stats.txt" ]; then ln -sf "$out_dir_abs/rastair2/bcftools_stats/$s.bcftools_stats.txt" "$WORK"/ || { echo "error: multiqc: could not stage an optional input into the staging directory" >&2; exit 1; }; fi
+        if [ -d "{config.out_dir}/rastair2/summary/$s" ]; then ln -sf "$out_dir_abs/rastair2/summary/$s" "$WORK"/ || { echo "error: multiqc: could not stage an optional input into the staging directory" >&2; exit 1; }; fi
     done
 fi
 # ------------------------------------------------------- Phase 3 extras
@@ -9260,7 +9308,7 @@ if [ "{config.with_umi}" = "true" ] && [ "{config.skip_deduplication}" != "true"
                 }
             ' "$f"
         done
-    } > "$WORK"/fgumi_dedup_mqc.tsv
+    } > "$WORK"/fgumi_dedup_mqc.tsv || { echo "error: multiqc: could not write custom content table" >&2; exit 1; }
 fi
 # Bismark alignment mode table (combined CT+GA index or per strand)
 if [ "{config.aligner}" = "bismark" ] || [ "{config.aligner}" = "bismark_hisat" ]; then
@@ -9276,27 +9324,27 @@ if [ "{config.aligner}" = "bismark" ] || [ "{config.aligner}" = "bismark_hisat" 
                 grep -q 'Combined-index mode' "$report" && mode="combined index"
                 printf '%s\\t%s\\n' "$s" "$mode"
             done
-        } > "$WORK"/bismark_alignment_mode_mqc.tsv
+        } > "$WORK"/bismark_alignment_mode_mqc.tsv || { echo "error: multiqc: could not write custom content table" >&2; exit 1; }
     fi
 fi
 # General methylation summary tables (per sample, written by
 # methylation_summary with their own custom-content headers)
 if { [ "{config.run_methylation_summary}" = "true" ] || [ "{config.control_contigs}" != "" ] || [ "{config.control_fasta}" != "" ]; }; then
     for s in $(echo {config.samples_list} | tr ',' ' '); do
-        [ -d "{config.out_dir}/methylation_summary/$s" ] && ln -sf "$out_dir_abs/methylation_summary/$s" "$WORK/methylation_summary_$s"
+        if [ -d "{config.out_dir}/methylation_summary/$s" ]; then ln -sf "$out_dir_abs/methylation_summary/$s" "$WORK/methylation_summary_$s" || { echo "error: multiqc: could not stage an optional input into the staging directory" >&2; exit 1; }; fi
     done
 fi
 # methylsieve whole-BAM and region tables
 if [ "{config.run_methylsieve}" = "true" ]; then
     for s in $(echo {config.samples_list} | tr ',' ' '); do
-        [ -d "{config.out_dir}/methylsieve/$s" ] && ln -sf "$out_dir_abs/methylsieve/$s" "$WORK/methylsieve_$s"
-        [ -d "{config.out_dir}/methylsieve/regions/$s" ] && ln -sf "$out_dir_abs/methylsieve/regions/$s" "$WORK/methylsieve_regions_$s"
+        if [ -d "{config.out_dir}/methylsieve/$s" ]; then ln -sf "$out_dir_abs/methylsieve/$s" "$WORK/methylsieve_$s" || { echo "error: multiqc: could not stage an optional input into the staging directory" >&2; exit 1; }; fi
+        if [ -d "{config.out_dir}/methylsieve/regions/$s" ]; then ln -sf "$out_dir_abs/methylsieve/regions/$s" "$WORK/methylsieve_regions_$s" || { echo "error: multiqc: could not stage an optional input into the staging directory" >&2; exit 1; }; fi
     done
 fi
 # riker txt tables (MultiQC 1.35 parses them natively)
 if [ "{config.run_riker}" = "true" ]; then
     for f in {config.out_dir}/riker/*.txt; do
-        [ -f "$f" ] && ln -sf "$out_dir_abs/riker/$(basename "$f")" "$WORK"/
+        if [ -f "$f" ]; then ln -sf "$out_dir_abs/riker/$(basename "$f")" "$WORK"/ || { echo "error: multiqc: could not stage an optional input into the staging directory" >&2; exit 1; }; fi
     done
 fi
 # methurator custom content: a compact table from each summary YAML (upstream
@@ -9315,7 +9363,7 @@ if [ "{config.run_methurator}" = "true" ]; then
                 /^ *data:/ { if (cov != "") printf "%s @%sx\\t%s\\t%s\\t%s\\n", s, cov, cov, reads, asym; cov = "" }
             ' "$yml"
         done
-    } > "$WORK"/methurator_mqc.tsv
+    } > "$WORK"/methurator_mqc.tsv || { echo "error: multiqc: could not write custom content table" >&2; exit 1; }
 fi
 # Multi-panel targeted sequencing: per-panel HsMetrics directories + the
 # generated per-panel MultiQC config, and per-panel methylation summaries
@@ -9324,16 +9372,16 @@ if [ "{config.run_targeted_sequencing}" = "true" ] && [ -n "{config.target_panel
     if [ "{config.collecthsmetrics}" = "true" ] && [ -f "{config.out_dir}/targeted/panels/multiqc_config_target_panels.yml" ]; then
         panels_config="--config {config.out_dir}/targeted/panels/multiqc_config_target_panels.yml"
         for s in $(echo {config.samples_list} | tr ',' ' '); do
-            [ -d "{config.out_dir}/targeted/panels/enrichment_metrics/$s" ] && ln -sf "$out_dir_abs/targeted/panels/enrichment_metrics/$s" "$WORK/panels_hsmetrics_$s"
+            if [ -d "{config.out_dir}/targeted/panels/enrichment_metrics/$s" ]; then ln -sf "$out_dir_abs/targeted/panels/enrichment_metrics/$s" "$WORK/panels_hsmetrics_$s" || { echo "error: multiqc: could not stage an optional input into the staging directory" >&2; exit 1; }; fi
         done
     fi
     for s in $(echo {config.samples_list} | tr ',' ' '); do
-        [ -d "{config.out_dir}/targeted/panels/methylation_summary/$s" ] && ln -sf "$out_dir_abs/targeted/panels/methylation_summary/$s" "$WORK/panels_summary_$s"
+        if [ -d "{config.out_dir}/targeted/panels/methylation_summary/$s" ]; then ln -sf "$out_dir_abs/targeted/panels/methylation_summary/$s" "$WORK/panels_summary_$s" || { echo "error: multiqc: could not stage an optional input into the staging directory" >&2; exit 1; }; fi
     done
 fi
 if [ "{config.run_targeted_sequencing}" = "true" ]; then
     for s in $(echo {config.samples_list} | tr ',' ' '); do
-        [ -d "{config.out_dir}/targeted/panel_summary/$s" ] && ln -sf "$out_dir_abs/targeted/panel_summary/$s" "$WORK/panel_summary_$s"
+        if [ -d "{config.out_dir}/targeted/panel_summary/$s" ]; then ln -sf "$out_dir_abs/targeted/panel_summary/$s" "$WORK/panel_summary_$s" || { echo "error: multiqc: could not stage an optional input into the staging directory" >&2; exit 1; }; fi
     done
 fi
 args=""
@@ -9348,11 +9396,14 @@ multiqc \\
     $args \\
     $cfg \\
     $panels_config \\
-    "$WORK"/
-mkdir -p {config.out_dir}/multiqc/{config.aligner}
-(cd {config.out_dir}/multiqc/{config.aligner} && rm -rf multiqc_data)
-mv "$SCRATCH/multiqc_report.html" {output[0]}
-mv "$SCRATCH/multiqc_data" {output[1]}
+    "$WORK"/ || { echo "error: multiqc failed" >&2; exit 1; }
+mkdir -p {config.out_dir}/multiqc/{config.aligner} || { echo "error: multiqc: could not create the output directory" >&2; exit 1; }
+# Relative deletion: absolute out_dir values would otherwise trigger the
+# engine's dangerous-recursive-deletion guard.
+(cd {config.out_dir}/multiqc/{config.aligner} && rm -rf multiqc_data) || { echo "error: multiqc: could not clear the stale multiqc_data directory" >&2; exit 1; }
+rm -f {config.out_dir}/multiqc/{config.aligner}/multiqc_report.html || { echo "error: multiqc: could not remove the stale report" >&2; exit 1; }
+mv "$SCRATCH/multiqc_report.html" {output[0]} || { echo "error: multiqc wrote no HTML report" >&2; exit 1; }
+mv "$SCRATCH/multiqc_data" {output[1]} || { echo "error: multiqc wrote no multiqc_data directory" >&2; exit 1; }
 """
 
 [rules.resources]
