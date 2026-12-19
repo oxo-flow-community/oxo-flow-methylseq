@@ -17,7 +17,8 @@
 #                   controls, and Bismark alignment reports named controls.*_report.txt.
 #   -n  tool name for the MultiQC IDs and column names: rastair2 (default), rastair, methyldackel or bismark
 #   -l  label for one of several summaries per sample (e.g. a target panel): added to the file names, MultiQC
-#       IDs and column names (lower case, with . and - as _) and to the section and column titles
+#       IDs and column names (lower case, with every character outside [a-z0-9] as _; the same canonical label
+#       that config_guard uses to reject colliding panel names) and to the section and column titles
 #   -H  hide the General Statistics columns by default (they can still be shown in the report)
 #   -d  minimum informative reads for a CpG to count in the methylation distribution (default 5)
 #   -c  comma-separated spike-in or control contigs (e.g. lambda,pUC19) to leave out of the genome-wide figures
@@ -82,7 +83,9 @@ esac
 export title_suffix="" desc_label=$label
 if [ -n "$panel" ]; then
     desc_label="$label, $panel"
-    name="${name}_$(printf '%s' "$panel" | tr 'A-Z.-' 'a-z__')"
+    # Canonical label shared with config_guard's collision check and
+    # bin/methylsieve_summary.sh: lower case, non-[a-z0-9] -> '_'.
+    name="${name}_$(printf '%s' "$panel" | tr '[:upper:]' '[:lower:]' | sed 's/[^a-z0-9]/_/g')"
     label="$label ($panel)"
     title_suffix=" ($panel)"
 fi

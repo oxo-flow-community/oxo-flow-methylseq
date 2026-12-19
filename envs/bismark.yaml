@@ -3,7 +3,9 @@
 # to the upstream nf-core/methylseq 5.0.0 module environment
 # (modules/nf-core/bismark/*/environment.yml, bioconda::bismark=3.6.0).
 # Alignment in the upstream module image also carries bwa-mem3=0.18.0 for
-# Bismark's 5-Base/TAPS mode, which is ported in Phase 2.
+# Bismark's 5-Base/TAPS mode, which is ported in Phase 2. gzip=1.13 is added
+# because the methylation-extraction shell validates context gzip files and
+# writes empty gzip placeholders for contexts the extractor reports empty.
 name: bismark
 channels:
   - conda-forge
@@ -11,3 +13,4 @@ channels:
 dependencies:
   - bioconda::bismark=3.6.0
   - bioconda::bwa-mem3=0.18.0
+  - conda-forge::gzip=1.13

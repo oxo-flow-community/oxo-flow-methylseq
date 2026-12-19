@@ -1099,6 +1099,14 @@ mkdir -p "$SB/results/bwameth/alignments"
     || fail "UMI + skip_deduplication does not publish the canonical markdup BAM"
 [ -L "$SB/results/bwameth/deduplicated/S1.markdup.sorted.bam.bai" ] \
     || fail "UMI + skip_deduplication does not publish the canonical markdup BAI"
+case "$(readlink "$SB/results/bwameth/deduplicated/S1.markdup.sorted.bam")" in
+    */results/bwameth/alignments/S1.sorted.bam) ;;
+    *) fail "bwa_stage_skipdedup BAM symlink does not resolve to the sorted alignment" ;;
+esac
+case "$(readlink "$SB/results/bwameth/deduplicated/S1.markdup.sorted.bam.bai")" in
+    */results/bwameth/alignments/S1.sorted.bam.bai) ;;
+    *) fail "bwa_stage_skipdedup BAI symlink does not resolve to the sorted alignment BAI" ;;
+esac
 
 echo "==> review HIGH 4: riker tolerates the absent hybcap per-target table"
 make_variant .phase3-reg-riker.oxoflow run_riker=true run_targeted_sequencing=true \
@@ -1549,10 +1557,29 @@ make_variant .phase3-w40-rastair2-bwamem.oxoflow aligner=bwamem taps_caller=rast
 make_variant .phase3-w40-controls.oxoflow control_fasta=test/fixtures/refs/controls.fa \
     control_contigs=chr1 run_riker=true
 make_variant .phase3-w40-hisat.oxoflow aligner=bismark_hisat known_splices=test/fixtures/refs/targets.bed
+# Audit branches: comprehensive/SE extractors, MethyDackel contexts/methylKit
+# on both bwa branches, and targeted bismark/bwameth filters (scratch templates
+# and expanded-shell validity below).
+make_variant .phase3-audit-comp.oxoflow comprehensive=true
+make_se_variant .phase3-audit-se.oxoflow aligner=bismark
+make_se_variant .phase3-audit-se-comp.oxoflow comprehensive=true
+make_variant .phase3-audit-md-bwameth.oxoflow aligner=bwameth all_contexts=false methyl_kit=true
+make_variant .phase3-audit-md-bwameth-all.oxoflow aligner=bwameth all_contexts=true
+make_variant .phase3-audit-md-bwamem3.oxoflow aligner=bwamem3 all_contexts=false methyl_kit=true
+make_variant .phase3-audit-md-bwamem3-all.oxoflow aligner=bwamem3 all_contexts=true
+make_variant .phase3-audit-target-bismark.oxoflow run_targeted_sequencing=true \
+    target_regions_file=test/fixtures/refs/targets.bed collecthsmetrics=true
+make_variant .phase3-audit-target-bwameth.oxoflow aligner=bwameth all_contexts=true \
+    run_targeted_sequencing=true target_regions_file=test/fixtures/refs/targets.bed
 for variant in bismark bwameth bwamem bwamem3 bwamem3-picard umi-bwameth targeted-bismark \
                panels-bismark rastair-bwameth rastair2-bwameth rastair2-bwamem controls hisat; do
     "$OXO" debug ".phase3-w40-$variant.oxoflow" > "$TMPDIR_TEST/w40-$variant.debug" 2>&1 \
         || fail "debug failed for the W40 $variant branch variant"
+done
+for variant in comp se se-comp md-bwameth md-bwameth-all md-bwamem3 md-bwamem3-all \
+               target-bismark target-bwameth; do
+    "$OXO" debug ".phase3-audit-$variant.oxoflow" > "$TMPDIR_TEST/check-audit-$variant.debug" 2>&1 \
+        || fail "debug failed for the audit $variant branch variant"
 done
 python3 - "$TMPDIR_TEST" <<'PY' || fail "W40 scratch/QualiMap/strictness assertions failed"
 import re
@@ -1569,7 +1596,15 @@ SAMPLE = {
     "picard_markduplicates_bwamem3", "rastair2_mbias_bwameth", "rastair2_mbias_bwamem",
     "rastair2_mbias_bwamem3", "bismark_report", "bismark_report_se",
     "qualimap_bamqc", "qualimap_bamqc_alt", "qualimap_bamqc_bwamem3",
+    "bedtools_intersect", "bedtools_intersect_bwameth", "bedtools_intersect_bwameth_chg",
+    "bedtools_intersect_bwameth_chh", "filter_cov_targets",
     "bedtools_intersect_rastair", "bedtools_intersect_rastair2",
+    "bismark_methylationextractor", "bismark_methylationextractor_comprehensive",
+    "bismark_methylationextractor_se", "bismark_methylationextractor_se_comprehensive",
+    "methyldackel_extract", "methyldackel_extract_allcontexts", "methyldackel_extract_methylkit",
+    "methyldackel_mbias", "methyldackel_extract_bwamem3",
+    "methyldackel_extract_allcontexts_bwamem3", "methyldackel_extract_methylkit_bwamem3",
+    "methyldackel_mbias_bwamem3",
     "riker_multi", "riker_multi_se", "methurator_gtestimator", "methurator_plot",
     "control_bismark_calls", "methylation_summary", "methylsieve_collate",
     "methylsieve", "methylsieve_regions", "fgumi_sort_template",
@@ -1592,7 +1627,9 @@ NONSTRICT = {
     "bismark_summary", "qualimap_bamqc", "qualimap_bamqc_alt",
     "qualimap_bamqc_bwamem3", "picard_bedtointervallist", "widen_targets_cpg",
     "control_contigs_check", "multiqc", "multiqc_bwameth", "multiqc_bwamem",
-    "multiqc_bwamem3",
+    "multiqc_bwamem3", "bedtools_intersect", "bedtools_intersect_bwameth",
+    "bedtools_intersect_bwameth_chg", "bedtools_intersect_bwameth_chh",
+    "filter_cov_targets",
 }
 STRICT = SAMPLE | SINGLE | CONTIG
 STRICT = {
@@ -1659,7 +1696,11 @@ TRAP = "trap 'rm -rf \"$SCRATCH\"' EXIT"
 for name in sorted(expected_all):
     sh = rules.get(name, "")
     if name in SAMPLE:
-        prefix = f'SCRATCH=$(mktemp -d "${{TMPDIR:-/tmp}}/{name}.{{sample}}.XXXXXX")'
+        base = {
+            "bismark_methylationextractor_comprehensive": "bismark_methylationextractor",
+            "bismark_methylationextractor_se_comprehensive": "bismark_methylationextractor_se",
+        }.get(name, name)
+        prefix = f'SCRATCH=$(mktemp -d "${{TMPDIR:-/tmp}}/{base}.{{sample}}.XXXXXX")'
         check(prefix in sh, f"{name}: missing per-sample scratch template")
         check(TRAP in sh, f"{name}: missing EXIT trap")
     elif name in SINGLE:
@@ -1703,9 +1744,18 @@ for name in ("qualimap_bamqc", "qualimap_bamqc_alt", "qualimap_bamqc_bwamem3"):
           f"{name}: _JAVA_OPTIONS tmpdir is not per-sample scratch")
 
 ms = rules.get("methylation_summary", "")
-check('cp "{input[0]}" "$SCRATCH/calls/" 2>/dev/null || cp "{input[1]}" "$SCRATCH/calls/" 2>/dev/null || true' in ms
-      and "no methylation calls found to summarise" in ms,
-      "methylation_summary optional-input fallback lost its empty-calls guard")
+check("|| true" not in ms and "2>/dev/null || cp" not in ms,
+      "methylation_summary still masks missing/copy failures")
+for probe in ("no $call_desc file for sample", "could not copy $call_desc",
+              "no MethylDackel bedGraph for sample", "no rastair 0.8 call file for sample",
+              "control_fasta is configured but sample", "wrote no sample methylation tables"):
+    check(probe in ms, f"methylation_summary lost its fail-closed guard: {probe}")
+
+# Sweep: no masked shell failures anywhere in the rule shells, and every
+# declared directory output is cleared before publishing.
+for name in sorted(rules):
+    check("|| true" not in rules[name], f"{name}: masked '|| true' remains")
+    check(not re.search(r'\|\|\s*:', rules[name]), f"{name}: masked '|| :' remains")
 
 # Expanded-shell checks over the branch variants.
 debug_text = ""
@@ -1713,8 +1763,13 @@ for pattern in ("check-*.debug", "w40-*.debug"):
     for path in sorted(tmp.glob(pattern)):
         debug_text += path.read_text(errors="replace")
 check(bool(debug_text),"no expanded debug shells found for the scratch checks")
+SCRATCH_NAME = {
+    "bismark_methylationextractor_comprehensive": "bismark_methylationextractor",
+    "bismark_methylationextractor_se_comprehensive": "bismark_methylationextractor_se",
+}
 for name in sorted(SAMPLE):
-    prefix = f'SCRATCH=$(mktemp -d "${{TMPDIR:-/tmp}}/{name}.'
+    base = SCRATCH_NAME.get(name, name)
+    prefix = f'SCRATCH=$(mktemp -d "${{TMPDIR:-/tmp}}/{base}.'
     check(prefix in debug_text, f"{name}: per-sample scratch template missing from expanded shells")
 for name in sorted(SINGLE):
     line = f'SCRATCH=$(mktemp -d "${{TMPDIR:-/tmp}}/{name}.XXXXXX")'
@@ -1746,5 +1801,8 @@ if errors:
     sys.exit(1)
 print(f"W40 scratch/heap/strictness checks passed: {len(expected_all)} rules")
 PY
+
+echo "==> audit 2026-12 live-audit fixes (executed boundary-stub tests + static sweep)"
+. test/audit_fixes.sh
 
 echo "PASS"

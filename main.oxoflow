@@ -48,6 +48,15 @@
 # inventory/deviations and metadata.json: the upstream mouse test_taps
 # dataset, the riker PDF/RNA/BigWig extras, and the upstream methurator
 # error-ignore policy (the port's methurator rules fail loudly instead).
+# Live-audit hardening (2026-12-19, see README "Live-audit hardening"):
+# canonical panel/control label collision checks in config_guard; unmapped
+# staging/publication clears per-sample stale files and fails closed;
+# declared directory outputs are cleared before publishing; methylation_summary
+# selects PE/SE/route explicitly and fails closed; Bismark empty-context
+# placeholders are log-verified and gzip-checked; masked shell failures
+# (|| true, pipefail-less pipelines, redirected-failure files, MethyDackel
+# shared scratch, trimgalore skip_fastqc + with_umi) are fixed; declared
+# symlink outputs were verified accepted by oxo-flow v0.36.1 (CI pin).
 #
 # Fidelity notes:
 # - Commands mirror the upstream modules under the same param defaults
@@ -133,7 +142,7 @@
 
 [workflow]
 name = "oxo-flow-methylseq"
-version = "1.1.0"
+version = "1.1.1"
 description = "Bisulfite/TAPS methylation analysis: FastQC, TrimGalore, alignment (bismark/bismark_hisat/bwameth/bwamem/bwamem3, incl. Bismark 5-Base/TAPS), deduplication (deduplicate_bismark/Picard/dupblaster+mako), methylation calls (bismark/methyldackel/rastair/rastair2), QC (qualimap/preseq), targeted-sequencing metrics, MultiQC"
 author = "oxo-flow-community"
 # Single-end reads (upstream samplesheet `single_end` column): uncomment and
@@ -443,6 +452,14 @@ set -o pipefail
 failed=false
 warn() { echo "warning: $*" >&2; }
 fail() { echo "error: $*" >&2; failed=true; }
+# Canonical MultiQC label used by bin/methylsieve_summary.sh (and, for the
+# allowed panel characters, bin/methylation_summary.sh): ASCII lower case,
+# every character outside [a-z0-9] becomes '_'. Panel names and control
+# contigs that collide under this mapping would overwrite/duplicate each
+# other's MultiQC ids, file names and section titles, so they are rejected.
+sanitize_label() {
+    printf '%s' "$1" | LC_ALL=C tr '[:upper:]' '[:lower:]' | LC_ALL=C sed 's/[^a-z0-9]/_/g'
+}
 
 # ------------------------------------------------------------- aligner/routes
 case "{config.aligner}" in
@@ -666,11 +683,12 @@ if [ -n "{config.target_panels_manifest}" ]; then
         fi
         seen_names="$seen_names
 $panel"
-        if printf '%s\n' "$seen_sanitized" | grep -qxF -- "$panel"; then
-            fail "target_panels_manifest panels collide after sanitisation at '$panel'."
+        panel_key=$(sanitize_label "$panel")
+        if printf '%s\n' "$seen_sanitized" | grep -qxF -- "$panel_key"; then
+            fail "target_panels_manifest panels collide after sanitisation at '$panel' (normalised label '$panel_key'): panel names must differ by more than case, '.', '-' and '_'."
         fi
         seen_sanitized="$seen_sanitized
-$panel"
+$panel_key"
         if [ ! -f "$bed" ]; then
             fail "target_panels_manifest panel '$panel' BED '$bed' (line $line_no) does not exist."
         fi
@@ -721,6 +739,22 @@ if [ -n "{config.control_contigs}" ]; then
     if printf '%s\n' "{config.control_contigs}" | grep -Eq '(^,|,,|,$)'; then
         fail "control_contigs must be a comma-separated list without empty entries, got '{config.control_contigs}'"
     fi
+    # methylsieve region summaries derive their MultiQC ids/file names by
+    # sanitising each control contig; reject names that collide there.
+    seen_contig_names=""
+    seen_contig_keys=""
+    for contig in $(printf '%s\n' "{config.control_contigs}" | tr ',' ' '); do
+        contig_key=$(sanitize_label "$contig")
+        if printf '%s\n' "$seen_contig_keys" | grep -qxF -- "$contig_key"; then
+            if ! printf '%s\n' "$seen_contig_names" | grep -qxF -- "$contig"; then
+                fail "control_contigs entries collide after sanitisation at '$contig' (normalised label '$contig_key'): names must differ by more than case and punctuation."
+            fi
+        fi
+        seen_contig_names="$seen_contig_names
+$contig"
+        seen_contig_keys="$seen_contig_keys
+$contig_key"
+    done
     # Fail before work when a FASTA index will exist (bwa routes, targeted,
     # riker, methurator); otherwise warn like upstream and let the summary
     # report the missing control.
@@ -814,7 +848,7 @@ mkdir -p refs/BismarkIndex
 # Gzipped reference: decompress to the canonical name (upstream GUNZIP
 # module); otherwise symlink the original in (upstream stages the fasta).
 if [[ {config.fasta} == *.gz ]]; then
-    gzip -cd {config.fasta} > refs/BismarkIndex/reference.fa
+    gzip -cd {config.fasta} > refs/BismarkIndex/reference.fa || { echo "error: could not decompress reference {config.fasta}" >&2; exit 1; }
 else
     case "{config.fasta}" in
         /*) fasta_abs="{config.fasta}" ;;
@@ -892,19 +926,28 @@ rm -rf refs/BwamethIndex
 mkdir -p refs/BwamethIndex
 fa=$(basename {config.fasta})
 if [[ {config.fasta} == *.gz ]]; then
-    gzip -cd {config.fasta} > refs/BwamethIndex/reference.fa
+    gzip -cd {config.fasta} > refs/BwamethIndex/reference.fa || { echo "error: could not decompress reference {config.fasta}" >&2; exit 1; }
     fa=reference.fa
 else
     case "{config.fasta}" in
         /*) fasta_abs="{config.fasta}" ;;
         *)  fasta_abs="$PWD/{config.fasta}" ;;
     esac
-    ln -sf "$fasta_abs" "refs/BwamethIndex/$fa"
+    ln -sf "$fasta_abs" "refs/BwamethIndex/$fa" || { echo "error: could not stage reference {config.fasta}" >&2; exit 1; }
 fi
 index_cmd="index"
 [ "{config.use_mem2}" = "true" ] && index_cmd="index-mem2"
-bwameth.py $index_cmd "refs/BwamethIndex/$fa"
-rm "refs/BwamethIndex/$fa"
+bwameth.py $index_cmd "refs/BwamethIndex/$fa" || { echo "error: bwameth.py $index_cmd failed for {config.fasta}" >&2; exit 1; }
+# Fail closed: the declared output is a directory, so an empty/partial index
+# directory must not pass validation after a masked tool failure.
+if [ ! -s "refs/BwamethIndex/$fa.amb" ] || [ ! -s "refs/BwamethIndex/$fa.ann" ] \
+    || ! find refs/BwamethIndex -maxdepth 1 -type f -size +0c \\( -name "$fa.*bwt*" -o -name "$fa*.0123" \\) | grep -q .; then
+    echo "error: bwameth.py $index_cmd wrote no usable BWA index files for $fa" >&2
+    exit 1
+fi
+if [[ {config.fasta} != *.gz ]]; then
+    rm -f "refs/BwamethIndex/$fa"
+fi
 """
 
 [rules.resources]
@@ -929,7 +972,7 @@ rm -rf refs/BwaMemIndex
 mkdir -p refs/BwaMemIndex
 fa=$(basename {config.fasta})
 if [[ {config.fasta} == *.gz ]]; then
-    gzip -cd {config.fasta} > refs/BwaMemIndex/reference.fa
+    gzip -cd {config.fasta} > refs/BwaMemIndex/reference.fa || { echo "error: could not decompress reference {config.fasta}" >&2; exit 1; }
     fa=reference.fa
 else
     case "{config.fasta}" in
@@ -975,7 +1018,7 @@ rm -rf refs/Bwamem3Index
 mkdir -p refs/Bwamem3Index/bwamem3
 fa=$(basename {config.fasta})
 if [[ {config.fasta} == *.gz ]]; then
-    gzip -cd {config.fasta} > refs/Bwamem3Index/genome.fa
+    gzip -cd {config.fasta} > refs/Bwamem3Index/genome.fa || { echo "error: could not decompress reference {config.fasta}" >&2; exit 1; }
     fa=genome.fa
     fasta_src=refs/Bwamem3Index/genome.fa
 else
@@ -1229,11 +1272,11 @@ fastqc \\
     --threads {threads} \\
     --memory 4096 \\
     {sample}_1.fastq.gz \\
-    {sample}_2.fastq.gz
-mv {sample}_1_fastqc.html {output[0]}
-mv {sample}_2_fastqc.html {output[1]}
-mv {sample}_1_fastqc.zip {output[2]}
-mv {sample}_2_fastqc.zip {output[3]}
+    {sample}_2.fastq.gz || { echo "error: fastqc failed for sample {sample}" >&2; exit 1; }
+mv {sample}_1_fastqc.html {output[0]} || { echo "error: fastqc wrote no R1 HTML for sample {sample}" >&2; exit 1; }
+mv {sample}_2_fastqc.html {output[1]} || { echo "error: fastqc wrote no R2 HTML for sample {sample}" >&2; exit 1; }
+mv {sample}_1_fastqc.zip {output[2]} || { echo "error: fastqc wrote no R1 ZIP for sample {sample}" >&2; exit 1; }
+mv {sample}_2_fastqc.zip {output[3]} || { echo "error: fastqc wrote no R2 ZIP for sample {sample}" >&2; exit 1; }
 """
 
 [rules.resources]
@@ -1284,9 +1327,9 @@ fastqc \\
     --quiet \\
     --threads {threads} \\
     --memory 4096 \\
-    {sample}.fastq.gz
-mv {sample}_fastqc.html {output[0]}
-mv {sample}_fastqc.zip {output[1]}
+    {sample}.fastq.gz || { echo "error: fastqc (single-end) failed for sample {sample}" >&2; exit 1; }
+mv {sample}_fastqc.html {output[0]} || { echo "error: fastqc wrote no SE HTML for sample {sample}" >&2; exit 1; }
+mv {sample}_fastqc.zip {output[1]} || { echo "error: fastqc wrote no SE ZIP for sample {sample}" >&2; exit 1; }
 """
 
 [rules.resources]
@@ -1434,22 +1477,22 @@ trim_galore \\
     --paired \\
     --gzip \\
     {sample}_1.fastq.gz \\
-    {sample}_2.fastq.gz
-mv {sample}_1_val_1.fq.gz {config.out_dir}/trimgalore/{sample}_1_val_1.fq.gz
-mv {sample}_2_val_2.fq.gz {config.out_dir}/trimgalore/{sample}_2_val_2.fq.gz
-mv {sample}_1.fastq.gz_trimming_report.txt {config.out_dir}/trimgalore/logs/{sample}_1.fastq.gz_trimming_report.txt
-mv {sample}_2.fastq.gz_trimming_report.txt {config.out_dir}/trimgalore/logs/{sample}_2.fastq.gz_trimming_report.txt
-mv {sample}_1.fastq.gz_trimming_report.json {config.out_dir}/trimgalore/logs/{sample}_1.fastq.gz_trimming_report.json
-mv {sample}_2.fastq.gz_trimming_report.json {config.out_dir}/trimgalore/logs/{sample}_2.fastq.gz_trimming_report.json
+    {sample}_2.fastq.gz || { echo "error: trim_galore (paired-end) failed for sample {sample}" >&2; exit 1; }
+mv {sample}_1_val_1.fq.gz {config.out_dir}/trimgalore/{sample}_1_val_1.fq.gz || { echo "error: Trim Galore wrote no trimmed R1 for sample {sample}" >&2; exit 1; }
+mv {sample}_2_val_2.fq.gz {config.out_dir}/trimgalore/{sample}_2_val_2.fq.gz || { echo "error: Trim Galore wrote no trimmed R2 for sample {sample}" >&2; exit 1; }
+mv {sample}_1.fastq.gz_trimming_report.txt {config.out_dir}/trimgalore/logs/{sample}_1.fastq.gz_trimming_report.txt || { echo "error: Trim Galore wrote no R1 trimming report for sample {sample}" >&2; exit 1; }
+mv {sample}_2.fastq.gz_trimming_report.txt {config.out_dir}/trimgalore/logs/{sample}_2.fastq.gz_trimming_report.txt || { echo "error: Trim Galore wrote no R2 trimming report for sample {sample}" >&2; exit 1; }
+mv {sample}_1.fastq.gz_trimming_report.json {config.out_dir}/trimgalore/logs/{sample}_1.fastq.gz_trimming_report.json || { echo "error: Trim Galore wrote no R1 JSON report for sample {sample}" >&2; exit 1; }
+mv {sample}_2.fastq.gz_trimming_report.json {config.out_dir}/trimgalore/logs/{sample}_2.fastq.gz_trimming_report.json || { echo "error: Trim Galore wrote no R2 JSON report for sample {sample}" >&2; exit 1; }
 if [ "{config.skip_fastqc}" != "true" ]; then
-    mv {sample}_1_raw_fastqc.html {config.out_dir}/fastqc/{sample}_1_raw_fastqc.html
-    mv {sample}_2_raw_fastqc.html {config.out_dir}/fastqc/{sample}_2_raw_fastqc.html
-    mv {sample}_1_raw_fastqc.zip {config.out_dir}/fastqc/zips/{sample}_1_raw_fastqc.zip
-    mv {sample}_2_raw_fastqc.zip {config.out_dir}/fastqc/zips/{sample}_2_raw_fastqc.zip
-    mv {sample}_1_val_1_fastqc.html {config.out_dir}/trimgalore/fastqc/{sample}_1_val_1_fastqc.html
-    mv {sample}_2_val_2_fastqc.html {config.out_dir}/trimgalore/fastqc/{sample}_2_val_2_fastqc.html
-    mv {sample}_1_val_1_fastqc.zip {config.out_dir}/trimgalore/fastqc/zips/{sample}_1_val_1_fastqc.zip
-    mv {sample}_2_val_2_fastqc.zip {config.out_dir}/trimgalore/fastqc/zips/{sample}_2_val_2_fastqc.zip
+    mv {sample}_1_raw_fastqc.html {config.out_dir}/fastqc/{sample}_1_raw_fastqc.html || { echo "error: Trim Galore wrote no raw R1 FastQC HTML for sample {sample}" >&2; exit 1; }
+    mv {sample}_2_raw_fastqc.html {config.out_dir}/fastqc/{sample}_2_raw_fastqc.html || { echo "error: Trim Galore wrote no raw R2 FastQC HTML for sample {sample}" >&2; exit 1; }
+    mv {sample}_1_raw_fastqc.zip {config.out_dir}/fastqc/zips/{sample}_1_raw_fastqc.zip || { echo "error: Trim Galore wrote no raw R1 FastQC ZIP for sample {sample}" >&2; exit 1; }
+    mv {sample}_2_raw_fastqc.zip {config.out_dir}/fastqc/zips/{sample}_2_raw_fastqc.zip || { echo "error: Trim Galore wrote no raw R2 FastQC ZIP for sample {sample}" >&2; exit 1; }
+    mv {sample}_1_val_1_fastqc.html {config.out_dir}/trimgalore/fastqc/{sample}_1_val_1_fastqc.html || { echo "error: Trim Galore wrote no trimmed R1 FastQC HTML for sample {sample}" >&2; exit 1; }
+    mv {sample}_2_val_2_fastqc.html {config.out_dir}/trimgalore/fastqc/{sample}_2_val_2_fastqc.html || { echo "error: Trim Galore wrote no trimmed R2 FastQC HTML for sample {sample}" >&2; exit 1; }
+    mv {sample}_1_val_1_fastqc.zip {config.out_dir}/trimgalore/fastqc/zips/{sample}_1_val_1_fastqc.zip || { echo "error: Trim Galore wrote no trimmed R1 FastQC ZIP for sample {sample}" >&2; exit 1; }
+    mv {sample}_2_val_2_fastqc.zip {config.out_dir}/trimgalore/fastqc/zips/{sample}_2_val_2_fastqc.zip || { echo "error: Trim Galore wrote no trimmed R2 FastQC ZIP for sample {sample}" >&2; exit 1; }
 fi
 """
 
@@ -1561,10 +1604,19 @@ cores=$(({threads} - 4))
 [ $cores -gt 8 ] && cores=8
 # Upstream ch_fastq mixes the CAT_FASTQ outputs with the single-pair reads:
 # use the concatenated pair when it exists (multi-pair sample), else the raw
-# pair (the port's pass-through for single-pair samples).
-r1="{input[0]}"; r2="{input[1]}"
-if [ ! -f "$r1" ] || [ ! -f "$r2" ]; then
-    r1="{input[2]}"; r2="{input[3]}"
+# pair (the port's pass-through for single-pair samples). With UMIs on the
+# non-bwa-mem3 routes, fgumi fastq already wrote the UMI-stripped pair.
+if [ "{config.with_umi}" = "true" ] && [ "{config.aligner}" != "bwamem3" ]; then
+    r1="{input[4]}"; r2="{input[5]}"
+    if [ ! -f "$r1" ] || [ ! -f "$r2" ]; then
+        echo "error: with_umi needs the fgumi-fastq reads for sample {sample} ($r1 / $r2)" >&2
+        exit 1
+    fi
+else
+    r1="{input[0]}"; r2="{input[1]}"
+    if [ ! -f "$r1" ] || [ ! -f "$r2" ]; then
+        r1="{input[2]}"; r2="{input[3]}"
+    fi
 fi
 # Soft-links to original fastqs for consistent naming in MultiQC
 ln -sf "$r1" {sample}_1.fastq.gz
@@ -1576,22 +1628,22 @@ trim_galore \\
     --paired \\
     --gzip \\
     {sample}_1.fastq.gz \\
-    {sample}_2.fastq.gz
-mv {sample}_1_val_1.fq.gz {config.out_dir}/trimgalore/{sample}_1_val_1.fq.gz
-mv {sample}_2_val_2.fq.gz {config.out_dir}/trimgalore/{sample}_2_val_2.fq.gz
-mv {sample}_1.fastq.gz_trimming_report.txt {config.out_dir}/trimgalore/logs/{sample}_1.fastq.gz_trimming_report.txt
-mv {sample}_2.fastq.gz_trimming_report.txt {config.out_dir}/trimgalore/logs/{sample}_2.fastq.gz_trimming_report.txt
-mv {sample}_1.fastq.gz_trimming_report.json {config.out_dir}/trimgalore/logs/{sample}_1.fastq.gz_trimming_report.json
-mv {sample}_2.fastq.gz_trimming_report.json {config.out_dir}/trimgalore/logs/{sample}_2.fastq.gz_trimming_report.json
+    {sample}_2.fastq.gz || { echo "error: trim_galore (paired-end) failed for sample {sample}" >&2; exit 1; }
+mv {sample}_1_val_1.fq.gz {config.out_dir}/trimgalore/{sample}_1_val_1.fq.gz || { echo "error: Trim Galore wrote no trimmed R1 for sample {sample}" >&2; exit 1; }
+mv {sample}_2_val_2.fq.gz {config.out_dir}/trimgalore/{sample}_2_val_2.fq.gz || { echo "error: Trim Galore wrote no trimmed R2 for sample {sample}" >&2; exit 1; }
+mv {sample}_1.fastq.gz_trimming_report.txt {config.out_dir}/trimgalore/logs/{sample}_1.fastq.gz_trimming_report.txt || { echo "error: Trim Galore wrote no R1 trimming report for sample {sample}" >&2; exit 1; }
+mv {sample}_2.fastq.gz_trimming_report.txt {config.out_dir}/trimgalore/logs/{sample}_2.fastq.gz_trimming_report.txt || { echo "error: Trim Galore wrote no R2 trimming report for sample {sample}" >&2; exit 1; }
+mv {sample}_1.fastq.gz_trimming_report.json {config.out_dir}/trimgalore/logs/{sample}_1.fastq.gz_trimming_report.json || { echo "error: Trim Galore wrote no R1 JSON report for sample {sample}" >&2; exit 1; }
+mv {sample}_2.fastq.gz_trimming_report.json {config.out_dir}/trimgalore/logs/{sample}_2.fastq.gz_trimming_report.json || { echo "error: Trim Galore wrote no R2 JSON report for sample {sample}" >&2; exit 1; }
 if [ "{config.skip_fastqc}" != "true" ]; then
-    mv {sample}_1_raw_fastqc.html {config.out_dir}/fastqc/{sample}_1_raw_fastqc.html
-    mv {sample}_2_raw_fastqc.html {config.out_dir}/fastqc/{sample}_2_raw_fastqc.html
-    mv {sample}_1_raw_fastqc.zip {config.out_dir}/fastqc/zips/{sample}_1_raw_fastqc.zip
-    mv {sample}_2_raw_fastqc.zip {config.out_dir}/fastqc/zips/{sample}_2_raw_fastqc.zip
-    mv {sample}_1_val_1_fastqc.html {config.out_dir}/trimgalore/fastqc/{sample}_1_val_1_fastqc.html
-    mv {sample}_2_val_2_fastqc.html {config.out_dir}/trimgalore/fastqc/{sample}_2_val_2_fastqc.html
-    mv {sample}_1_val_1_fastqc.zip {config.out_dir}/trimgalore/fastqc/zips/{sample}_1_val_1_fastqc.zip
-    mv {sample}_2_val_2_fastqc.zip {config.out_dir}/trimgalore/fastqc/zips/{sample}_2_val_2_fastqc.zip
+    mv {sample}_1_raw_fastqc.html {config.out_dir}/fastqc/{sample}_1_raw_fastqc.html || { echo "error: Trim Galore wrote no raw R1 FastQC HTML for sample {sample}" >&2; exit 1; }
+    mv {sample}_2_raw_fastqc.html {config.out_dir}/fastqc/{sample}_2_raw_fastqc.html || { echo "error: Trim Galore wrote no raw R2 FastQC HTML for sample {sample}" >&2; exit 1; }
+    mv {sample}_1_raw_fastqc.zip {config.out_dir}/fastqc/zips/{sample}_1_raw_fastqc.zip || { echo "error: Trim Galore wrote no raw R1 FastQC ZIP for sample {sample}" >&2; exit 1; }
+    mv {sample}_2_raw_fastqc.zip {config.out_dir}/fastqc/zips/{sample}_2_raw_fastqc.zip || { echo "error: Trim Galore wrote no raw R2 FastQC ZIP for sample {sample}" >&2; exit 1; }
+    mv {sample}_1_val_1_fastqc.html {config.out_dir}/trimgalore/fastqc/{sample}_1_val_1_fastqc.html || { echo "error: Trim Galore wrote no trimmed R1 FastQC HTML for sample {sample}" >&2; exit 1; }
+    mv {sample}_2_val_2_fastqc.html {config.out_dir}/trimgalore/fastqc/{sample}_2_val_2_fastqc.html || { echo "error: Trim Galore wrote no trimmed R2 FastQC HTML for sample {sample}" >&2; exit 1; }
+    mv {sample}_1_val_1_fastqc.zip {config.out_dir}/trimgalore/fastqc/zips/{sample}_1_val_1_fastqc.zip || { echo "error: Trim Galore wrote no trimmed R1 FastQC ZIP for sample {sample}" >&2; exit 1; }
+    mv {sample}_2_val_2_fastqc.zip {config.out_dir}/trimgalore/fastqc/zips/{sample}_2_val_2_fastqc.zip || { echo "error: Trim Galore wrote no trimmed R2 FastQC ZIP for sample {sample}" >&2; exit 1; }
 fi
 """
 
@@ -1682,15 +1734,15 @@ trim_galore \\
     ${fastqc_args:+--fastqc_args "$fastqc_args"} \\
     --cores $cores \\
     --gzip \\
-    {sample}.fastq.gz
-mv {sample}_trimmed.fq.gz {config.out_dir}/trimgalore/{sample}_trimmed.fq.gz
-mv {sample}.fastq.gz_trimming_report.txt {config.out_dir}/trimgalore/logs/{sample}.fastq.gz_trimming_report.txt
-mv {sample}.fastq.gz_trimming_report.json {config.out_dir}/trimgalore/logs/{sample}.fastq.gz_trimming_report.json
+    {sample}.fastq.gz || { echo "error: trim_galore (single-end) failed for sample {sample}" >&2; exit 1; }
+mv {sample}_trimmed.fq.gz {config.out_dir}/trimgalore/{sample}_trimmed.fq.gz || { echo "error: Trim Galore wrote no trimmed read for sample {sample}" >&2; exit 1; }
+mv {sample}.fastq.gz_trimming_report.txt {config.out_dir}/trimgalore/logs/{sample}.fastq.gz_trimming_report.txt || { echo "error: Trim Galore wrote no trimming report for sample {sample}" >&2; exit 1; }
+mv {sample}.fastq.gz_trimming_report.json {config.out_dir}/trimgalore/logs/{sample}.fastq.gz_trimming_report.json || { echo "error: Trim Galore wrote no JSON report for sample {sample}" >&2; exit 1; }
 if [ "{config.skip_fastqc}" != "true" ]; then
-    mv {sample}_raw_fastqc.html {config.out_dir}/fastqc/{sample}_raw_fastqc.html
-    mv {sample}_raw_fastqc.zip {config.out_dir}/fastqc/zips/{sample}_raw_fastqc.zip
-    mv {sample}_trimmed_fastqc.html {config.out_dir}/trimgalore/fastqc/{sample}_trimmed_fastqc.html
-    mv {sample}_trimmed_fastqc.zip {config.out_dir}/trimgalore/fastqc/zips/{sample}_trimmed_fastqc.zip
+    mv {sample}_raw_fastqc.html {config.out_dir}/fastqc/{sample}_raw_fastqc.html || { echo "error: Trim Galore wrote no raw FastQC HTML for sample {sample}" >&2; exit 1; }
+    mv {sample}_raw_fastqc.zip {config.out_dir}/fastqc/zips/{sample}_raw_fastqc.zip || { echo "error: Trim Galore wrote no raw FastQC ZIP for sample {sample}" >&2; exit 1; }
+    mv {sample}_trimmed_fastqc.html {config.out_dir}/trimgalore/fastqc/{sample}_trimmed_fastqc.html || { echo "error: Trim Galore wrote no trimmed FastQC HTML for sample {sample}" >&2; exit 1; }
+    mv {sample}_trimmed_fastqc.zip {config.out_dir}/trimgalore/fastqc/zips/{sample}_trimmed_fastqc.zip || { echo "error: Trim Galore wrote no trimmed FastQC ZIP for sample {sample}" >&2; exit 1; }
 fi
 """
 
@@ -1764,9 +1816,18 @@ cores=$(({threads} - 3))
 [ $cores -lt 1 ] && cores=1
 [ $cores -gt 8 ] && cores=8
 # Use the concatenated read when it exists (multi-pair sample), else the raw
-# read (the single-pair pass-through), like the paired-end rule.
-r1="{input[0]}"
-[ ! -f "$r1" ] && r1="{input[1]}"
+# read (the single-pair pass-through), like the paired-end rule. With UMIs
+# on the non-bwa-mem3 routes, fgumi fastq wrote the UMI-stripped read.
+if [ "{config.with_umi}" = "true" ] && [ "{config.aligner}" != "bwamem3" ]; then
+    r1="{input[2]}"
+    if [ ! -f "$r1" ]; then
+        echo "error: with_umi needs the fgumi-fastq read for sample {sample} ($r1)" >&2
+        exit 1
+    fi
+else
+    r1="{input[0]}"
+    [ ! -f "$r1" ] && r1="{input[1]}"
+fi
 # Soft-link to the original fastq for consistent naming in MultiQC
 ln -sf "$r1" {sample}.fastq.gz
 trim_galore \\
@@ -1774,15 +1835,15 @@ trim_galore \\
     ${fastqc_args:+--fastqc_args "$fastqc_args"} \\
     --cores $cores \\
     --gzip \\
-    {sample}.fastq.gz
-mv {sample}_trimmed.fq.gz {config.out_dir}/trimgalore/{sample}_trimmed.fq.gz
-mv {sample}.fastq.gz_trimming_report.txt {config.out_dir}/trimgalore/logs/{sample}.fastq.gz_trimming_report.txt
-mv {sample}.fastq.gz_trimming_report.json {config.out_dir}/trimgalore/logs/{sample}.fastq.gz_trimming_report.json
+    {sample}.fastq.gz || { echo "error: trim_galore (single-end) failed for sample {sample}" >&2; exit 1; }
+mv {sample}_trimmed.fq.gz {config.out_dir}/trimgalore/{sample}_trimmed.fq.gz || { echo "error: Trim Galore wrote no trimmed read for sample {sample}" >&2; exit 1; }
+mv {sample}.fastq.gz_trimming_report.txt {config.out_dir}/trimgalore/logs/{sample}.fastq.gz_trimming_report.txt || { echo "error: Trim Galore wrote no trimming report for sample {sample}" >&2; exit 1; }
+mv {sample}.fastq.gz_trimming_report.json {config.out_dir}/trimgalore/logs/{sample}.fastq.gz_trimming_report.json || { echo "error: Trim Galore wrote no JSON report for sample {sample}" >&2; exit 1; }
 if [ "{config.skip_fastqc}" != "true" ]; then
-    mv {sample}_raw_fastqc.html {config.out_dir}/fastqc/{sample}_raw_fastqc.html
-    mv {sample}_raw_fastqc.zip {config.out_dir}/fastqc/zips/{sample}_raw_fastqc.zip
-    mv {sample}_trimmed_fastqc.html {config.out_dir}/trimgalore/fastqc/{sample}_trimmed_fastqc.html
-    mv {sample}_trimmed_fastqc.zip {config.out_dir}/trimgalore/fastqc/zips/{sample}_trimmed_fastqc.zip
+    mv {sample}_raw_fastqc.html {config.out_dir}/fastqc/{sample}_raw_fastqc.html || { echo "error: Trim Galore wrote no raw FastQC HTML for sample {sample}" >&2; exit 1; }
+    mv {sample}_raw_fastqc.zip {config.out_dir}/fastqc/zips/{sample}_raw_fastqc.zip || { echo "error: Trim Galore wrote no raw FastQC ZIP for sample {sample}" >&2; exit 1; }
+    mv {sample}_trimmed_fastqc.html {config.out_dir}/trimgalore/fastqc/{sample}_trimmed_fastqc.html || { echo "error: Trim Galore wrote no trimmed FastQC HTML for sample {sample}" >&2; exit 1; }
+    mv {sample}_trimmed_fastqc.zip {config.out_dir}/trimgalore/fastqc/zips/{sample}_trimmed_fastqc.zip || { echo "error: Trim Galore wrote no trimmed FastQC ZIP for sample {sample}" >&2; exit 1; }
 fi
 """
 
@@ -1936,29 +1997,53 @@ if [ "{config.aligner}" != "bismark_hisat" ]; then
     pthreads=$(({threads} / n_instances))
     [ $pthreads -ge 2 ] && args="$args -p $pthreads"
 fi
+# --unmapped reads: clear this sample's stale staging files (cwd and the
+# shared work dir; scoped by sample so concurrent samples are untouched)
+# before alignment, so a zero-unmapped rerun cannot publish stale files.
+unmapped_work="{config.out_dir}/bismark/alignments/unmapped_work"
+if [ "{config.unmapped}" = "true" ]; then
+    mkdir -p "$unmapped_work"
+    rm -f "$unmapped_work/{sample}_1_val_1.fq.gz_unmapped_reads_1.fq.gz" \
+          "$unmapped_work/{sample}_2_val_2.fq.gz_unmapped_reads_2.fq.gz" \
+          "{sample}_1_val_1.fq.gz_unmapped_reads_1.fq.gz" \
+          "{sample}_2_val_2.fq.gz_unmapped_reads_2.fq.gz"
+fi
 bismark \\
     -1 "$r1" \\
     -2 "$r2" \\
     --genome {input[8]} \\
     --bam \\
-    $args
+    $args || { echo "error: bismark failed for sample {sample}" >&2; exit 1; }
 # bismark_hisat names its outputs with a _bismark_hisat2_ infix; the port
 # renames them to the canonical bt2-style names so the shared downstream
 # chain works unchanged (cosmetic deviation).
 if [ "{config.aligner}" = "bismark_hisat" ]; then
-    mv {sample}_1_val_1_bismark_hisat2_pe.bam {output[0]}
-    mv {sample}_1_val_1_bismark_hisat2_PE_report.txt {output[1]}
+    mv {sample}_1_val_1_bismark_hisat2_pe.bam {output[0]} || { echo "error: missing Bismark BAM for sample {sample}" >&2; exit 1; }
+    mv {sample}_1_val_1_bismark_hisat2_PE_report.txt {output[1]} || { echo "error: missing Bismark report for sample {sample}" >&2; exit 1; }
 else
-    mv {sample}_1_val_1_bismark_bt2_pe.bam {output[0]}
-    mv {sample}_1_val_1_bismark_bt2_PE_report.txt {output[1]}
+    mv {sample}_1_val_1_bismark_bt2_pe.bam {output[0]} || { echo "error: missing Bismark BAM for sample {sample}" >&2; exit 1; }
+    mv {sample}_1_val_1_bismark_bt2_PE_report.txt {output[1]} || { echo "error: missing Bismark report for sample {sample}" >&2; exit 1; }
 fi
-# --unmapped reads: stage them for bismark_unmapped (declared/published only
-# when unmapped = true, so the default rule has no extra outputs)
+# --unmapped reads: stage this sample's explicit files for bismark_unmapped
+# (declared/published only when unmapped = true). Absence is legitimate
+# (zero unmapped reads); an incomplete pair or a failed move is fatal.
 if [ "{config.unmapped}" = "true" ]; then
-    mkdir -p {config.out_dir}/bismark/alignments/unmapped_work
-    for f in *_unmapped_reads_*.fq.gz *_unmapped_reads.fq.gz; do
-        [ -f "$f" ] && mv "$f" {config.out_dir}/bismark/alignments/unmapped_work/ || true
-    done
+    u1="{sample}_1_val_1.fq.gz_unmapped_reads_1.fq.gz"
+    u2="{sample}_2_val_2.fq.gz_unmapped_reads_2.fq.gz"
+    have1=false; have2=false
+    [ -f "$u1" ] && have1=true
+    [ -f "$u2" ] && have2=true
+    if [ "$have1" != "$have2" ]; then
+        echo "error: Bismark wrote an incomplete unmapped read pair for sample {sample} (R1=$have1 R2=$have2)" >&2
+        exit 1
+    fi
+    if [ "$have1" = true ]; then
+        mv "$u1" "$unmapped_work/" || { echo "error: could not stage unmapped R1 for sample {sample}" >&2; exit 1; }
+        mv "$u2" "$unmapped_work/" || { echo "error: could not stage unmapped R2 for sample {sample}" >&2; exit 1; }
+        echo "bismark_align: sample {sample}: staged the unmapped read pair for publication" >&2
+    else
+        echo "bismark_align: sample {sample}: no unmapped reads written" >&2
+    fi
 fi
 """
 
@@ -2089,28 +2174,39 @@ if [ "{config.aligner}" != "bismark_hisat" ]; then
     pthreads=$(({threads} / n_instances))
     [ $pthreads -ge 2 ] && args="$args -p $pthreads"
 fi
+# Clear this sample's stale unmapped staging files before alignment
+# (sample-scoped; other samples may run concurrently in the shared cwd).
+unmapped_work="{config.out_dir}/bismark/alignments/unmapped_work"
+if [ "{config.unmapped}" = "true" ]; then
+    mkdir -p "$unmapped_work"
+    rm -f "$unmapped_work/{sample}_trimmed.fq.gz_unmapped_reads.fq.gz" \
+          "{sample}_trimmed.fq.gz_unmapped_reads.fq.gz"
+fi
 bismark \\
     "$r1" \\
     --genome {input[4]} \\
     --bam \\
-    $args
+    $args || { echo "error: bismark failed for sample {sample}" >&2; exit 1; }
 # bismark_hisat names its outputs with a _bismark_hisat2_ infix; the port
 # renames them to the canonical bt2-style names (cosmetic deviation, same as
 # the paired-end rule).
 if [ "{config.aligner}" = "bismark_hisat" ]; then
-    mv {sample}_trimmed_bismark_hisat2.bam {output[0]}
-    mv {sample}_trimmed_bismark_hisat2_SE_report.txt {output[1]}
+    mv {sample}_trimmed_bismark_hisat2.bam {output[0]} || { echo "error: missing Bismark SE BAM for sample {sample}" >&2; exit 1; }
+    mv {sample}_trimmed_bismark_hisat2_SE_report.txt {output[1]} || { echo "error: missing Bismark SE report for sample {sample}" >&2; exit 1; }
 else
-    mv {sample}_trimmed_bismark_bt2.bam {output[0]}
-    mv {sample}_trimmed_bismark_bt2_SE_report.txt {output[1]}
+    mv {sample}_trimmed_bismark_bt2.bam {output[0]} || { echo "error: missing Bismark SE BAM for sample {sample}" >&2; exit 1; }
+    mv {sample}_trimmed_bismark_bt2_SE_report.txt {output[1]} || { echo "error: missing Bismark SE report for sample {sample}" >&2; exit 1; }
 fi
-# --unmapped reads: stage them for bismark_unmapped (declared/published only
-# when unmapped = true, so the default rule has no extra outputs)
+# --unmapped read: stage the explicit file for bismark_unmapped_se; absence
+# is legitimate (zero unmapped reads), a failed move is fatal.
 if [ "{config.unmapped}" = "true" ]; then
-    mkdir -p {config.out_dir}/bismark/alignments/unmapped_work
-    for f in *_unmapped_reads_*.fq.gz *_unmapped_reads.fq.gz; do
-        [ -f "$f" ] && mv "$f" {config.out_dir}/bismark/alignments/unmapped_work/ || true
-    done
+    u="{sample}_trimmed.fq.gz_unmapped_reads.fq.gz"
+    if [ -f "$u" ]; then
+        mv "$u" "$unmapped_work/" || { echo "error: could not stage unmapped read for sample {sample}" >&2; exit 1; }
+        echo "bismark_align_se: sample {sample}: staged the unmapped read for publication" >&2
+    else
+        echo "bismark_align_se: sample {sample}: no unmapped reads written" >&2
+    fi
 fi
 """
 
@@ -2190,22 +2286,44 @@ fi
 pthreads={threads}
 [ $pthreads -lt 2 ] && pthreads=2
 args="$args -p $pthreads"
+# Clear this sample's stale unmapped staging files before alignment
+# (sample-scoped; shared cwd).
+unmapped_work="{config.out_dir}/bismark/alignments/unmapped_work"
+if [ "{config.unmapped}" = "true" ]; then
+    mkdir -p "$unmapped_work"
+    rm -f "$unmapped_work/{sample}_1_val_1.fq.gz_unmapped_reads_1.fq.gz" \
+          "$unmapped_work/{sample}_2_val_2.fq.gz_unmapped_reads_2.fq.gz" \
+          "{sample}_1_val_1.fq.gz_unmapped_reads_1.fq.gz" \
+          "{sample}_2_val_2.fq.gz_unmapped_reads_2.fq.gz"
+fi
 bismark \\
     -1 "$r1" \\
     -2 "$r2" \\
     --genome refs/FastaRef \\
     --bam \\
     --five_base_index "$PREFIX" \\
-    $args
-mv {sample}_1_val_1_bismark_bwamem3_pe.bam {output[0]}
-mv {sample}_1_val_1_bismark_bwamem3_PE_report.txt {output[1]}
-# --unmapped reads: stage them for bismark_unmapped (declared/published only
-# when unmapped = true, so the default rule has no extra outputs)
+    $args || { echo "error: Bismark 5-Base/TAPS alignment failed for sample {sample}" >&2; exit 1; }
+mv {sample}_1_val_1_bismark_bwamem3_pe.bam {output[0]} || { echo "error: missing Bismark 5-Base BAM for sample {sample}" >&2; exit 1; }
+mv {sample}_1_val_1_bismark_bwamem3_PE_report.txt {output[1]} || { echo "error: missing Bismark 5-Base report for sample {sample}" >&2; exit 1; }
+# --unmapped reads: stage the explicit pair for bismark_unmapped; absence is
+# legitimate (zero unmapped reads), an incomplete pair or failed move is fatal.
 if [ "{config.unmapped}" = "true" ]; then
-    mkdir -p {config.out_dir}/bismark/alignments/unmapped_work
-    for f in *_unmapped_reads_*.fq.gz *_unmapped_reads.fq.gz; do
-        [ -f "$f" ] && mv "$f" {config.out_dir}/bismark/alignments/unmapped_work/ || true
-    done
+    u1="{sample}_1_val_1.fq.gz_unmapped_reads_1.fq.gz"
+    u2="{sample}_2_val_2.fq.gz_unmapped_reads_2.fq.gz"
+    have1=false; have2=false
+    [ -f "$u1" ] && have1=true
+    [ -f "$u2" ] && have2=true
+    if [ "$have1" != "$have2" ]; then
+        echo "error: Bismark 5-Base/TAPS wrote an incomplete unmapped read pair for sample {sample} (R1=$have1 R2=$have2)" >&2
+        exit 1
+    fi
+    if [ "$have1" = true ]; then
+        mv "$u1" "$unmapped_work/" || { echo "error: could not stage unmapped R1 for sample {sample}" >&2; exit 1; }
+        mv "$u2" "$unmapped_work/" || { echo "error: could not stage unmapped R2 for sample {sample}" >&2; exit 1; }
+        echo "bismark_align_5base: sample {sample}: staged the unmapped read pair for publication" >&2
+    else
+        echo "bismark_align_5base: sample {sample}: no unmapped reads written" >&2
+    fi
 fi
 """
 
@@ -2267,6 +2385,7 @@ description = "Align reads with bwameth (bwa-meth, paired-end or single-end)"
 when = "config.aligner == \"bwameth\""
 depends_on = ["config_guard", "bwameth_index"]
 shell = """
+set -o pipefail
 export BWA_METH_SKIP_TIME_CHECKS=1
 root=$PWD
 SCRATCH=$(mktemp -d "${TMPDIR:-/tmp}/bwameth_align.{sample}.XXXXXX") || exit 1
@@ -2279,15 +2398,24 @@ fi
 # the shared index directory or a shared repo-root staging dir.
 mkdir -p "$SCRATCH/bwameth_ref"
 for f in refs/BwamethIndex/*; do
-    ln -s "$root/$f" "$SCRATCH/bwameth_ref/$(basename "$f")"
+    ln -s "$root/$f" "$SCRATCH/bwameth_ref/$(basename "$f")" || exit 1
 done
-# The FASTA may be configured as a relative or an absolute path; make the
-# symlink absolute either way.
-case "{config.fasta}" in
-    /*) fasta_abs="{config.fasta}" ;;
-    *)  fasta_abs="$root/{config.fasta}" ;;
-esac
-ln -sf "$fasta_abs" "$SCRATCH/bwameth_ref/$fa"
+# For an uncompressed FASTA the index dir holds no copy of the FASTA (it was
+# only staged for indexing and removed), so link the configured FASTA in.
+# For a gzipped FASTA the index dir holds the decompressed reference.fa the
+# index was actually built from; keep that link instead of overwriting it
+# with the gzipped original.
+if [[ {config.fasta} != *.gz ]]; then
+    case "{config.fasta}" in
+        /*) fasta_abs="{config.fasta}" ;;
+        *)  fasta_abs="$root/{config.fasta}" ;;
+    esac
+    ln -sf "$fasta_abs" "$SCRATCH/bwameth_ref/$fa" || exit 1
+fi
+if [ ! -e "$SCRATCH/bwameth_ref/$fa" ]; then
+    echo "error: bwameth_align: no reference FASTA $fa in refs/BwamethIndex for sample {sample}" >&2
+    exit 1
+fi
 # Reads: trimmed, else concatenated (multi-pair), else raw. Single-end
 # samples (upstream meta.single_end) pass one read positionally.
 if [ "{meta.endedness}" = "SE" ]; then
@@ -2311,12 +2439,17 @@ else
     fi
     reads="$r1 $r2"
 fi
-bwameth.py \\
+if ! bwameth.py \\
     -t {threads} \\
     --reference "$SCRATCH/bwameth_ref/$fa" \\
     $reads \\
-    | samtools view -@ {threads} -bhS -o {sample}.bam -
-mv {sample}.bam {output[0]}
+    | samtools view -@ {threads} -bhS -o {sample}.bam -; then
+    echo "error: bwameth.py or samtools view failed for sample {sample}" >&2
+    rm -f {sample}.bam
+    exit 1
+fi
+[ -s {sample}.bam ] || { echo "error: bwameth alignment wrote no BAM for sample {sample}" >&2; exit 1; }
+mv {sample}.bam {output[0]} || { echo "error: could not publish the bwameth BAM for sample {sample}" >&2; exit 1; }
 """
 
 [rules.resources]
@@ -2356,7 +2489,12 @@ description = "Align reads with BWA-MEM and sort (upstream BWA_MEM, paired-end o
 when = "config.aligner == \"bwamem\""
 depends_on = ["config_guard", "bwa_index"]
 shell = """
+set -o pipefail
 INDEX=$(find -L refs/BwaMemIndex -name "*.amb" | sed 's/\\.amb$//')
+if [ -z "$INDEX" ]; then
+    echo "error: no bwa index prefix (*.amb) under refs/BwaMemIndex" >&2
+    exit 1
+fi
 if [ "{meta.endedness}" = "SE" ]; then
     r1="{input[2]}"
     if [ ! -f "$r1" ]; then
@@ -2378,21 +2516,31 @@ else
     fi
     reads="$r1 $r2"
 fi
+rm -f {sample}.bam
 # fgumi zipper needs the alignments in input/query-name order; upstream runs
 # BWA_MEM with sort_bam=false on the UMI route. skip_deduplication keeps the
 # normal sorted alignment (the canonical staging rule consumes it).
 if [ "{config.with_umi}" = "true" ] && [ "{config.skip_deduplication}" != "true" ]; then
     # Input order for fgumi zipper, but a real BAM (bwa emits SAM text).
-    bwa mem -t {threads} "$INDEX" $reads \
-        | samtools view -@ {threads} -b -o {sample}.bam -
+    if ! bwa mem -t {threads} "$INDEX" $reads \
+        | samtools view -@ {threads} -b -o {sample}.bam -; then
+        echo "error: bwa mem or samtools view failed for sample {sample}" >&2
+        rm -f {sample}.bam
+        exit 1
+    fi
 else
-    bwa mem \\
+    if ! bwa mem \\
         -t {threads} \\
         "$INDEX" \\
         $reads \\
-        | samtools sort --threads {threads} -o {sample}.bam -
+        | samtools sort --threads {threads} -o {sample}.bam -; then
+        echo "error: bwa mem or samtools sort failed for sample {sample}" >&2
+        rm -f {sample}.bam
+        exit 1
+    fi
 fi
-mv {sample}.bam {output[0]}
+[ -s {sample}.bam ] || { echo "error: bwa mem wrote no BAM for sample {sample}" >&2; exit 1; }
+mv {sample}.bam {output[0]} || { echo "error: could not publish the bwa-mem BAM for sample {sample}" >&2; exit 1; }
 """
 
 [rules.resources]
@@ -2463,7 +2611,8 @@ else
     meth="--meth"
 fi
 rg=$(printf '@RG\\tID:%s\\tSM:%s\\tLB:%s\\tPL:ILLUMINA' {sample} {sample} {sample})
-bwa-mem3 \\
+rm -f {sample}.unsorted.bam
+if ! bwa-mem3 \\
     mem \\
     $meth \\
     -K 150000000 \\
@@ -2474,8 +2623,13 @@ bwa-mem3 \\
     | samtools view \\
         --output-fmt-option level=1 \\
         -@ {threads} \\
-        -o {sample}.unsorted.bam -
-mv {sample}.unsorted.bam {output[0]}
+        -o {sample}.unsorted.bam -; then
+    echo "error: bwa-mem3 or samtools view failed for sample {sample}" >&2
+    rm -f {sample}.unsorted.bam
+    exit 1
+fi
+[ -s {sample}.unsorted.bam ] || { echo "error: bwa-mem3 wrote no unsorted BAM for sample {sample}" >&2; exit 1; }
+mv {sample}.unsorted.bam {output[0]} || { echo "error: could not publish the bwa-mem3 unsorted BAM for sample {sample}" >&2; exit 1; }
 """
 
 [rules.resources]
@@ -2544,7 +2698,8 @@ else
     meth="--meth"
 fi
 rg=$(printf '@RG\\tID:%s\\tSM:%s\\tLB:%s\\tPL:ILLUMINA' {sample} {sample} {sample})
-bwa-mem3 \\
+rm -f {sample}.sorted.bam {sample}.sorted.bam.bai
+if ! bwa-mem3 \\
     mem \\
     $meth \\
     -K 150000000 \\
@@ -2556,9 +2711,14 @@ bwa-mem3 \\
         --threads {threads} \\
         --write-index \\
         -T "$SCRATCH/{sample}.sorted" \\
-        -o '{sample}.sorted.bam##idx##{sample}.sorted.bam.bai' -
-mv {sample}.sorted.bam {output[0]}
-mv {sample}.sorted.bam.bai {output[1]}
+        -o '{sample}.sorted.bam##idx##{sample}.sorted.bam.bai' -; then
+    echo "error: bwa-mem3 or samtools sort failed for sample {sample}" >&2
+    rm -f {sample}.sorted.bam {sample}.sorted.bam.bai
+    exit 1
+fi
+[ -s {sample}.sorted.bam ] && [ -s {sample}.sorted.bam.bai ] || { echo "error: bwa-mem3 wrote no sorted BAM/BAI for sample {sample}" >&2; exit 1; }
+mv {sample}.sorted.bam {output[0]} || { echo "error: could not publish the bwa-mem3 sorted BAM for sample {sample}" >&2; exit 1; }
+mv {sample}.sorted.bam.bai {output[1]} || { echo "error: could not publish the bwa-mem3 BAI for sample {sample}" >&2; exit 1; }
 """
 
 [rules.resources]
@@ -2589,19 +2749,26 @@ output = ["{config.out_dir}/bismark/deduplicated/{sample}.deduplicated.sorted.ba
 description = "Sort the deduplicated Bismark BAM with samtools (paired-end or single-end)"
 when = "config.aligner == \"bismark\" || config.aligner == \"bismark_hisat\""
 shell = """
+set -o pipefail
 SCRATCH=$(mktemp -d "${TMPDIR:-/tmp}/samtools_sort.{sample}.XXXXXX") || exit 1
 trap 'rm -rf "$SCRATCH"' EXIT
 bam="{input[0]}"
 [ "{meta.endedness}" = "SE" ] && bam="{input[1]}"
-samtools cat \\
+rm -f {sample}.deduplicated.sorted.bam
+if ! samtools cat \\
     "$bam" \\
 | \\
 samtools sort \\
     -T "$SCRATCH/{sample}.deduplicated.sorted" \\
     --threads {threads} \\
     -o {sample}.deduplicated.sorted.bam \\
-    -
-mv {sample}.deduplicated.sorted.bam {output[0]}
+    -; then
+    echo "error: samtools cat/sort failed for sample {sample}" >&2
+    rm -f {sample}.deduplicated.sorted.bam
+    exit 1
+fi
+[ -s {sample}.deduplicated.sorted.bam ] || { echo "error: samtools sort wrote no BAM for sample {sample}" >&2; exit 1; }
+mv {sample}.deduplicated.sorted.bam {output[0]} || { echo "error: could not publish the sorted BAM for sample {sample}" >&2; exit 1; }
 """
 
 [rules.resources]
@@ -2621,17 +2788,24 @@ output = ["{config.out_dir}/{config.aligner}/alignments/{sample}.sorted.bam"]
 description = "Sort the bwameth/bwamem alignment BAM with samtools (prefix {sample}.sorted)"
 when = "(config.aligner == \"bwameth\" || config.aligner == \"bwamem\") && !(config.with_umi && !config.skip_deduplication)"
 shell = """
+set -o pipefail
 SCRATCH=$(mktemp -d "${TMPDIR:-/tmp}/samtools_sort_alignment.{sample}.XXXXXX") || exit 1
 trap 'rm -rf "$SCRATCH"' EXIT
-samtools cat \\
+rm -f {sample}.sorted.bam
+if ! samtools cat \\
     {input[0]} \\
 | \\
 samtools sort \\
     -T "$SCRATCH/{sample}.sorted" \\
     --threads {threads} \\
     -o {sample}.sorted.bam \\
-    -
-mv {sample}.sorted.bam {output[0]}
+    -; then
+    echo "error: samtools cat/sort failed for sample {sample}" >&2
+    rm -f {sample}.sorted.bam
+    exit 1
+fi
+[ -s {sample}.sorted.bam ] || { echo "error: samtools sort wrote no BAM for sample {sample}" >&2; exit 1; }
+mv {sample}.sorted.bam {output[0]} || { echo "error: could not publish the sorted alignment BAM for sample {sample}" >&2; exit 1; }
 """
 
 [rules.resources]
@@ -2706,12 +2880,18 @@ when = "config.aligner == \"bwameth\" || config.aligner == \"bwamem\""
 shell = """
 bam="{input[0]}"
 [ ! -f "$bam" ] && bam="{input[1]}"
-samtools \\
+rm -f {sample}.flagstat
+if ! samtools \\
     flagstat \\
     --threads {threads} \\
     "$bam" \\
-    > {sample}.flagstat
-mv {sample}.flagstat {output[0]}
+    > {sample}.flagstat; then
+    echo "error: samtools flagstat failed for sample {sample}" >&2
+    rm -f {sample}.flagstat
+    exit 1
+fi
+[ -s {sample}.flagstat ] || { echo "error: samtools flagstat wrote no output for sample {sample}" >&2; exit 1; }
+mv {sample}.flagstat {output[0]} || { echo "error: could not publish the flagstat for sample {sample}" >&2; exit 1; }
 """
 
 [rules.resources]
@@ -2737,12 +2917,18 @@ when = "config.aligner == \"bwameth\" || config.aligner == \"bwamem\""
 shell = """
 bam="{input[0]}"
 [ ! -f "$bam" ] && bam="{input[1]}"
-samtools \\
+rm -f {sample}.stats
+if ! samtools \\
     stats \\
     --threads {threads} \\
     "$bam" \\
-    > {sample}.stats
-mv {sample}.stats {output[0]}
+    > {sample}.stats; then
+    echo "error: samtools stats failed for sample {sample}" >&2
+    rm -f {sample}.stats
+    exit 1
+fi
+[ -s {sample}.stats ] || { echo "error: samtools stats wrote no output for sample {sample}" >&2; exit 1; }
+mv {sample}.stats {output[0]} || { echo "error: could not publish the stats for sample {sample}" >&2; exit 1; }
 """
 
 [rules.resources]
@@ -2769,12 +2955,18 @@ shell = """
 bam="{input[0]}"
 [ ! -f "$bam" ] && bam="{input[1]}"
 # Note: --threads value represents *additional* CPUs (total = 1 + --threads)
-samtools \\
+rm -f {sample}.idxstats
+if ! samtools \\
     idxstats \\
     --threads $(({threads} - 1)) \\
     "$bam" \\
-    > {sample}.idxstats
-mv {sample}.idxstats {output[0]}
+    > {sample}.idxstats; then
+    echo "error: samtools idxstats failed for sample {sample}" >&2
+    rm -f {sample}.idxstats
+    exit 1
+fi
+[ -s {sample}.idxstats ] || { echo "error: samtools idxstats wrote no output for sample {sample}" >&2; exit 1; }
+mv {sample}.idxstats {output[0]} || { echo "error: could not publish the idxstats for sample {sample}" >&2; exit 1; }
 """
 
 [rules.resources]
@@ -2801,12 +2993,18 @@ when = "config.aligner == \"bwamem3\""
 shell = """
 bam="{input[0]}"
 [ ! -f "$bam" ] && bam="{input[1]}"
-samtools \\
+rm -f {sample}.flagstat
+if ! samtools \\
     flagstat \\
     --threads {threads} \\
     "$bam" \\
-    > {sample}.flagstat
-mv {sample}.flagstat {output[0]}
+    > {sample}.flagstat; then
+    echo "error: samtools flagstat failed for sample {sample}" >&2
+    rm -f {sample}.flagstat
+    exit 1
+fi
+[ -s {sample}.flagstat ] || { echo "error: samtools flagstat wrote no output for sample {sample}" >&2; exit 1; }
+mv {sample}.flagstat {output[0]} || { echo "error: could not publish the flagstat for sample {sample}" >&2; exit 1; }
 """
 
 [rules.resources]
@@ -2834,13 +3032,19 @@ depends_on = ["samtools_faidx"]
 shell = """
 bam="{input[0]}"
 [ ! -f "$bam" ] && bam="{input[1]}"
-samtools \\
+rm -f {sample}.stats
+if ! samtools \\
     stats \\
     --threads {threads} \\
     --reference {input[2]} \\
     "$bam" \\
-    > {sample}.stats
-mv {sample}.stats {output[0]}
+    > {sample}.stats; then
+    echo "error: samtools stats failed for sample {sample}" >&2
+    rm -f {sample}.stats
+    exit 1
+fi
+[ -s {sample}.stats ] || { echo "error: samtools stats wrote no output for sample {sample}" >&2; exit 1; }
+mv {sample}.stats {output[0]} || { echo "error: could not publish the stats for sample {sample}" >&2; exit 1; }
 """
 
 [rules.resources]
@@ -2994,9 +3198,9 @@ deduplicate_bismark \\
     --parallel $pthreads \\
     $barcode_args \\
     -p \\
-    --bam {input[0]}
-mv {sample}_1_val_1_bismark_bt2_pe.deduplicated.bam {output[0]}
-mv {sample}_1_val_1_bismark_bt2_pe.deduplication_report.txt {output[1]}
+    --bam {input[0]} || { echo "error: deduplicate_bismark failed for sample {sample}" >&2; exit 1; }
+mv {sample}_1_val_1_bismark_bt2_pe.deduplicated.bam {output[0]} || { echo "error: deduplicate_bismark wrote no BAM for sample {sample}" >&2; exit 1; }
+mv {sample}_1_val_1_bismark_bt2_pe.deduplication_report.txt {output[1]} || { echo "error: deduplicate_bismark wrote no report for sample {sample}" >&2; exit 1; }
 """
 
 [rules.resources]
@@ -3032,9 +3236,9 @@ deduplicate_bismark \\
     --parallel $pthreads \\
     $barcode_args \\
     -s \\
-    --bam {input[0]}
-mv {sample}_trimmed_bismark_bt2.deduplicated.bam {output[0]}
-mv {sample}_trimmed_bismark_bt2.deduplication_report.txt {output[1]}
+    --bam {input[0]} || { echo "error: deduplicate_bismark (single-end) failed for sample {sample}" >&2; exit 1; }
+mv {sample}_trimmed_bismark_bt2.deduplicated.bam {output[0]} || { echo "error: deduplicate_bismark wrote no SE BAM for sample {sample}" >&2; exit 1; }
+mv {sample}_trimmed_bismark_bt2.deduplication_report.txt {output[1]} || { echo "error: deduplicate_bismark wrote no SE report for sample {sample}" >&2; exit 1; }
 """
 
 [rules.resources]
@@ -3073,9 +3277,9 @@ picard \\
     --INPUT {input[0]} \\
     --OUTPUT {sample}.markdup.sorted.bam \\
     --REFERENCE_SEQUENCE refs/FastaRef/reference.fa \\
-    --METRICS_FILE {sample}.markdup.sorted.metrics.txt
-mv {sample}.markdup.sorted.bam {output[0]}
-mv {sample}.markdup.sorted.metrics.txt {output[1]}
+    --METRICS_FILE {sample}.markdup.sorted.metrics.txt || { echo "error: Picard MarkDuplicates failed for sample {sample}" >&2; exit 1; }
+mv {sample}.markdup.sorted.bam {output[0]} || { echo "error: Picard MarkDuplicates wrote no BAM for sample {sample}" >&2; exit 1; }
+mv {sample}.markdup.sorted.metrics.txt {output[1]} || { echo "error: Picard MarkDuplicates wrote no metrics for sample {sample}" >&2; exit 1; }
 """
 
 [rules.resources]
@@ -3131,8 +3335,8 @@ picard \\
     --RGID 1 --RGLB lib1 --RGPL illumina --RGPU unit1 --RGSM sample1 \\
     --REFERENCE_SEQUENCE refs/FastaRef/reference.fa \\
     --INPUT {input[0]} \\
-    --OUTPUT {sample}.bam
-mv {sample}.bam {output[0]}
+    --OUTPUT {sample}.bam || { echo "error: Picard AddOrReplaceReadGroups failed for sample {sample}" >&2; exit 1; }
+mv {sample}.bam {output[0]} || { echo "error: Picard AddOrReplaceReadGroups wrote no BAM for sample {sample}" >&2; exit 1; }
 """
 
 [rules.resources]
@@ -3171,9 +3375,9 @@ picard \\
     --INPUT {input[0]} \\
     --OUTPUT {sample}.markdup.sorted.bam \\
     --REFERENCE_SEQUENCE refs/FastaRef/reference.fa \\
-    --METRICS_FILE {sample}.markdup.sorted.metrics.txt
-mv {sample}.markdup.sorted.bam {output[0]}
-mv {sample}.markdup.sorted.metrics.txt {output[1]}
+    --METRICS_FILE {sample}.markdup.sorted.metrics.txt || { echo "error: Picard MarkDuplicates failed for sample {sample}" >&2; exit 1; }
+mv {sample}.markdup.sorted.bam {output[0]} || { echo "error: Picard MarkDuplicates wrote no BAM for sample {sample}" >&2; exit 1; }
+mv {sample}.markdup.sorted.metrics.txt {output[1]} || { echo "error: Picard MarkDuplicates wrote no metrics for sample {sample}" >&2; exit 1; }
 """
 
 [rules.resources]
@@ -3243,10 +3447,10 @@ dupblaster \\
     --metrics-prefix {sample}.markdup \\
     --single-end-strategy $strategy \\
     ${seq_dup}--compression-level 1 \\
-    --tmp-dir "$SCRATCH"
-mv {sample}.markdup.bam {output[0]}
-mv {sample}.markdup.duplicate-metrics.tsv {output[1]}
-mv {sample}.markdup.duplication-sampled.tsv {output[2]}
+    --tmp-dir "$SCRATCH" || { echo "error: dupblaster failed for sample {sample}" >&2; exit 1; }
+mv {sample}.markdup.bam {output[0]} || { echo "error: dupblaster wrote no BAM for sample {sample}" >&2; exit 1; }
+mv {sample}.markdup.duplicate-metrics.tsv {output[1]} || { echo "error: dupblaster wrote no duplicate metrics for sample {sample}" >&2; exit 1; }
+mv {sample}.markdup.duplication-sampled.tsv {output[2]} || { echo "error: dupblaster wrote no sampled metrics for sample {sample}" >&2; exit 1; }
 # Undeclared optional dupblaster outputs stay out of the project root.
 rm -f {sample}.markdup.duplication-sampled.pdf {sample}.markdup.duplication-spectrum.tsv {sample}.markdup.sequencing-units.tsv
 """
@@ -3277,9 +3481,9 @@ mako \\
     --input {input[0]} \\
     --output {sample}.markdup.sorted.bam \\
     --threads {threads} \\
-    --order coordinate --write-index --max-memory 256M --tmp-dir "$SCRATCH"
-mv {sample}.markdup.sorted.bam {output[0]}
-mv {sample}.markdup.sorted.bam.bai {output[1]}
+    --order coordinate --write-index --max-memory 256M --tmp-dir "$SCRATCH" || { echo "error: mako failed for sample {sample}" >&2; exit 1; }
+mv {sample}.markdup.sorted.bam {output[0]} || { echo "error: mako wrote no BAM for sample {sample}" >&2; exit 1; }
+mv {sample}.markdup.sorted.bam.bai {output[1]} || { echo "error: mako wrote no BAI for sample {sample}" >&2; exit 1; }
 """
 
 [rules.resources]
@@ -3317,9 +3521,9 @@ picard \\
     --INPUT {input[0]} \\
     --OUTPUT {sample}.markdup.sorted.bam \\
     --REFERENCE_SEQUENCE refs/FastaRef/reference.fa \\
-    --METRICS_FILE {sample}.markdup.sorted.metrics.txt
-mv {sample}.markdup.sorted.bam {output[0]}
-mv {sample}.markdup.sorted.metrics.txt {output[1]}
+    --METRICS_FILE {sample}.markdup.sorted.metrics.txt || { echo "error: Picard MarkDuplicates failed for sample {sample}" >&2; exit 1; }
+mv {sample}.markdup.sorted.bam {output[0]} || { echo "error: Picard MarkDuplicates wrote no BAM for sample {sample}" >&2; exit 1; }
+mv {sample}.markdup.sorted.metrics.txt {output[1]} || { echo "error: Picard MarkDuplicates wrote no metrics for sample {sample}" >&2; exit 1; }
 """
 
 [rules.resources]
@@ -3389,13 +3593,21 @@ output = [
 description = "Extract per-context methylation calls, bedGraph and coverage with bismark_methylation_extractor (paired-end)"
 when = "(config.aligner == \"bismark\" || config.aligner == \"bismark_hisat\") && {meta.endedness} != 'SE' && !config.comprehensive"
 shell = """
+set -euo pipefail
+root=$PWD
+SCRATCH=$(mktemp -d "${TMPDIR:-/tmp}/bismark_methylationextractor.{sample}.XXXXXX") || exit 1
+trap 'rm -rf "$SCRATCH"' EXIT
 prefix={sample}_1_val_1_bismark_bt2_pe.deduplicated
+# Clear this sample's stale extractor outputs in the shared cwd so a failed or
+# empty rerun cannot publish files from an earlier run.
+rm -f "$prefix".bedGraph.gz "$prefix".bismark.cov.gz "$prefix"_splitting_report.txt "$prefix".M-bias.txt \\
+      CpG_*_"$prefix".txt.gz CHG_*_"$prefix".txt.gz CHH_*_"$prefix".txt.gz
 args=""
-[ "{config.comprehensive}" = "true" ] && args="$args --comprehensive"
-[ -n "{config.meth_cutoff}" ] && args="$args --cutoff {config.meth_cutoff}"
-[ "{config.nomeseq}" = "true" ] && args="$args --CX"
-[ {config.ignore_r1} -gt 0 ] && args="$args --ignore {config.ignore_r1}"
-[ {config.ignore_3prime_r1} -gt 0 ] && args="$args --ignore_3prime {config.ignore_3prime_r1}"
+if [ "{config.comprehensive}" = "true" ]; then args="$args --comprehensive"; fi
+if [ -n "{config.meth_cutoff}" ]; then args="$args --cutoff {config.meth_cutoff}"; fi
+if [ "{config.nomeseq}" = "true" ]; then args="$args --CX"; fi
+if [ {config.ignore_r1} -gt 0 ]; then args="$args --ignore {config.ignore_r1}"; fi
+if [ {config.ignore_3prime_r1} -gt 0 ]; then args="$args --ignore_3prime {config.ignore_3prime_r1}"; fi
 if [ "{config.no_overlap}" = "true" ]; then
     args="$args --no_overlap"
 else
@@ -3426,41 +3638,41 @@ ignore_3prime_r2="{config.ignore_3prime_r2}"
 if [ -z "$ignore_3prime_r2" ]; then
     if [ "$r2_3p_handled" = true ]; then ignore_3prime_r2=0; else ignore_3prime_r2=2; fi
 fi
-[ "$ignore_r2" -gt 0 ] && args="$args --ignore_r2 $ignore_r2"
-[ "$ignore_3prime_r2" -gt 0 ] && args="$args --ignore_3prime_r2 $ignore_3prime_r2"
-bismark_methylation_extractor \\
+if [ "$ignore_r2" -gt 0 ]; then args="$args --ignore_r2 $ignore_r2"; fi
+if [ "$ignore_3prime_r2" -gt 0 ]; then args="$args --ignore_3prime_r2 $ignore_3prime_r2"; fi
+if ! extractor_out=$(bismark_methylation_extractor \\
     {input[0]} \\
     --bedGraph \\
     --counts \\
     --gzip \\
     --report \\
     -p \\
-    $args
-mv "$prefix".bedGraph.gz {config.out_dir}/bismark/methylation_calls/bedGraph/"$prefix".bedGraph.gz
-mv "$prefix".bismark.cov.gz {config.out_dir}/bismark/methylation_calls/methylation_coverage/"$prefix".bismark.cov.gz
-mv "$prefix"_splitting_report.txt {config.out_dir}/bismark/methylation_calls/splitting_report/"$prefix"_splitting_report.txt
-mv "$prefix".M-bias.txt {config.out_dir}/bismark/methylation_calls/mbias/"$prefix".M-bias.txt
-# Bismark 3.6.0 deletes empty per-context call files. Upstream's *.txt.gz
-# glob simply omits them; oxo-flow validates every declared output, so a
-# missing file becomes an empty gzip placeholder instead.
-move_calls() {
-    if [ -f "$1" ]; then
-        mv "$1" "$2"
-    else
-        printf '' | gzip -c > "$2"
-    fi
-}
-if [ "{config.comprehensive}" = "true" ]; then
-    move_calls "CpG_context_"$prefix".txt.gz" {config.out_dir}/bismark/methylation_calls/methylation_calls/CpG_context_"$prefix".txt.gz
-    move_calls "CHG_context_"$prefix".txt.gz" {config.out_dir}/bismark/methylation_calls/methylation_calls/CHG_context_"$prefix".txt.gz
-    move_calls "CHH_context_"$prefix".txt.gz" {config.out_dir}/bismark/methylation_calls/methylation_calls/CHH_context_"$prefix".txt.gz
-else
-    for ctx in CpG CHG CHH; do
-        for strand in OT OB CTOT CTOB; do
-            move_calls "$ctx"_"$strand"_"$prefix".txt.gz {config.out_dir}/bismark/methylation_calls/methylation_calls/"$ctx"_"$strand"_"$prefix".txt.gz
-        done
-    done
+    $args 2>&1); then
+    printf '%s\\n' "$extractor_out" >&2
+    echo "error: bismark_methylation_extractor failed for sample {sample}" >&2
+    exit 1
 fi
+printf '%s\\n' "$extractor_out" > "$SCRATCH/extractor.log"
+printf '%s\\n' "$extractor_out" >&2
+calls_dir={config.out_dir}/bismark/methylation_calls
+mkdir -p "$calls_dir/bedGraph" "$calls_dir/methylation_coverage" "$calls_dir/splitting_report" "$calls_dir/mbias" "$calls_dir/methylation_calls"
+for f in "$prefix".bedGraph.gz "$prefix".bismark.cov.gz "$prefix"_splitting_report.txt "$prefix".M-bias.txt; do
+    if [ ! -f "$f" ]; then
+        echo "error: bismark_methylation_extractor wrote no $f for sample {sample}" >&2
+        exit 1
+    fi
+done
+mv "$prefix".bedGraph.gz "$calls_dir/bedGraph/" || { echo "error: could not move the bedGraph for sample {sample}" >&2; exit 1; }
+mv "$prefix".bismark.cov.gz "$calls_dir/methylation_coverage/" || { echo "error: could not move the coverage file for sample {sample}" >&2; exit 1; }
+mv "$prefix"_splitting_report.txt "$calls_dir/splitting_report/" || { echo "error: could not move the splitting report for sample {sample}" >&2; exit 1; }
+mv "$prefix".M-bias.txt "$calls_dir/mbias/" || { echo "error: could not move the M-bias report for sample {sample}" >&2; exit 1; }
+# Bismark 3.6.0 deletes empty per-context call files and logs each decision;
+# bin/bismark_move_calls.sh publishes a valid empty gzip placeholder ONLY for
+# contexts the log reports as empty (a missing file with no such log line is
+# fatal). It validates every gzip and logs the counts.
+mode=split
+if [ "{config.comprehensive}" = "true" ]; then mode=comprehensive; fi
+"$root/bin/bismark_move_calls.sh" "$mode" "$prefix" "$calls_dir/methylation_calls" "$SCRATCH/extractor.log"
 """
 
 [rules.resources]
@@ -3489,13 +3701,21 @@ output = [
 description = "Extract merged methylation calls with bismark_methylation_extractor --comprehensive (paired-end)"
 when = "(config.aligner == \"bismark\" || config.aligner == \"bismark_hisat\") && {meta.endedness} != 'SE' && config.comprehensive"
 shell = """
+set -euo pipefail
+root=$PWD
+SCRATCH=$(mktemp -d "${TMPDIR:-/tmp}/bismark_methylationextractor.{sample}.XXXXXX") || exit 1
+trap 'rm -rf "$SCRATCH"' EXIT
 prefix={sample}_1_val_1_bismark_bt2_pe.deduplicated
+# Clear this sample's stale extractor outputs in the shared cwd so a failed or
+# empty rerun cannot publish files from an earlier run.
+rm -f "$prefix".bedGraph.gz "$prefix".bismark.cov.gz "$prefix"_splitting_report.txt "$prefix".M-bias.txt \\
+      CpG_*_"$prefix".txt.gz CHG_*_"$prefix".txt.gz CHH_*_"$prefix".txt.gz
 args=""
-[ "{config.comprehensive}" = "true" ] && args="$args --comprehensive"
-[ -n "{config.meth_cutoff}" ] && args="$args --cutoff {config.meth_cutoff}"
-[ "{config.nomeseq}" = "true" ] && args="$args --CX"
-[ {config.ignore_r1} -gt 0 ] && args="$args --ignore {config.ignore_r1}"
-[ {config.ignore_3prime_r1} -gt 0 ] && args="$args --ignore_3prime {config.ignore_3prime_r1}"
+if [ "{config.comprehensive}" = "true" ]; then args="$args --comprehensive"; fi
+if [ -n "{config.meth_cutoff}" ]; then args="$args --cutoff {config.meth_cutoff}"; fi
+if [ "{config.nomeseq}" = "true" ]; then args="$args --CX"; fi
+if [ {config.ignore_r1} -gt 0 ]; then args="$args --ignore {config.ignore_r1}"; fi
+if [ {config.ignore_3prime_r1} -gt 0 ]; then args="$args --ignore_3prime {config.ignore_3prime_r1}"; fi
 if [ "{config.no_overlap}" = "true" ]; then
     args="$args --no_overlap"
 else
@@ -3526,41 +3746,41 @@ ignore_3prime_r2="{config.ignore_3prime_r2}"
 if [ -z "$ignore_3prime_r2" ]; then
     if [ "$r2_3p_handled" = true ]; then ignore_3prime_r2=0; else ignore_3prime_r2=2; fi
 fi
-[ "$ignore_r2" -gt 0 ] && args="$args --ignore_r2 $ignore_r2"
-[ "$ignore_3prime_r2" -gt 0 ] && args="$args --ignore_3prime_r2 $ignore_3prime_r2"
-bismark_methylation_extractor \\
+if [ "$ignore_r2" -gt 0 ]; then args="$args --ignore_r2 $ignore_r2"; fi
+if [ "$ignore_3prime_r2" -gt 0 ]; then args="$args --ignore_3prime_r2 $ignore_3prime_r2"; fi
+if ! extractor_out=$(bismark_methylation_extractor \\
     {input[0]} \\
     --bedGraph \\
     --counts \\
     --gzip \\
     --report \\
     -p \\
-    $args
-mv "$prefix".bedGraph.gz {config.out_dir}/bismark/methylation_calls/bedGraph/"$prefix".bedGraph.gz
-mv "$prefix".bismark.cov.gz {config.out_dir}/bismark/methylation_calls/methylation_coverage/"$prefix".bismark.cov.gz
-mv "$prefix"_splitting_report.txt {config.out_dir}/bismark/methylation_calls/splitting_report/"$prefix"_splitting_report.txt
-mv "$prefix".M-bias.txt {config.out_dir}/bismark/methylation_calls/mbias/"$prefix".M-bias.txt
-# Bismark 3.6.0 deletes empty per-context call files. Upstream's *.txt.gz
-# glob simply omits them; oxo-flow validates every declared output, so a
-# missing file becomes an empty gzip placeholder instead.
-move_calls() {
-    if [ -f "$1" ]; then
-        mv "$1" "$2"
-    else
-        printf '' | gzip -c > "$2"
-    fi
-}
-if [ "{config.comprehensive}" = "true" ]; then
-    move_calls "CpG_context_"$prefix".txt.gz" {config.out_dir}/bismark/methylation_calls/methylation_calls/CpG_context_"$prefix".txt.gz
-    move_calls "CHG_context_"$prefix".txt.gz" {config.out_dir}/bismark/methylation_calls/methylation_calls/CHG_context_"$prefix".txt.gz
-    move_calls "CHH_context_"$prefix".txt.gz" {config.out_dir}/bismark/methylation_calls/methylation_calls/CHH_context_"$prefix".txt.gz
-else
-    for ctx in CpG CHG CHH; do
-        for strand in OT OB CTOT CTOB; do
-            move_calls "$ctx"_"$strand"_"$prefix".txt.gz {config.out_dir}/bismark/methylation_calls/methylation_calls/"$ctx"_"$strand"_"$prefix".txt.gz
-        done
-    done
+    $args 2>&1); then
+    printf '%s\\n' "$extractor_out" >&2
+    echo "error: bismark_methylation_extractor failed for sample {sample}" >&2
+    exit 1
 fi
+printf '%s\\n' "$extractor_out" > "$SCRATCH/extractor.log"
+printf '%s\\n' "$extractor_out" >&2
+calls_dir={config.out_dir}/bismark/methylation_calls
+mkdir -p "$calls_dir/bedGraph" "$calls_dir/methylation_coverage" "$calls_dir/splitting_report" "$calls_dir/mbias" "$calls_dir/methylation_calls"
+for f in "$prefix".bedGraph.gz "$prefix".bismark.cov.gz "$prefix"_splitting_report.txt "$prefix".M-bias.txt; do
+    if [ ! -f "$f" ]; then
+        echo "error: bismark_methylation_extractor wrote no $f for sample {sample}" >&2
+        exit 1
+    fi
+done
+mv "$prefix".bedGraph.gz "$calls_dir/bedGraph/" || { echo "error: could not move the bedGraph for sample {sample}" >&2; exit 1; }
+mv "$prefix".bismark.cov.gz "$calls_dir/methylation_coverage/" || { echo "error: could not move the coverage file for sample {sample}" >&2; exit 1; }
+mv "$prefix"_splitting_report.txt "$calls_dir/splitting_report/" || { echo "error: could not move the splitting report for sample {sample}" >&2; exit 1; }
+mv "$prefix".M-bias.txt "$calls_dir/mbias/" || { echo "error: could not move the M-bias report for sample {sample}" >&2; exit 1; }
+# Bismark 3.6.0 deletes empty per-context call files and logs each decision;
+# bin/bismark_move_calls.sh publishes a valid empty gzip placeholder ONLY for
+# contexts the log reports as empty (a missing file with no such log line is
+# fatal). It validates every gzip and logs the counts.
+mode=split
+if [ "{config.comprehensive}" = "true" ]; then mode=comprehensive; fi
+"$root/bin/bismark_move_calls.sh" "$mode" "$prefix" "$calls_dir/methylation_calls" "$SCRATCH/extractor.log"
 """
 
 # 8a2. Bismark methylation extraction of the single-end deduplicated BAM
@@ -3592,46 +3812,55 @@ output = [
 ]
 description = "Extract per-context methylation calls, bedGraph and coverage with bismark_methylation_extractor (single-end)"
 when = "config.single_end_mode && {meta.endedness} == 'SE' && (config.aligner == \"bismark\" || config.aligner == \"bismark_hisat\") && !config.comprehensive"
-shell = """prefix={sample}_trimmed_bismark_bt2.deduplicated
+shell = """
+set -euo pipefail
+root=$PWD
+SCRATCH=$(mktemp -d "${TMPDIR:-/tmp}/bismark_methylationextractor_se.{sample}.XXXXXX") || exit 1
+trap 'rm -rf "$SCRATCH"' EXIT
+prefix={sample}_trimmed_bismark_bt2.deduplicated
+# Clear this sample's stale extractor outputs in the shared cwd so a failed or
+# empty rerun cannot publish files from an earlier run.
+rm -f "$prefix".bedGraph.gz "$prefix".bismark.cov.gz "$prefix"_splitting_report.txt "$prefix".M-bias.txt \\
+      CpG_*_"$prefix".txt.gz CHG_*_"$prefix".txt.gz CHH_*_"$prefix".txt.gz
 args=""
-[ "{config.comprehensive}" = "true" ] && args="$args --comprehensive"
-[ -n "{config.meth_cutoff}" ] && args="$args --cutoff {config.meth_cutoff}"
-[ "{config.nomeseq}" = "true" ] && args="$args --CX"
-[ {config.ignore_r1} -gt 0 ] && args="$args --ignore {config.ignore_r1}"
-[ {config.ignore_3prime_r1} -gt 0 ] && args="$args --ignore_3prime {config.ignore_3prime_r1}"
-bismark_methylation_extractor \
-    {input[0]} \
-    --bedGraph \
-    --counts \
-    --gzip \
-    --report \
-    -s \
-    $args
-mv "$prefix".bedGraph.gz {config.out_dir}/bismark/methylation_calls/bedGraph/"$prefix".bedGraph.gz
-mv "$prefix".bismark.cov.gz {config.out_dir}/bismark/methylation_calls/methylation_coverage/"$prefix".bismark.cov.gz
-mv "$prefix"_splitting_report.txt {config.out_dir}/bismark/methylation_calls/splitting_report/"$prefix"_splitting_report.txt
-mv "$prefix".M-bias.txt {config.out_dir}/bismark/methylation_calls/mbias/"$prefix".M-bias.txt
-# Bismark 3.6.0 deletes empty per-context call files. Upstream's *.txt.gz
-# glob simply omits them; oxo-flow validates every declared output, so a
-# missing file becomes an empty gzip placeholder instead.
-move_calls() {
-    if [ -f "$1" ]; then
-        mv "$1" "$2"
-    else
-        printf '' | gzip -c > "$2"
-    fi
-}
-if [ "{config.comprehensive}" = "true" ]; then
-    move_calls "CpG_context_"$prefix".txt.gz" {config.out_dir}/bismark/methylation_calls/methylation_calls/CpG_context_"$prefix".txt.gz
-    move_calls "CHG_context_"$prefix".txt.gz" {config.out_dir}/bismark/methylation_calls/methylation_calls/CHG_context_"$prefix".txt.gz
-    move_calls "CHH_context_"$prefix".txt.gz" {config.out_dir}/bismark/methylation_calls/methylation_calls/CHH_context_"$prefix".txt.gz
-else
-    for ctx in CpG CHG CHH; do
-        for strand in OT OB CTOT CTOB; do
-            move_calls "$ctx"_"$strand"_"$prefix".txt.gz {config.out_dir}/bismark/methylation_calls/methylation_calls/"$ctx"_"$strand"_"$prefix".txt.gz
-        done
-    done
+if [ "{config.comprehensive}" = "true" ]; then args="$args --comprehensive"; fi
+if [ -n "{config.meth_cutoff}" ]; then args="$args --cutoff {config.meth_cutoff}"; fi
+if [ "{config.nomeseq}" = "true" ]; then args="$args --CX"; fi
+if [ {config.ignore_r1} -gt 0 ]; then args="$args --ignore {config.ignore_r1}"; fi
+if [ {config.ignore_3prime_r1} -gt 0 ]; then args="$args --ignore_3prime {config.ignore_3prime_r1}"; fi
+if ! extractor_out=$(bismark_methylation_extractor \\
+    {input[0]} \\
+    --bedGraph \\
+    --counts \\
+    --gzip \\
+    --report \\
+    -s \\
+    $args 2>&1); then
+    printf '%s\\n' "$extractor_out" >&2
+    echo "error: bismark_methylation_extractor (single-end) failed for sample {sample}" >&2
+    exit 1
 fi
+printf '%s\\n' "$extractor_out" > "$SCRATCH/extractor.log"
+printf '%s\\n' "$extractor_out" >&2
+calls_dir={config.out_dir}/bismark/methylation_calls
+mkdir -p "$calls_dir/bedGraph" "$calls_dir/methylation_coverage" "$calls_dir/splitting_report" "$calls_dir/mbias" "$calls_dir/methylation_calls"
+for f in "$prefix".bedGraph.gz "$prefix".bismark.cov.gz "$prefix"_splitting_report.txt "$prefix".M-bias.txt; do
+    if [ ! -f "$f" ]; then
+        echo "error: bismark_methylation_extractor (single-end) wrote no $f for sample {sample}" >&2
+        exit 1
+    fi
+done
+mv "$prefix".bedGraph.gz "$calls_dir/bedGraph/" || { echo "error: could not move the SE bedGraph for sample {sample}" >&2; exit 1; }
+mv "$prefix".bismark.cov.gz "$calls_dir/methylation_coverage/" || { echo "error: could not move the SE coverage file for sample {sample}" >&2; exit 1; }
+mv "$prefix"_splitting_report.txt "$calls_dir/splitting_report/" || { echo "error: could not move the SE splitting report for sample {sample}" >&2; exit 1; }
+mv "$prefix".M-bias.txt "$calls_dir/mbias/" || { echo "error: could not move the SE M-bias report for sample {sample}" >&2; exit 1; }
+# Bismark 3.6.0 deletes empty per-context call files and logs each decision;
+# bin/bismark_move_calls.sh publishes a valid empty gzip placeholder ONLY for
+# contexts the log reports as empty (a missing file with no such log line is
+# fatal). It validates every gzip and logs the counts.
+mode=split
+if [ "{config.comprehensive}" = "true" ]; then mode=comprehensive; fi
+"$root/bin/bismark_move_calls.sh" "$mode" "$prefix" "$calls_dir/methylation_calls" "$SCRATCH/extractor.log"
 """
 
 [rules.resources]
@@ -3658,46 +3887,55 @@ output = [
 ]
 description = "Extract merged methylation calls with bismark_methylation_extractor --comprehensive (single-end)"
 when = "config.single_end_mode && {meta.endedness} == 'SE' && (config.aligner == \"bismark\" || config.aligner == \"bismark_hisat\") && config.comprehensive"
-shell = """prefix={sample}_trimmed_bismark_bt2.deduplicated
+shell = """
+set -euo pipefail
+root=$PWD
+SCRATCH=$(mktemp -d "${TMPDIR:-/tmp}/bismark_methylationextractor_se.{sample}.XXXXXX") || exit 1
+trap 'rm -rf "$SCRATCH"' EXIT
+prefix={sample}_trimmed_bismark_bt2.deduplicated
+# Clear this sample's stale extractor outputs in the shared cwd so a failed or
+# empty rerun cannot publish files from an earlier run.
+rm -f "$prefix".bedGraph.gz "$prefix".bismark.cov.gz "$prefix"_splitting_report.txt "$prefix".M-bias.txt \\
+      CpG_*_"$prefix".txt.gz CHG_*_"$prefix".txt.gz CHH_*_"$prefix".txt.gz
 args=""
-[ "{config.comprehensive}" = "true" ] && args="$args --comprehensive"
-[ -n "{config.meth_cutoff}" ] && args="$args --cutoff {config.meth_cutoff}"
-[ "{config.nomeseq}" = "true" ] && args="$args --CX"
-[ {config.ignore_r1} -gt 0 ] && args="$args --ignore {config.ignore_r1}"
-[ {config.ignore_3prime_r1} -gt 0 ] && args="$args --ignore_3prime {config.ignore_3prime_r1}"
-bismark_methylation_extractor \
-    {input[0]} \
-    --bedGraph \
-    --counts \
-    --gzip \
-    --report \
-    -s \
-    $args
-mv "$prefix".bedGraph.gz {config.out_dir}/bismark/methylation_calls/bedGraph/"$prefix".bedGraph.gz
-mv "$prefix".bismark.cov.gz {config.out_dir}/bismark/methylation_calls/methylation_coverage/"$prefix".bismark.cov.gz
-mv "$prefix"_splitting_report.txt {config.out_dir}/bismark/methylation_calls/splitting_report/"$prefix"_splitting_report.txt
-mv "$prefix".M-bias.txt {config.out_dir}/bismark/methylation_calls/mbias/"$prefix".M-bias.txt
-# Bismark 3.6.0 deletes empty per-context call files. Upstream's *.txt.gz
-# glob simply omits them; oxo-flow validates every declared output, so a
-# missing file becomes an empty gzip placeholder instead.
-move_calls() {
-    if [ -f "$1" ]; then
-        mv "$1" "$2"
-    else
-        printf '' | gzip -c > "$2"
-    fi
-}
-if [ "{config.comprehensive}" = "true" ]; then
-    move_calls "CpG_context_"$prefix".txt.gz" {config.out_dir}/bismark/methylation_calls/methylation_calls/CpG_context_"$prefix".txt.gz
-    move_calls "CHG_context_"$prefix".txt.gz" {config.out_dir}/bismark/methylation_calls/methylation_calls/CHG_context_"$prefix".txt.gz
-    move_calls "CHH_context_"$prefix".txt.gz" {config.out_dir}/bismark/methylation_calls/methylation_calls/CHH_context_"$prefix".txt.gz
-else
-    for ctx in CpG CHG CHH; do
-        for strand in OT OB CTOT CTOB; do
-            move_calls "$ctx"_"$strand"_"$prefix".txt.gz {config.out_dir}/bismark/methylation_calls/methylation_calls/"$ctx"_"$strand"_"$prefix".txt.gz
-        done
-    done
+if [ "{config.comprehensive}" = "true" ]; then args="$args --comprehensive"; fi
+if [ -n "{config.meth_cutoff}" ]; then args="$args --cutoff {config.meth_cutoff}"; fi
+if [ "{config.nomeseq}" = "true" ]; then args="$args --CX"; fi
+if [ {config.ignore_r1} -gt 0 ]; then args="$args --ignore {config.ignore_r1}"; fi
+if [ {config.ignore_3prime_r1} -gt 0 ]; then args="$args --ignore_3prime {config.ignore_3prime_r1}"; fi
+if ! extractor_out=$(bismark_methylation_extractor \\
+    {input[0]} \\
+    --bedGraph \\
+    --counts \\
+    --gzip \\
+    --report \\
+    -s \\
+    $args 2>&1); then
+    printf '%s\\n' "$extractor_out" >&2
+    echo "error: bismark_methylation_extractor (single-end) failed for sample {sample}" >&2
+    exit 1
 fi
+printf '%s\\n' "$extractor_out" > "$SCRATCH/extractor.log"
+printf '%s\\n' "$extractor_out" >&2
+calls_dir={config.out_dir}/bismark/methylation_calls
+mkdir -p "$calls_dir/bedGraph" "$calls_dir/methylation_coverage" "$calls_dir/splitting_report" "$calls_dir/mbias" "$calls_dir/methylation_calls"
+for f in "$prefix".bedGraph.gz "$prefix".bismark.cov.gz "$prefix"_splitting_report.txt "$prefix".M-bias.txt; do
+    if [ ! -f "$f" ]; then
+        echo "error: bismark_methylation_extractor (single-end) wrote no $f for sample {sample}" >&2
+        exit 1
+    fi
+done
+mv "$prefix".bedGraph.gz "$calls_dir/bedGraph/" || { echo "error: could not move the SE bedGraph for sample {sample}" >&2; exit 1; }
+mv "$prefix".bismark.cov.gz "$calls_dir/methylation_coverage/" || { echo "error: could not move the SE coverage file for sample {sample}" >&2; exit 1; }
+mv "$prefix"_splitting_report.txt "$calls_dir/splitting_report/" || { echo "error: could not move the SE splitting report for sample {sample}" >&2; exit 1; }
+mv "$prefix".M-bias.txt "$calls_dir/mbias/" || { echo "error: could not move the SE M-bias report for sample {sample}" >&2; exit 1; }
+# Bismark 3.6.0 deletes empty per-context call files and logs each decision;
+# bin/bismark_move_calls.sh publishes a valid empty gzip placeholder ONLY for
+# contexts the log reports as empty (a missing file with no such log line is
+# fatal). It validates every gzip and logs the counts.
+mode=split
+if [ "{config.comprehensive}" = "true" ]; then mode=comprehensive; fi
+"$root/bin/bismark_move_calls.sh" "$mode" "$prefix" "$calls_dir/methylation_calls" "$SCRATCH/extractor.log"
 """
 
 # 8b. MethylDackel extract on the bwameth BAM, CpG contexts (upstream:
@@ -3718,15 +3956,25 @@ description = "Extract CpG methylation with MethylDackel extract from the bwamet
 when = "config.aligner == \"bwameth\" && !config.taps && !config.all_contexts"
 depends_on = ["samtools_faidx"]
 shell = """
+set -euo pipefail
+root=$PWD
+SCRATCH=$(mktemp -d "${TMPDIR:-/tmp}/methyldackel_extract.{sample}.XXXXXX") || exit 1
+trap 'rm -rf "$SCRATCH"' EXIT
+case "{input[0]}" in /*) bam_abs="{input[0]}" ;; *) bam_abs="$root/{input[0]}" ;; esac
+case "{input[1]}" in /*) bai_abs="{input[1]}" ;; *) bai_abs="$root/{input[1]}" ;; esac
+case "{input[2]}" in /*) ref_abs="{input[2]}" ;; *) ref_abs="$root/{input[2]}" ;; esac
+# Private per-sample scratch: never write beside the shared input BAM.
+ln -sf "$bam_abs" "$SCRATCH/{sample}.markdup.sorted.bam"
+ln -sf "$bai_abs" "$SCRATCH/{sample}.markdup.sorted.bam.bai"
+# The CHG/CHH bedGraphs belong to the all_contexts rule; clear stale copies
+# from an earlier all_contexts run.
+rm -f "{config.out_dir}/methyldackel/{sample}.markdup.sorted_CHG.bedGraph" "{config.out_dir}/methyldackel/{sample}.markdup.sorted_CHH.bedGraph"
 args=""
-[ "{config.merge_context}" = "true" ] && args="$args --mergeContext"
-[ "{config.ignore_flags}" = "true" ] && args="$args --ignoreFlags"
-[ {config.min_depth} -gt 0 ] && args="$args --minDepth {config.min_depth}"
-MethylDackel extract \\
-    $args \\
-    refs/FastaRef/reference.fa \\
-    {input[0]}
-mv "$(dirname {input[0]})/{sample}.markdup.sorted_CpG.bedGraph" {output[0]}
+if [ "{config.merge_context}" = "true" ]; then args="$args --mergeContext"; fi
+if [ "{config.ignore_flags}" = "true" ]; then args="$args --ignoreFlags"; fi
+if [ {config.min_depth} -gt 0 ]; then args="$args --minDepth {config.min_depth}"; fi
+( cd "$SCRATCH" && MethylDackel extract $args "$ref_abs" "{sample}.markdup.sorted.bam" )
+mv "$SCRATCH/{sample}.markdup.sorted_CpG.bedGraph" {output[0]} || { echo "error: MethylDackel wrote no CpG bedGraph for sample {sample}" >&2; exit 1; }
 """
 
 [rules.resources]
@@ -3756,17 +4004,24 @@ description = "Extract CpG/CHG/CHH methylation with MethylDackel extract from th
 when = "config.aligner == \"bwameth\" && !config.taps && config.all_contexts"
 depends_on = ["samtools_faidx"]
 shell = """
+set -euo pipefail
+root=$PWD
+SCRATCH=$(mktemp -d "${TMPDIR:-/tmp}/methyldackel_extract_allcontexts.{sample}.XXXXXX") || exit 1
+trap 'rm -rf "$SCRATCH"' EXIT
+case "{input[0]}" in /*) bam_abs="{input[0]}" ;; *) bam_abs="$root/{input[0]}" ;; esac
+case "{input[1]}" in /*) bai_abs="{input[1]}" ;; *) bai_abs="$root/{input[1]}" ;; esac
+case "{input[2]}" in /*) ref_abs="{input[2]}" ;; *) ref_abs="$root/{input[2]}" ;; esac
+# Private per-sample scratch: never write beside the shared input BAM.
+ln -sf "$bam_abs" "$SCRATCH/{sample}.markdup.sorted.bam"
+ln -sf "$bai_abs" "$SCRATCH/{sample}.markdup.sorted.bam.bai"
 args="--CHG --CHH"
-[ "{config.merge_context}" = "true" ] && args="$args --mergeContext"
-[ "{config.ignore_flags}" = "true" ] && args="$args --ignoreFlags"
-[ {config.min_depth} -gt 0 ] && args="$args --minDepth {config.min_depth}"
-MethylDackel extract \\
-    $args \\
-    refs/FastaRef/reference.fa \\
-    {input[0]}
-mv "$(dirname {input[0]})/{sample}.markdup.sorted_CpG.bedGraph" {output[0]}
-mv "$(dirname {input[0]})/{sample}.markdup.sorted_CHG.bedGraph" {output[1]}
-mv "$(dirname {input[0]})/{sample}.markdup.sorted_CHH.bedGraph" {output[2]}
+if [ "{config.merge_context}" = "true" ]; then args="$args --mergeContext"; fi
+if [ "{config.ignore_flags}" = "true" ]; then args="$args --ignoreFlags"; fi
+if [ {config.min_depth} -gt 0 ]; then args="$args --minDepth {config.min_depth}"; fi
+( cd "$SCRATCH" && MethylDackel extract $args "$ref_abs" "{sample}.markdup.sorted.bam" )
+mv "$SCRATCH/{sample}.markdup.sorted_CpG.bedGraph" {output[0]} || { echo "error: MethylDackel wrote no CpG bedGraph for sample {sample}" >&2; exit 1; }
+mv "$SCRATCH/{sample}.markdup.sorted_CHG.bedGraph" {output[1]} || { echo "error: MethylDackel wrote no CHG bedGraph for sample {sample}" >&2; exit 1; }
+mv "$SCRATCH/{sample}.markdup.sorted_CHH.bedGraph" {output[2]} || { echo "error: MethylDackel wrote no CHH bedGraph for sample {sample}" >&2; exit 1; }
 """
 
 [rules.resources]
@@ -3794,16 +4049,22 @@ description = "Produce the MethylKit table with MethylDackel extract (methyl_kit
 when = "config.aligner == \"bwameth\" && !config.taps && config.methyl_kit"
 depends_on = ["samtools_faidx"]
 shell = """
+set -euo pipefail
+root=$PWD
+SCRATCH=$(mktemp -d "${TMPDIR:-/tmp}/methyldackel_extract_methylkit.{sample}.XXXXXX") || exit 1
+trap 'rm -rf "$SCRATCH"' EXIT
+case "{input[0]}" in /*) bam_abs="{input[0]}" ;; *) bam_abs="$root/{input[0]}" ;; esac
+case "{input[1]}" in /*) bai_abs="{input[1]}" ;; *) bai_abs="$root/{input[1]}" ;; esac
+case "{input[2]}" in /*) ref_abs="{input[2]}" ;; *) ref_abs="$root/{input[2]}" ;; esac
+ln -sf "$bam_abs" "$SCRATCH/{sample}.markdup.sorted.bam"
+ln -sf "$bai_abs" "$SCRATCH/{sample}.markdup.sorted.bam.bai"
 args="--methylKit"
-[ "{config.all_contexts}" = "true" ] && args="$args --CHG --CHH"
-[ "{config.merge_context}" = "true" ] && args="$args --mergeContext"
-[ "{config.ignore_flags}" = "true" ] && args="$args --ignoreFlags"
-[ {config.min_depth} -gt 0 ] && args="$args --minDepth {config.min_depth}"
-MethylDackel extract \\
-    $args \\
-    refs/FastaRef/reference.fa \\
-    {input[0]}
-mv "$(dirname {input[0]})/{sample}.markdup.sorted_CpG.methylKit" {output[0]}
+if [ "{config.all_contexts}" = "true" ]; then args="$args --CHG --CHH"; fi
+if [ "{config.merge_context}" = "true" ]; then args="$args --mergeContext"; fi
+if [ "{config.ignore_flags}" = "true" ]; then args="$args --ignoreFlags"; fi
+if [ {config.min_depth} -gt 0 ]; then args="$args --minDepth {config.min_depth}"; fi
+( cd "$SCRATCH" && MethylDackel extract $args "$ref_abs" "{sample}.markdup.sorted.bam" )
+mv "$SCRATCH/{sample}.markdup.sorted_CpG.methylKit" {output[0]} || { echo "error: MethylDackel wrote no CpG methylKit table for sample {sample}" >&2; exit 1; }
 """
 
 [rules.resources]
@@ -3828,17 +4089,20 @@ description = "Assess methylation bias with MethylDackel mbias (bwameth branch)"
 when = "config.aligner == \"bwameth\" && !config.taps"
 depends_on = ["samtools_faidx"]
 shell = """
+set -euo pipefail
+root=$PWD
+SCRATCH=$(mktemp -d "${TMPDIR:-/tmp}/methyldackel_mbias.{sample}.XXXXXX") || exit 1
+trap 'rm -rf "$SCRATCH"' EXIT
+case "{input[0]}" in /*) bam_abs="{input[0]}" ;; *) bam_abs="$root/{input[0]}" ;; esac
+case "{input[1]}" in /*) bai_abs="{input[1]}" ;; *) bai_abs="$root/{input[1]}" ;; esac
+case "{input[2]}" in /*) ref_abs="{input[2]}" ;; *) ref_abs="$root/{input[2]}" ;; esac
+ln -sf "$bam_abs" "$SCRATCH/{sample}.markdup.sorted.bam"
+ln -sf "$bai_abs" "$SCRATCH/{sample}.markdup.sorted.bam.bai"
 args=""
-[ "{config.all_contexts}" = "true" ] && args="$args --CHG --CHH"
-[ "{config.ignore_flags}" = "true" ] && args="$args --ignoreFlags"
-MethylDackel mbias \\
-    $args \\
-    refs/FastaRef/reference.fa \\
-    {input[0]} \\
-    {sample} \\
-    --txt \\
-    > {sample}.mbias.txt
-mv {sample}.mbias.txt {output[0]}
+if [ "{config.all_contexts}" = "true" ]; then args="$args --CHG --CHH"; fi
+if [ "{config.ignore_flags}" = "true" ]; then args="$args --ignoreFlags"; fi
+( cd "$SCRATCH" && MethylDackel mbias $args "$ref_abs" "{sample}.markdup.sorted.bam" {sample} --txt > {sample}.mbias.txt )
+mv "$SCRATCH/{sample}.mbias.txt" {output[0]} || { echo "error: MethylDackel mbias wrote no output for sample {sample}" >&2; exit 1; }
 """
 
 [rules.resources]
@@ -3872,24 +4136,28 @@ description = "Extract CpG methylation with MethylDackel extract from the bwamem
 when = "config.aligner == \"bwamem3\" && !(config.taps || config.illumina_5base) && !config.all_contexts"
 depends_on = ["samtools_faidx"]
 shell = """
+set -euo pipefail
+root=$PWD
+SCRATCH=$(mktemp -d "${TMPDIR:-/tmp}/methyldackel_extract_bwamem3.{sample}.XXXXXX") || exit 1
+trap 'rm -rf "$SCRATCH"' EXIT
 bam="{input[0]}"; bai="{input[1]}"
 if [ ! -f "$bam" ]; then
     bam="{input[2]}"; bai="{input[3]}"
 fi
-case "$bam" in /*) ;; *) bam="$PWD/$bam" ;; esac
-case "$bai" in /*) ;; *) bai="$PWD/$bai" ;; esac
-# Canonical staged names keep the MethylDackel output names stable.
-ln -sf "$bam" {sample}.markdup.sorted.bam
-ln -sf "$bai" {sample}.markdup.sorted.bam.bai
+case "$bam" in /*) bam_abs="$bam" ;; *) bam_abs="$root/$bam" ;; esac
+case "$bai" in /*) bai_abs="$bai" ;; *) bai_abs="$root/$bai" ;; esac
+case "{input[4]}" in /*) ref_abs="{input[4]}" ;; *) ref_abs="$root/{input[4]}" ;; esac
+# Private per-rule scratch with canonical staged names keeps MethylDackel
+# output names stable without sharing symlinks across concurrent rules.
+ln -sf "$bam_abs" "$SCRATCH/{sample}.markdup.sorted.bam"
+ln -sf "$bai_abs" "$SCRATCH/{sample}.markdup.sorted.bam.bai"
+rm -f "{config.out_dir}/methyldackel/{sample}.markdup.sorted_CHG.bedGraph" "{config.out_dir}/methyldackel/{sample}.markdup.sorted_CHH.bedGraph"
 args=""
-[ "{config.merge_context}" = "true" ] && args="$args --mergeContext"
-[ "{config.ignore_flags}" = "true" ] && args="$args --ignoreFlags"
-[ {config.min_depth} -gt 0 ] && args="$args --minDepth {config.min_depth}"
-MethylDackel extract \\
-    $args \\
-    refs/FastaRef/reference.fa \\
-    {sample}.markdup.sorted.bam
-mv {sample}.markdup.sorted_CpG.bedGraph {output[0]}
+if [ "{config.merge_context}" = "true" ]; then args="$args --mergeContext"; fi
+if [ "{config.ignore_flags}" = "true" ]; then args="$args --ignoreFlags"; fi
+if [ {config.min_depth} -gt 0 ]; then args="$args --minDepth {config.min_depth}"; fi
+( cd "$SCRATCH" && MethylDackel extract $args "$ref_abs" "{sample}.markdup.sorted.bam" )
+mv "$SCRATCH/{sample}.markdup.sorted_CpG.bedGraph" {output[0]} || { echo "error: MethylDackel wrote no CpG bedGraph for sample {sample}" >&2; exit 1; }
 """
 
 [rules.resources]
@@ -3921,25 +4189,27 @@ description = "Extract CpG/CHG/CHH methylation from the bwamem3 alignments (all_
 when = "config.aligner == \"bwamem3\" && !(config.taps || config.illumina_5base) && config.all_contexts"
 depends_on = ["samtools_faidx"]
 shell = """
+set -euo pipefail
+root=$PWD
+SCRATCH=$(mktemp -d "${TMPDIR:-/tmp}/methyldackel_extract_allcontexts_bwamem3.{sample}.XXXXXX") || exit 1
+trap 'rm -rf "$SCRATCH"' EXIT
 bam="{input[0]}"; bai="{input[1]}"
 if [ ! -f "$bam" ]; then
     bam="{input[2]}"; bai="{input[3]}"
 fi
-case "$bam" in /*) ;; *) bam="$PWD/$bam" ;; esac
-case "$bai" in /*) ;; *) bai="$PWD/$bai" ;; esac
-ln -sf "$bam" {sample}.markdup.sorted.bam
-ln -sf "$bai" {sample}.markdup.sorted.bam.bai
+case "$bam" in /*) bam_abs="$bam" ;; *) bam_abs="$root/$bam" ;; esac
+case "$bai" in /*) bai_abs="$bai" ;; *) bai_abs="$root/$bai" ;; esac
+case "{input[4]}" in /*) ref_abs="{input[4]}" ;; *) ref_abs="$root/{input[4]}" ;; esac
+ln -sf "$bam_abs" "$SCRATCH/{sample}.markdup.sorted.bam"
+ln -sf "$bai_abs" "$SCRATCH/{sample}.markdup.sorted.bam.bai"
 args="--CHG --CHH"
-[ "{config.merge_context}" = "true" ] && args="$args --mergeContext"
-[ "{config.ignore_flags}" = "true" ] && args="$args --ignoreFlags"
-[ {config.min_depth} -gt 0 ] && args="$args --minDepth {config.min_depth}"
-MethylDackel extract \\
-    $args \\
-    refs/FastaRef/reference.fa \\
-    {sample}.markdup.sorted.bam
-mv {sample}.markdup.sorted_CpG.bedGraph {output[0]}
-mv {sample}.markdup.sorted_CHG.bedGraph {output[1]}
-mv {sample}.markdup.sorted_CHH.bedGraph {output[2]}
+if [ "{config.merge_context}" = "true" ]; then args="$args --mergeContext"; fi
+if [ "{config.ignore_flags}" = "true" ]; then args="$args --ignoreFlags"; fi
+if [ {config.min_depth} -gt 0 ]; then args="$args --minDepth {config.min_depth}"; fi
+( cd "$SCRATCH" && MethylDackel extract $args "$ref_abs" "{sample}.markdup.sorted.bam" )
+mv "$SCRATCH/{sample}.markdup.sorted_CpG.bedGraph" {output[0]} || { echo "error: MethylDackel wrote no CpG bedGraph for sample {sample}" >&2; exit 1; }
+mv "$SCRATCH/{sample}.markdup.sorted_CHG.bedGraph" {output[1]} || { echo "error: MethylDackel wrote no CHG bedGraph for sample {sample}" >&2; exit 1; }
+mv "$SCRATCH/{sample}.markdup.sorted_CHH.bedGraph" {output[2]} || { echo "error: MethylDackel wrote no CHH bedGraph for sample {sample}" >&2; exit 1; }
 """
 
 [rules.resources]
@@ -3967,24 +4237,26 @@ description = "Produce the MethylKit table from the bwamem3 alignments"
 when = "config.aligner == \"bwamem3\" && !(config.taps || config.illumina_5base) && config.methyl_kit"
 depends_on = ["samtools_faidx"]
 shell = """
+set -euo pipefail
+root=$PWD
+SCRATCH=$(mktemp -d "${TMPDIR:-/tmp}/methyldackel_extract_methylkit_bwamem3.{sample}.XXXXXX") || exit 1
+trap 'rm -rf "$SCRATCH"' EXIT
 bam="{input[0]}"; bai="{input[1]}"
 if [ ! -f "$bam" ]; then
     bam="{input[2]}"; bai="{input[3]}"
 fi
-case "$bam" in /*) ;; *) bam="$PWD/$bam" ;; esac
-case "$bai" in /*) ;; *) bai="$PWD/$bai" ;; esac
-ln -sf "$bam" {sample}.markdup.sorted.bam
-ln -sf "$bai" {sample}.markdup.sorted.bam.bai
+case "$bam" in /*) bam_abs="$bam" ;; *) bam_abs="$root/$bam" ;; esac
+case "$bai" in /*) bai_abs="$bai" ;; *) bai_abs="$root/$bai" ;; esac
+case "{input[4]}" in /*) ref_abs="{input[4]}" ;; *) ref_abs="$root/{input[4]}" ;; esac
+ln -sf "$bam_abs" "$SCRATCH/{sample}.markdup.sorted.bam"
+ln -sf "$bai_abs" "$SCRATCH/{sample}.markdup.sorted.bam.bai"
 args="--methylKit"
-[ "{config.all_contexts}" = "true" ] && args="$args --CHG --CHH"
-[ "{config.merge_context}" = "true" ] && args="$args --mergeContext"
-[ "{config.ignore_flags}" = "true" ] && args="$args --ignoreFlags"
-[ {config.min_depth} -gt 0 ] && args="$args --minDepth {config.min_depth}"
-MethylDackel extract \\
-    $args \\
-    refs/FastaRef/reference.fa \\
-    {sample}.markdup.sorted.bam
-mv {sample}.markdup.sorted_CpG.methylKit {output[0]}
+if [ "{config.all_contexts}" = "true" ]; then args="$args --CHG --CHH"; fi
+if [ "{config.merge_context}" = "true" ]; then args="$args --mergeContext"; fi
+if [ "{config.ignore_flags}" = "true" ]; then args="$args --ignoreFlags"; fi
+if [ {config.min_depth} -gt 0 ]; then args="$args --minDepth {config.min_depth}"; fi
+( cd "$SCRATCH" && MethylDackel extract $args "$ref_abs" "{sample}.markdup.sorted.bam" )
+mv "$SCRATCH/{sample}.markdup.sorted_CpG.methylKit" {output[0]} || { echo "error: MethylDackel wrote no CpG methylKit table for sample {sample}" >&2; exit 1; }
 """
 
 [rules.resources]
@@ -4012,25 +4284,24 @@ description = "Assess methylation bias with MethylDackel mbias (bwamem3 branch)"
 when = "config.aligner == \"bwamem3\" && !(config.taps || config.illumina_5base)"
 depends_on = ["samtools_faidx"]
 shell = """
+set -euo pipefail
+root=$PWD
+SCRATCH=$(mktemp -d "${TMPDIR:-/tmp}/methyldackel_mbias_bwamem3.{sample}.XXXXXX") || exit 1
+trap 'rm -rf "$SCRATCH"' EXIT
 bam="{input[0]}"; bai="{input[1]}"
 if [ ! -f "$bam" ]; then
     bam="{input[2]}"; bai="{input[3]}"
 fi
-case "$bam" in /*) ;; *) bam="$PWD/$bam" ;; esac
-case "$bai" in /*) ;; *) bai="$PWD/$bai" ;; esac
-ln -sf "$bam" {sample}.markdup.sorted.bam
-ln -sf "$bai" {sample}.markdup.sorted.bam.bai
+case "$bam" in /*) bam_abs="$bam" ;; *) bam_abs="$root/$bam" ;; esac
+case "$bai" in /*) bai_abs="$bai" ;; *) bai_abs="$root/$bai" ;; esac
+case "{input[4]}" in /*) ref_abs="{input[4]}" ;; *) ref_abs="$root/{input[4]}" ;; esac
+ln -sf "$bam_abs" "$SCRATCH/{sample}.markdup.sorted.bam"
+ln -sf "$bai_abs" "$SCRATCH/{sample}.markdup.sorted.bam.bai"
 args=""
-[ "{config.all_contexts}" = "true" ] && args="$args --CHG --CHH"
-[ "{config.ignore_flags}" = "true" ] && args="$args --ignoreFlags"
-MethylDackel mbias \\
-    $args \\
-    refs/FastaRef/reference.fa \\
-    {sample}.markdup.sorted.bam \\
-    {sample} \\
-    --txt \\
-    > {sample}.mbias.txt
-mv {sample}.mbias.txt {output[0]}
+if [ "{config.all_contexts}" = "true" ]; then args="$args --CHG --CHH"; fi
+if [ "{config.ignore_flags}" = "true" ]; then args="$args --ignoreFlags"; fi
+( cd "$SCRATCH" && MethylDackel mbias $args "$ref_abs" "{sample}.markdup.sorted.bam" {sample} --txt > {sample}.mbias.txt )
+mv "$SCRATCH/{sample}.mbias.txt" {output[0]} || { echo "error: MethylDackel mbias wrote no output for sample {sample}" >&2; exit 1; }
 """
 
 [rules.resources]
@@ -4068,12 +4339,12 @@ shell = """
 rastair mbias \\
     --threads {threads} \\
     --fasta-file refs/FastaRef/reference.fa \\
-    {input[0]} > {sample}.rastair_mbias.txt
+    {input[0]} > {sample}.rastair_mbias.txt || { echo "error: rastair mbias failed for sample {sample}" >&2; exit 1; }
 # Fail fast instead of propagating an empty file (rastair exits 0 with no
 # stdout when the BAM index yields no intervals — live-verified on a BAM
 # with only unplaced reads).
-[ -s {sample}.rastair_mbias.txt ] || { echo "rastair mbias produced no output"; exit 1; }
-mv {sample}.rastair_mbias.txt {output[0]}
+[ -s {sample}.rastair_mbias.txt ] || { echo "error: rastair mbias produced no output for sample {sample}" >&2; exit 1; }
+mv {sample}.rastair_mbias.txt {output[0]} || { echo "error: could not publish the rastair mbias output for sample {sample}" >&2; exit 1; }
 """
 
 [rules.resources]
@@ -4101,12 +4372,12 @@ shell = """
 rastair mbias \\
     --threads {threads} \\
     --fasta-file refs/FastaRef/reference.fa \\
-    {input[0]} > {sample}.rastair_mbias.txt
+    {input[0]} > {sample}.rastair_mbias.txt || { echo "error: rastair mbias failed for sample {sample}" >&2; exit 1; }
 # Fail fast instead of propagating an empty file (rastair exits 0 with no
 # stdout when the BAM index yields no intervals — live-verified on a BAM
 # with only unplaced reads).
-[ -s {sample}.rastair_mbias.txt ] || { echo "rastair mbias produced no output"; exit 1; }
-mv {sample}.rastair_mbias.txt {output[0]}
+[ -s {sample}.rastair_mbias.txt ] || { echo "error: rastair mbias produced no output for sample {sample}" >&2; exit 1; }
+mv {sample}.rastair_mbias.txt {output[0]} || { echo "error: could not publish the rastair mbias output for sample {sample}" >&2; exit 1; }
 """
 
 [rules.resources]
@@ -4140,9 +4411,9 @@ bam="{input[0]}"
 rastair mbias \\
     --threads {threads} \\
     --fasta-file refs/FastaRef/reference.fa \\
-    "$bam" > {sample}.rastair_mbias.txt
-[ -s {sample}.rastair_mbias.txt ] || { echo "rastair mbias produced no output"; exit 1; }
-mv {sample}.rastair_mbias.txt {output[0]}
+    "$bam" > {sample}.rastair_mbias.txt || { echo "error: rastair mbias failed for sample {sample}" >&2; exit 1; }
+[ -s {sample}.rastair_mbias.txt ] || { echo "error: rastair mbias produced no output for sample {sample}" >&2; exit 1; }
+mv {sample}.rastair_mbias.txt {output[0]} || { echo "error: could not publish the rastair mbias output for sample {sample}" >&2; exit 1; }
 """
 
 [rules.resources]
@@ -4166,12 +4437,12 @@ output = [
 description = "Parse the rastair mbias output to trim values with plot_mbias.R / parse_mbias.R"
 when = "config.taps_caller == \"rastair\" && config.trim_OT == \"\" && config.trim_OB == \"\" && ((config.aligner == \"bwameth\" && (config.taps || config.illumina_5base)) || config.aligner == \"bwamem\" || (config.aligner == \"bwamem3\" && (config.taps || config.illumina_5base)))"
 shell = """
-plot_mbias.R --pdf -o {sample}.rastair_mbias_processed.pdf {input[0]} > {sample}.rastair_mbias_processed.txt
+plot_mbias.R --pdf -o {sample}.rastair_mbias_processed.pdf {input[0]} > {sample}.rastair_mbias_processed.txt || { echo "error: plot_mbias.R failed for sample {sample}" >&2; exit 1; }
 # Fail fast on an empty rastair mbias input (plot_mbias.R writes nothing).
-[ -s {sample}.rastair_mbias_processed.txt ] || { echo "plot_mbias.R produced no output"; exit 1; }
-parse_mbias.R {sample}.rastair_mbias_processed.txt {sample}.rastair_mbias_processed.csv
-mv {sample}.rastair_mbias_processed.pdf {output[0]}
-mv {sample}.rastair_mbias_processed.csv {output[1]}
+[ -s {sample}.rastair_mbias_processed.txt ] || { echo "error: plot_mbias.R produced no output for sample {sample}" >&2; exit 1; }
+parse_mbias.R {sample}.rastair_mbias_processed.txt {sample}.rastair_mbias_processed.csv || { echo "error: parse_mbias.R failed for sample {sample}" >&2; exit 1; }
+mv {sample}.rastair_mbias_processed.pdf {output[0]} || { echo "error: plot_mbias.R wrote no PDF for sample {sample}" >&2; exit 1; }
+mv {sample}.rastair_mbias_processed.csv {output[1]} || { echo "error: parse_mbias.R wrote no CSV for sample {sample}" >&2; exit 1; }
 """
 
 [rules.resources]
@@ -4217,8 +4488,9 @@ rastair call \\
     --nOT "$trim_OT" \\
     --nOB "$trim_OB" \\
     --fasta-file refs/FastaRef/reference.fa \\
-    {input[0]} > {sample}.rastair_call.txt
-mv {sample}.rastair_call.txt {output[0]}
+    {input[0]} > {sample}.rastair_call.txt || { echo "error: rastair call failed for sample {sample}" >&2; exit 1; }
+[ -s {sample}.rastair_call.txt ] || { echo "error: rastair call produced no output for sample {sample}" >&2; exit 1; }
+mv {sample}.rastair_call.txt {output[0]} || { echo "error: could not publish the rastair call output for sample {sample}" >&2; exit 1; }
 """
 
 [rules.resources]
@@ -4263,8 +4535,9 @@ rastair call \\
     --nOT "$trim_OT" \\
     --nOB "$trim_OB" \\
     --fasta-file refs/FastaRef/reference.fa \\
-    {input[0]} > {sample}.rastair_call.txt
-mv {sample}.rastair_call.txt {output[0]}
+    {input[0]} > {sample}.rastair_call.txt || { echo "error: rastair call failed for sample {sample}" >&2; exit 1; }
+[ -s {sample}.rastair_call.txt ] || { echo "error: rastair call produced no output for sample {sample}" >&2; exit 1; }
+mv {sample}.rastair_call.txt {output[0]} || { echo "error: could not publish the rastair call output for sample {sample}" >&2; exit 1; }
 """
 
 [rules.resources]
@@ -4315,8 +4588,9 @@ rastair call \\
     --nOT "$trim_OT" \\
     --nOB "$trim_OB" \\
     --fasta-file refs/FastaRef/reference.fa \\
-    "$bam" > {sample}.rastair_call.txt
-mv {sample}.rastair_call.txt {output[0]}
+    "$bam" > {sample}.rastair_call.txt || { echo "error: rastair call failed for sample {sample}" >&2; exit 1; }
+[ -s {sample}.rastair_call.txt ] || { echo "error: rastair call produced no output for sample {sample}" >&2; exit 1; }
+mv {sample}.rastair_call.txt {output[0]} || { echo "error: could not publish the rastair call output for sample {sample}" >&2; exit 1; }
 """
 
 [rules.resources]
@@ -4337,8 +4611,13 @@ description = "Convert the rastair call table to MethylKit format"
 when = "config.taps_caller == \"rastair\" && ((config.aligner == \"bwameth\" && (config.taps || config.illumina_5base)) || config.aligner == \"bwamem\" || (config.aligner == \"bwamem3\" && (config.taps || config.illumina_5base)))"
 shell = """
 set -o pipefail
-cat {input[0]} | rastair_call_to_methylkit.sh | gzip -c > {sample}.rastair_methylkit.txt.gz
-mv {sample}.rastair_methylkit.txt.gz {output[0]}
+if ! cat {input[0]} | rastair_call_to_methylkit.sh | gzip -c > {sample}.rastair_methylkit.txt.gz; then
+    echo "error: rastair_call_to_methylkit.sh failed for sample {sample}" >&2
+    rm -f {sample}.rastair_methylkit.txt.gz
+    exit 1
+fi
+[ -s {sample}.rastair_methylkit.txt.gz ] || { echo "error: rastair_call_to_methylkit.sh wrote no output for sample {sample}" >&2; exit 1; }
+mv {sample}.rastair_methylkit.txt.gz {output[0]} || { echo "error: could not publish the methylKit table for sample {sample}" >&2; exit 1; }
 """
 
 [rules.resources]
@@ -4683,12 +4962,12 @@ rastair call \\
     --fasta-file refs/FastaRef/reference.fa \\
     --vcf {sample}.vcf.gz \\
     --bed {sample}.bed.gz \\
-    "$bam"
-tabix -p vcf {sample}.vcf.gz
-mv {sample}.vcf.gz {output[0]}
-mv {sample}.vcf.gz.tbi {output[1]}
-mv {sample}.bed.gz {output[2]}
-mv {sample}.bed.gz.tbi {output[3]}
+    "$bam" || { echo "error: rastair call failed for sample {sample}" >&2; exit 1; }
+tabix -p vcf {sample}.vcf.gz || { echo "error: tabix failed for sample {sample}" >&2; exit 1; }
+mv {sample}.vcf.gz {output[0]} || { echo "error: rastair2 call wrote no VCF for sample {sample}" >&2; exit 1; }
+mv {sample}.vcf.gz.tbi {output[1]} || { echo "error: rastair2 call wrote no VCF index for sample {sample}" >&2; exit 1; }
+mv {sample}.bed.gz {output[2]} || { echo "error: rastair2 call wrote no BED for sample {sample}" >&2; exit 1; }
+mv {sample}.bed.gz.tbi {output[3]} || { echo "error: rastair2 call wrote no BED index for sample {sample}" >&2; exit 1; }
 """
 
 [rules.resources]
@@ -4711,8 +4990,14 @@ output = ["{config.out_dir}/rastair2/bcftools_stats/{sample}.bcftools_stats.txt"
 description = "Summarise the rastair 2 VCF with bcftools stats"
 when = "config.taps_caller == \"rastair2\" && ((config.aligner == \"bwameth\" && (config.taps || config.illumina_5base)) || config.aligner == \"bwamem\" || (config.aligner == \"bwamem3\" && (config.taps || config.illumina_5base)))"
 shell = """
-bcftools stats {input[0]} > {sample}.bcftools_stats.txt
-mv {sample}.bcftools_stats.txt {output[0]}
+rm -f {sample}.bcftools_stats.txt
+if ! bcftools stats {input[0]} > {sample}.bcftools_stats.txt; then
+    echo "error: bcftools stats failed for sample {sample}" >&2
+    rm -f {sample}.bcftools_stats.txt
+    exit 1
+fi
+[ -s {sample}.bcftools_stats.txt ] || { echo "error: bcftools stats wrote no output for sample {sample}" >&2; exit 1; }
+mv {sample}.bcftools_stats.txt {output[0]} || { echo "error: could not publish the bcftools stats for sample {sample}" >&2; exit 1; }
 """
 
 [rules.resources]
@@ -4734,15 +5019,23 @@ output = ["{config.out_dir}/rastair2/summary/{sample}"]
 description = "Summarise the rastair 2 CpG BED as MultiQC custom content"
 when = "config.taps_caller == \"rastair2\" && ((config.aligner == \"bwameth\" && (config.taps || config.illumina_5base)) || config.aligner == \"bwamem\" || (config.aligner == \"bwamem3\" && (config.taps || config.illumina_5base)))"
 shell = """
-mkdir -p {output[0]}
+set -euo pipefail
+out="{output[0]}"
+mkdir -p "$out"
+# Clear stale summary tables before publishing (e.g. after a rerun whose
+# input produced fewer tables).
+( cd "$out" && rm -rf -- ./* ./.[!.]* )
 status=0
 bin/methylation_summary.sh -f rastair2 -n rastair2 -- {sample} {input[0]} || status=$?
 # No covered reference CpG leaves some/all tables unwritten; keep the
 # directory output valid and let MultiQC read whatever was produced.
 for f in {sample}.rastair2_generalstats_mqc.tsv {sample}.rastair2_beta_hist_mqc.tsv {sample}.rastair2_contigs_mqc.tsv; do
-    [ -f "$f" ] && mv "$f" {output[0]}/
+    if [ -f "$f" ]; then
+        mv "$f" "$out/" || { echo "error: rastair2_summary: could not publish $f for sample {sample}" >&2; exit 1; }
+    fi
 done
 if [ "$status" -ne 0 ]; then
+    echo "error: rastair2_summary: methylation_summary.sh failed for sample {sample} (exit $status)" >&2
     exit "$status"
 fi
 """
@@ -4785,9 +5078,9 @@ coverage2cytosine \\
     "$cov" \\
     --genome {input[2]} \\
     --output {sample} \\
-    --gzip
-mv {sample}.CpG_report.txt.gz {config.out_dir}/bismark/coverage2cytosine/reports/{sample}.CpG_report.txt.gz
-mv {sample}.cytosine_context_summary.txt {config.out_dir}/bismark/coverage2cytosine/summaries/{sample}.cytosine_context_summary.txt
+    --gzip || { echo "error: coverage2cytosine failed for sample {sample}" >&2; exit 1; }
+mv {sample}.CpG_report.txt.gz {config.out_dir}/bismark/coverage2cytosine/reports/{sample}.CpG_report.txt.gz || { echo "error: coverage2cytosine wrote no CpG report for sample {sample}" >&2; exit 1; }
+mv {sample}.cytosine_context_summary.txt {config.out_dir}/bismark/coverage2cytosine/summaries/{sample}.cytosine_context_summary.txt || { echo "error: coverage2cytosine wrote no context summary for sample {sample}" >&2; exit 1; }
 """
 
 [rules.resources]
@@ -4827,12 +5120,12 @@ coverage2cytosine \\
     --genome {input[2]} \\
     --output {sample} \\
     --gzip \\
-    --nome-seq
-mv {sample}.NOMe.CpG_report.txt.gz {config.out_dir}/bismark/coverage2cytosine/reports/{sample}.NOMe.CpG_report.txt.gz
-mv {sample}.NOMe.GpC_report.txt.gz {config.out_dir}/bismark/coverage2cytosine/reports/{sample}.NOMe.GpC_report.txt.gz
-mv {sample}.NOMe.CpG.cov.gz {config.out_dir}/bismark/coverage2cytosine/coverage/{sample}.NOMe.CpG.cov.gz
-mv {sample}.NOMe.GpC.cov.gz {config.out_dir}/bismark/coverage2cytosine/coverage/{sample}.NOMe.GpC.cov.gz
-mv {sample}.cytosine_context_summary.txt {config.out_dir}/bismark/coverage2cytosine/summaries/{sample}.cytosine_context_summary.txt
+    --nome-seq || { echo "error: coverage2cytosine --nome-seq failed for sample {sample}" >&2; exit 1; }
+mv {sample}.NOMe.CpG_report.txt.gz {config.out_dir}/bismark/coverage2cytosine/reports/{sample}.NOMe.CpG_report.txt.gz || { echo "error: coverage2cytosine wrote no NOMe.CpG report for sample {sample}" >&2; exit 1; }
+mv {sample}.NOMe.GpC_report.txt.gz {config.out_dir}/bismark/coverage2cytosine/reports/{sample}.NOMe.GpC_report.txt.gz || { echo "error: coverage2cytosine wrote no NOMe.GpC report for sample {sample}" >&2; exit 1; }
+mv {sample}.NOMe.CpG.cov.gz {config.out_dir}/bismark/coverage2cytosine/coverage/{sample}.NOMe.CpG.cov.gz || { echo "error: coverage2cytosine wrote no NOMe.CpG cov for sample {sample}" >&2; exit 1; }
+mv {sample}.NOMe.GpC.cov.gz {config.out_dir}/bismark/coverage2cytosine/coverage/{sample}.NOMe.GpC.cov.gz || { echo "error: coverage2cytosine wrote no NOMe.GpC cov for sample {sample}" >&2; exit 1; }
+mv {sample}.cytosine_context_summary.txt {config.out_dir}/bismark/coverage2cytosine/summaries/{sample}.cytosine_context_summary.txt || { echo "error: coverage2cytosine wrote no context summary for sample {sample}" >&2; exit 1; }
 """
 
 [rules.resources]
@@ -4866,9 +5159,9 @@ coverage2cytosine \\
     {input[0]} \\
     --genome refs/FastaRef \\
     --output {sample} \\
-    --gzip
-mv {sample}.CpG_report.txt.gz {output[0]}
-mv {sample}.cytosine_context_summary.txt {output[1]}
+    --gzip || { echo "error: coverage2cytosine (5-Base) failed for sample {sample}" >&2; exit 1; }
+mv {sample}.CpG_report.txt.gz {output[0]} || { echo "error: coverage2cytosine wrote no CpG report for sample {sample}" >&2; exit 1; }
+mv {sample}.cytosine_context_summary.txt {output[1]} || { echo "error: coverage2cytosine wrote no context summary for sample {sample}" >&2; exit 1; }
 """
 
 [rules.resources]
@@ -4909,8 +5202,8 @@ for f in {input}; do
         *)  ln -sf "$PWD/$f" "$SCRATCH/" ;;
     esac
 done
-(cd "$SCRATCH" && bismark2report)
-mv "$SCRATCH/{sample}_1_val_1_bismark_bt2_PE_report.html" {output[0]}
+(cd "$SCRATCH" && bismark2report) || { echo "error: bismark2report failed for sample {sample}" >&2; exit 1; }
+mv "$SCRATCH/{sample}_1_val_1_bismark_bt2_PE_report.html" {output[0]} || { echo "error: bismark2report wrote no HTML report for sample {sample}" >&2; exit 1; }
 """
 
 [rules.resources]
@@ -4948,8 +5241,8 @@ for f in {input}; do
         *)  ln -sf "$PWD/$f" "$SCRATCH/" ;;
     esac
 done
-(cd "$SCRATCH" && bismark2report)
-mv "$SCRATCH/{sample}_trimmed_bismark_bt2_SE_report.html" {output[0]}
+(cd "$SCRATCH" && bismark2report) || { echo "error: bismark2report failed for sample {sample}" >&2; exit 1; }
+mv "$SCRATCH/{sample}_trimmed_bismark_bt2_SE_report.html" {output[0]} || { echo "error: bismark2report wrote no SE HTML report for sample {sample}" >&2; exit 1; }
 """
 
 [rules.resources]
@@ -5010,9 +5303,9 @@ for s in $(echo {config.samples_list} | tr ',' ' '); do
         bams="$bams ${s}_1_val_1_bismark_bt2_pe.bam"
     fi
 done
-(cd "$SCRATCH" && bismark2summary $bams)
-mv "$SCRATCH/bismark_summary_report.html" {output[0]}
-mv "$SCRATCH/bismark_summary_report.txt" {output[1]}
+(cd "$SCRATCH" && bismark2summary $bams) || { echo "error: bismark2summary failed" >&2; exit 1; }
+mv "$SCRATCH/bismark_summary_report.html" {output[0]} || { echo "error: bismark2summary wrote no HTML report" >&2; exit 1; }
+mv "$SCRATCH/bismark_summary_report.txt" {output[1]} || { echo "error: bismark2summary wrote no text report" >&2; exit 1; }
 """
 
 [rules.resources]
@@ -5054,12 +5347,12 @@ qualimap \\
     -bam {input[0]} \\
     -p non-strand-specific \\
     -outdir {sample} \\
-    -nt {threads}
+    -nt {threads} || { echo "error: qualimap bamqc failed for sample {sample}" >&2; exit 1; }
 mkdir -p {config.out_dir}/bismark/qualimap/bamqc
 # Relative deletion: absolute out_dir values would otherwise trigger the
 # engine's dangerous-recursive-deletion guard.
 (cd {config.out_dir}/bismark/qualimap/bamqc && rm -rf {sample})
-mv {sample} {config.out_dir}/bismark/qualimap/bamqc/{sample}
+mv {sample} {config.out_dir}/bismark/qualimap/bamqc/{sample} || { echo "error: qualimap wrote no result directory for sample {sample}" >&2; exit 1; }
 """
 
 [rules.resources]
@@ -5096,10 +5389,10 @@ qualimap \\
     -bam {input[0]} \\
     -p non-strand-specific \\
     -outdir {sample} \\
-    -nt {threads}
+    -nt {threads} || { echo "error: qualimap bamqc failed for sample {sample}" >&2; exit 1; }
 mkdir -p {config.out_dir}/{config.aligner}/qualimap/bamqc
 (cd {config.out_dir}/{config.aligner}/qualimap/bamqc && rm -rf {sample})
-mv {sample} {config.out_dir}/{config.aligner}/qualimap/bamqc/{sample}
+mv {sample} {config.out_dir}/{config.aligner}/qualimap/bamqc/{sample} || { echo "error: qualimap wrote no result directory for sample {sample}" >&2; exit 1; }
 """
 
 [rules.resources]
@@ -5131,9 +5424,9 @@ preseq \\
     -verbose -bam \\
     $pe \\
     -output {sample}.lc_extrap.txt \\
-    {input[0]} 2> {sample}.command.log
-mv {sample}.lc_extrap.txt {output[0]}
-mv {sample}.command.log {output[1]}
+    {input[0]} 2> {sample}.command.log || { echo "error: preseq lc_extrap failed for sample {sample}" >&2; exit 1; }
+mv {sample}.lc_extrap.txt {output[0]} || { echo "error: preseq wrote no lc_extrap output for sample {sample}" >&2; exit 1; }
+mv {sample}.command.log {output[1]} || { echo "error: preseq wrote no command log for sample {sample}" >&2; exit 1; }
 """
 
 [rules.resources]
@@ -5163,9 +5456,9 @@ preseq \\
     -verbose -bam \\
     $pe \\
     -output {sample}.lc_extrap.txt \\
-    {input[0]} 2> {sample}.command.log
-mv {sample}.lc_extrap.txt {output[0]}
-mv {sample}.command.log {output[1]}
+    {input[0]} 2> {sample}.command.log || { echo "error: preseq lc_extrap failed for sample {sample}" >&2; exit 1; }
+mv {sample}.lc_extrap.txt {output[0]} || { echo "error: preseq wrote no lc_extrap output for sample {sample}" >&2; exit 1; }
+mv {sample}.command.log {output[1]} || { echo "error: preseq wrote no command log for sample {sample}" >&2; exit 1; }
 """
 
 [rules.resources]
@@ -5205,10 +5498,10 @@ qualimap \\
     -bam "$bam" \\
     -p non-strand-specific \\
     -outdir {sample} \\
-    -nt {threads}
+    -nt {threads} || { echo "error: qualimap bamqc failed for sample {sample}" >&2; exit 1; }
 mkdir -p {config.out_dir}/bwamem3/qualimap/bamqc
 (cd {config.out_dir}/bwamem3/qualimap/bamqc && rm -rf {sample})
-mv {sample} {config.out_dir}/bwamem3/qualimap/bamqc/{sample}
+mv {sample} {config.out_dir}/bwamem3/qualimap/bamqc/{sample} || { echo "error: qualimap wrote no result directory for sample {sample}" >&2; exit 1; }
 """
 
 [rules.resources]
@@ -5243,9 +5536,9 @@ preseq \\
     -verbose -bam \\
     $pe \\
     -output {sample}.lc_extrap.txt \\
-    "$bam" 2> {sample}.command.log
-mv {sample}.lc_extrap.txt {output[0]}
-mv {sample}.command.log {output[1]}
+    "$bam" 2> {sample}.command.log || { echo "error: preseq lc_extrap failed for sample {sample}" >&2; exit 1; }
+mv {sample}.lc_extrap.txt {output[0]} || { echo "error: preseq wrote no lc_extrap output for sample {sample}" >&2; exit 1; }
+mv {sample}.command.log {output[1]} || { echo "error: preseq wrote no command log for sample {sample}" >&2; exit 1; }
 """
 
 [rules.resources]
@@ -5312,8 +5605,8 @@ picard \\
     --INPUT {config.target_regions_file} \\
     --OUTPUT "$SCRATCH/target_regions.intervallist" \\
     --SEQUENCE_DICTIONARY refs/RefDict/reference.dict \\
-    --TMP_DIR "$SCRATCH"
-mv "$SCRATCH/target_regions.intervallist" {output[0]}
+    --TMP_DIR "$SCRATCH" || { echo "error: Picard BedToIntervalList failed for {config.target_regions_file}" >&2; exit 1; }
+mv "$SCRATCH/target_regions.intervallist" {output[0]} || { echo "error: Picard BedToIntervalList wrote no interval list" >&2; exit 1; }
 """
 
 [rules.resources]
@@ -5350,12 +5643,12 @@ trap 'rm -rf "$SCRATCH"' EXIT
 mkdir -p {config.out_dir}/targeted
 targets="{config.target_regions_file}"
 case "$targets" in /*) ;; *) targets="$root/$targets" ;; esac
-( cd "$SCRATCH" && "$root/bin/widen_targets_cpg.sh" "$targets" "$root/refs/FastaRef/reference.fa" "$root/refs/FastaRef/reference.fa.fai" )
+( cd "$SCRATCH" && "$root/bin/widen_targets_cpg.sh" "$targets" "$root/refs/FastaRef/reference.fa" "$root/refs/FastaRef/reference.fa.fai" ) || { echo "error: widen_targets_cpg.sh failed for {config.target_regions_file}" >&2; exit 1; }
 if [ -s "$SCRATCH/target_issues.txt" ]; then
     echo "warning: {config.target_regions_file}: $(wc -l < "$SCRATCH/target_issues.txt") target(s) skipped or clipped to fit the FASTA; see {config.out_dir}/targeted/target_issues.txt" >&2
 fi
-mv "$SCRATCH/widened_targets.bed" {output[0]}
-mv "$SCRATCH/target_issues.txt" {output[1]}
+mv "$SCRATCH/widened_targets.bed" {output[0]} || { echo "error: widen_targets_cpg.sh wrote no widened targets" >&2; exit 1; }
+mv "$SCRATCH/target_issues.txt" {output[1]} || { echo "error: widen_targets_cpg.sh wrote no target issues file" >&2; exit 1; }
 """
 
 [rules.resources]
@@ -5384,18 +5677,23 @@ when = "config.run_targeted_sequencing && config.target_panels_manifest == \"\" 
 optional = "any"
 shell = """
 set -o pipefail
+SCRATCH=$(mktemp -d "${TMPDIR:-/tmp}/bedtools_intersect.{sample}.XXXXXX") || exit 1
+trap 'rm -rf "$SCRATCH"' EXIT
 bedgraph="{input[0]}"
 [ "{meta.endedness}" = "SE" ] && bedgraph="{input[1]}"
 [ -f "$bedgraph" ] || { echo "error: no Bismark bedGraph for sample {sample}" >&2; exit 1; }
-targeted="$(basename "$bedgraph" .gz).targeted.bedGraph"
-case "$bedgraph" in
+targeted="$SCRATCH/$(basename "$bedgraph" .gz).targeted.bedGraph"
+if ! case "$bedgraph" in
     *.gz) gzip -cd "$bedgraph" ;;
     *) cat "$bedgraph" ;;
 esac \\
     | awk '!/^track/' \\
     | bedtools intersect -header -a stdin -b {input[2]} -wa -u \\
-    > "$targeted"
-mv "$targeted" {output[0]}
+    > "$targeted"; then
+    echo "error: bedtools_intersect failed for sample {sample}" >&2
+    exit 1
+fi
+mv "$targeted" {output[0]} || { echo "error: could not publish the targeted bedGraph for sample {sample}" >&2; exit 1; }
 """
 
 [rules.resources]
@@ -5420,15 +5718,20 @@ when = "config.run_targeted_sequencing && config.target_panels_manifest == \"\" 
 optional = true
 shell = """
 set -o pipefail
+SCRATCH=$(mktemp -d "${TMPDIR:-/tmp}/bedtools_intersect_bwameth.{sample}.XXXXXX") || exit 1
+trap 'rm -rf "$SCRATCH"' EXIT
 [ -f "{input[0]}" ] || { echo "error: no MethylDackel CpG bedGraph for sample {sample}" >&2; exit 1; }
-case "{input[0]}" in
+if ! case "{input[0]}" in
     *.gz) gzip -cd "{input[0]}" ;;
     *) cat "{input[0]}" ;;
 esac \\
     | awk '!/^track/' \\
     | bedtools intersect -header -a stdin -b {input[1]} -wa -u \\
-    > {sample}.markdup.sorted_CpG.targeted.bedGraph
-mv {sample}.markdup.sorted_CpG.targeted.bedGraph {output[0]}
+    > "$SCRATCH/{sample}.markdup.sorted_CpG.targeted.bedGraph"; then
+    echo "error: bedtools_intersect_bwameth failed for sample {sample}" >&2
+    exit 1
+fi
+mv "$SCRATCH/{sample}.markdup.sorted_CpG.targeted.bedGraph" {output[0]} || { echo "error: could not publish the targeted CpG bedGraph for sample {sample}" >&2; exit 1; }
 """
 
 [rules.resources]
@@ -5452,15 +5755,20 @@ when = "config.run_targeted_sequencing && config.target_panels_manifest == \"\" 
 optional = true
 shell = """
 set -o pipefail
+SCRATCH=$(mktemp -d "${TMPDIR:-/tmp}/bedtools_intersect_bwameth_chg.{sample}.XXXXXX") || exit 1
+trap 'rm -rf "$SCRATCH"' EXIT
 [ -f "{input[0]}" ] || { echo "error: no MethylDackel CHG bedGraph for sample {sample}" >&2; exit 1; }
-case "{input[0]}" in
+if ! case "{input[0]}" in
     *.gz) gzip -cd "{input[0]}" ;;
     *) cat "{input[0]}" ;;
 esac \\
     | awk '!/^track/' \\
     | bedtools intersect -header -a stdin -b {input[1]} -wa -u \\
-    > {sample}.markdup.sorted_CHG.targeted.bedGraph
-mv {sample}.markdup.sorted_CHG.targeted.bedGraph {output[0]}
+    > "$SCRATCH/{sample}.markdup.sorted_CHG.targeted.bedGraph"; then
+    echo "error: bedtools_intersect_bwameth_chg failed for sample {sample}" >&2
+    exit 1
+fi
+mv "$SCRATCH/{sample}.markdup.sorted_CHG.targeted.bedGraph" {output[0]} || { echo "error: could not publish the targeted CHG bedGraph for sample {sample}" >&2; exit 1; }
 """
 
 [rules.resources]
@@ -5484,15 +5792,20 @@ when = "config.run_targeted_sequencing && config.target_panels_manifest == \"\" 
 optional = true
 shell = """
 set -o pipefail
+SCRATCH=$(mktemp -d "${TMPDIR:-/tmp}/bedtools_intersect_bwameth_chh.{sample}.XXXXXX") || exit 1
+trap 'rm -rf "$SCRATCH"' EXIT
 [ -f "{input[0]}" ] || { echo "error: no MethylDackel CHH bedGraph for sample {sample}" >&2; exit 1; }
-case "{input[0]}" in
+if ! case "{input[0]}" in
     *.gz) gzip -cd "{input[0]}" ;;
     *) cat "{input[0]}" ;;
 esac \\
     | awk '!/^track/' \\
     | bedtools intersect -header -a stdin -b {input[1]} -wa -u \\
-    > {sample}.markdup.sorted_CHH.targeted.bedGraph
-mv {sample}.markdup.sorted_CHH.targeted.bedGraph {output[0]}
+    > "$SCRATCH/{sample}.markdup.sorted_CHH.targeted.bedGraph"; then
+    echo "error: bedtools_intersect_bwameth_chh failed for sample {sample}" >&2
+    exit 1
+fi
+mv "$SCRATCH/{sample}.markdup.sorted_CHH.targeted.bedGraph" {output[0]} || { echo "error: could not publish the targeted CHH bedGraph for sample {sample}" >&2; exit 1; }
 """
 
 [rules.resources]
@@ -5520,19 +5833,24 @@ description = "Filter the Bismark coverage to the targeted regions (*.targeted.c
 when = "config.run_targeted_sequencing && config.target_panels_manifest == \"\" && (config.aligner == \"bismark\" || config.aligner == \"bismark_hisat\")"
 shell = """
 set -o pipefail
+SCRATCH=$(mktemp -d "${TMPDIR:-/tmp}/filter_cov_targets.{sample}.XXXXXX") || exit 1
+trap 'rm -rf "$SCRATCH"' EXIT
 cov="{input[0]}"
 [ "{meta.endedness}" = "SE" ] && cov="{input[1]}"
 [ -f "$cov" ] || { echo "error: no Bismark coverage file for sample {sample}" >&2; exit 1; }
 prefix=$(basename "$cov" .gz)
-case "$cov" in
+if ! case "$cov" in
     *.gz) gzip -cd "$cov" ;;
     *) cat "$cov" ;;
 esac \\
     | awk 'BEGIN{FS=OFS="\\t"} NF{print $1, $2-1, $2, $0}' \\
     | bedtools intersect -a stdin -b {input[2]} -wa -u \\
     | cut -f 4- \\
-    > "$prefix.targeted.cov"
-mv "$prefix.targeted.cov" {output[0]}
+    > "$SCRATCH/$prefix.targeted.cov"; then
+    echo "error: filter_cov_targets failed for sample {sample}" >&2
+    exit 1
+fi
+mv "$SCRATCH/$prefix.targeted.cov" {output[0]} || { echo "error: could not publish the targeted coverage for sample {sample}" >&2; exit 1; }
 """
 
 [rules.resources]
@@ -5646,8 +5964,8 @@ picard \\
     --BAIT_INTERVALS {config.out_dir}/enrichment_metrics/target_regions.intervallist \\
     --TARGET_INTERVALS {config.out_dir}/enrichment_metrics/target_regions.intervallist \\
     --INPUT {input[0]} \\
-    --OUTPUT {sample}.CollectHsMetrics.coverage_metrics
-mv {sample}.CollectHsMetrics.coverage_metrics {output[0]}
+    --OUTPUT {sample}.CollectHsMetrics.coverage_metrics || { echo "error: Picard CollectHsMetrics failed for sample {sample}" >&2; exit 1; }
+mv {sample}.CollectHsMetrics.coverage_metrics {output[0]} || { echo "error: Picard CollectHsMetrics wrote no metrics for sample {sample}" >&2; exit 1; }
 """
 
 [rules.resources]
@@ -5687,8 +6005,8 @@ picard \\
     --BAIT_INTERVALS {input[2]} \\
     --TARGET_INTERVALS {input[2]} \\
     --INPUT "$bam" \\
-    --OUTPUT {sample}.CollectHsMetrics.coverage_metrics
-mv {sample}.CollectHsMetrics.coverage_metrics {output[0]}
+    --OUTPUT {sample}.CollectHsMetrics.coverage_metrics || { echo "error: Picard CollectHsMetrics failed for sample {sample}" >&2; exit 1; }
+mv {sample}.CollectHsMetrics.coverage_metrics {output[0]} || { echo "error: Picard CollectHsMetrics wrote no metrics for sample {sample}" >&2; exit 1; }
 """
 
 [rules.resources]
@@ -5728,8 +6046,8 @@ picard \\
     --BAIT_INTERVALS {input[2]} \\
     --TARGET_INTERVALS {input[2]} \\
     --INPUT "$bam" \\
-    --OUTPUT {sample}.CollectHsMetrics.coverage_metrics
-mv {sample}.CollectHsMetrics.coverage_metrics {output[0]}
+    --OUTPUT {sample}.CollectHsMetrics.coverage_metrics || { echo "error: Picard CollectHsMetrics failed for sample {sample}" >&2; exit 1; }
+mv {sample}.CollectHsMetrics.coverage_metrics {output[0]} || { echo "error: Picard CollectHsMetrics wrote no metrics for sample {sample}" >&2; exit 1; }
 """
 
 [rules.resources]
@@ -5810,6 +6128,10 @@ case "$bam" in
     *)  bam_abs="$root/$bam" ;;
 esac
 mkdir -p "$SCRATCH" {config.out_dir}/riker
+# Clear this sample's previous optional hybcap publications so a rerun
+# without targets (or without the optional per-target table) cannot leave
+# stale files for MultiQC.
+rm -f "{config.out_dir}/riker/{sample}.hybcap-metrics.txt" "{config.out_dir}/riker/{sample}.hybcap-per-target.txt"
 # Targets double as baits, as for Picard CollectHsMetrics. A multi-panel
 # manifest is merged into its union (upstream MERGE_TARGETS); one BED is
 # passed through unchanged.
@@ -5861,9 +6183,13 @@ for out in alignment-metrics base-distribution-by-cycle mean-quality-by-cycle \
 done
 if [ -n "$targets" ]; then
     # Both hybcap files are optional upstream (riker 0.5.0 writes no
-    # per-target table for BED3 targets); never fail on absence.
-    [ -f "$SCRATCH/{sample}.hybcap-metrics.txt" ] && mv "$SCRATCH/{sample}.hybcap-metrics.txt" "{config.out_dir}/riker/{sample}.hybcap-metrics.txt" || true
-    [ -f "$SCRATCH/{sample}.hybcap-per-target.txt" ] && mv "$SCRATCH/{sample}.hybcap-per-target.txt" "{config.out_dir}/riker/{sample}.hybcap-per-target.txt" || true
+    # per-target table for BED3 targets); absence is fine, a failed move is not.
+    if [ -f "$SCRATCH/{sample}.hybcap-metrics.txt" ]; then
+        mv "$SCRATCH/{sample}.hybcap-metrics.txt" "{config.out_dir}/riker/{sample}.hybcap-metrics.txt" || { echo "error: riker: could not publish hybcap metrics for sample {sample}" >&2; exit 1; }
+    fi
+    if [ -f "$SCRATCH/{sample}.hybcap-per-target.txt" ]; then
+        mv "$SCRATCH/{sample}.hybcap-per-target.txt" "{config.out_dir}/riker/{sample}.hybcap-per-target.txt" || { echo "error: riker: could not publish the hybcap per-target table for sample {sample}" >&2; exit 1; }
+    fi
 fi
 # The optional PDF/BigWig/RNA/error formats stay in the scratch dir.
 """
@@ -5930,6 +6256,10 @@ case "$bam" in
     *)  bam_abs="$root/$bam" ;;
 esac
 mkdir -p "$SCRATCH" {config.out_dir}/riker
+# Clear this sample's previous optional hybcap publications so a rerun
+# without targets (or without the optional per-target table) cannot leave
+# stale files for MultiQC.
+rm -f "{config.out_dir}/riker/{sample}.hybcap-metrics.txt" "{config.out_dir}/riker/{sample}.hybcap-per-target.txt"
 # Targets double as baits, as for Picard CollectHsMetrics. A multi-panel
 # manifest is merged into its union (upstream MERGE_TARGETS); one BED is
 # passed through unchanged.
@@ -5981,9 +6311,13 @@ for out in alignment-metrics base-distribution-by-cycle mean-quality-by-cycle \
 done
 if [ -n "$targets" ]; then
     # Both hybcap files are optional upstream (riker 0.5.0 writes no
-    # per-target table for BED3 targets); never fail on absence.
-    [ -f "$SCRATCH/{sample}.hybcap-metrics.txt" ] && mv "$SCRATCH/{sample}.hybcap-metrics.txt" "{config.out_dir}/riker/{sample}.hybcap-metrics.txt" || true
-    [ -f "$SCRATCH/{sample}.hybcap-per-target.txt" ] && mv "$SCRATCH/{sample}.hybcap-per-target.txt" "{config.out_dir}/riker/{sample}.hybcap-per-target.txt" || true
+    # per-target table for BED3 targets); absence is fine, a failed move is not.
+    if [ -f "$SCRATCH/{sample}.hybcap-metrics.txt" ]; then
+        mv "$SCRATCH/{sample}.hybcap-metrics.txt" "{config.out_dir}/riker/{sample}.hybcap-metrics.txt" || { echo "error: riker: could not publish hybcap metrics for sample {sample}" >&2; exit 1; }
+    fi
+    if [ -f "$SCRATCH/{sample}.hybcap-per-target.txt" ]; then
+        mv "$SCRATCH/{sample}.hybcap-per-target.txt" "{config.out_dir}/riker/{sample}.hybcap-per-target.txt" || { echo "error: riker: could not publish the hybcap per-target table for sample {sample}" >&2; exit 1; }
+    fi
 fi
 # The optional PDF/BigWig/RNA/error formats stay in the scratch dir.
 """
@@ -6063,7 +6397,10 @@ set -euo pipefail
 root=$PWD
 SCRATCH=$(mktemp -d "${TMPDIR:-/tmp}/methurator_plot.{sample}.XXXXXX")
 trap 'rm -rf "$SCRATCH"' EXIT
-mkdir -p "$SCRATCH" {config.out_dir}/methurator/plots/{sample}
+out="{config.out_dir}/methurator/plots/{sample}"
+mkdir -p "$SCRATCH" "$out"
+# Clear stale plots from an earlier run before publishing.
+( cd "$out" && rm -rf -- ./* ./.[!.]* )
 case "{input[0]}" in
     /*) summary_abs="{input[0]}" ;;
     *)  summary_abs="$root/{input[0]}" ;;
@@ -6076,7 +6413,7 @@ if [ ! -d "$SCRATCH/plots" ] || [ -z "$(find "$SCRATCH/plots" -type f -name '*.h
     echo "error: methurator plot wrote no HTML report for sample {sample}" >&2
     exit 1
 fi
-mv "$SCRATCH/plots/"* {config.out_dir}/methurator/plots/{sample}/
+mv "$SCRATCH/plots/"* "$out"/
 """
 
 [rules.resources]
@@ -6199,16 +6536,16 @@ shell = """
 rm -rf refs/ControlBismarkIndex
 mkdir -p refs/ControlBismarkIndex
 if [[ "{config.control_fasta}" == *.gz ]]; then
-    gzip -cd {config.control_fasta} > refs/ControlBismarkIndex/control.fa
+    gzip -cd {config.control_fasta} > refs/ControlBismarkIndex/control.fa || { echo "error: could not decompress control FASTA {config.control_fasta}" >&2; exit 1; }
 else
     case "{config.control_fasta}" in
         /*) fasta_abs="{config.control_fasta}" ;;
         *)  fasta_abs="$PWD/{config.control_fasta}" ;;
     esac
-    ln -sf "$fasta_abs" refs/ControlBismarkIndex/control.fa
+    ln -sf "$fasta_abs" refs/ControlBismarkIndex/control.fa || { echo "error: could not stage control FASTA {config.control_fasta}" >&2; exit 1; }
 fi
 args="--bowtie2"
-bismark_genome_preparation $args refs/ControlBismarkIndex
+bismark_genome_preparation $args refs/ControlBismarkIndex || { echo "error: control Bismark genome preparation failed" >&2; exit 1; }
 """
 
 [rules.resources]
@@ -6430,6 +6767,9 @@ SCRATCH=$(mktemp -d "${TMPDIR:-/tmp}/methylation_summary.{sample}.XXXXXX")
 trap 'rm -rf "$SCRATCH"' EXIT
 out="{config.out_dir}/methylation_summary/{sample}"
 mkdir -p "$SCRATCH/calls" "$out"
+# Clear this sample's previous summary tables before publishing (a rerun
+# with a different panel/control configuration must not leave stale tables).
+( cd "$out" && rm -rf -- ./* ./.[!.]* )
 # ---------------------------------------------------------------- format
 taps_route=false
 if [ "{config.aligner}" != "bismark" ] && [ "{config.aligner}" != "bismark_hisat" ]; then
@@ -6437,39 +6777,117 @@ if [ "{config.aligner}" != "bismark" ] && [ "{config.aligner}" != "bismark_hisat
         taps_route=true
     fi
 fi
+sum_name=""
+call_in=""
+sample_call_names=()
+n_calls=0
 args=""
+# Explicit route + endedness selection: the selected call file must exist,
+# and a failed copy is fatal (no fallback that masks missing calls).
 if [ "{config.aligner}" = "bismark" ] || [ "{config.aligner}" = "bismark_hisat" ]; then
     args="-f bedgraph -n bismark"
-    cp "{input[0]}" "$SCRATCH/calls/" 2>/dev/null || cp "{input[1]}" "$SCRATCH/calls/" 2>/dev/null || true
+    sum_name=bismark
+    endedness="PE"
+    if [ "{config.single_end_mode}" = "true" ]; then endedness="{meta.endedness}"; fi
+    if [ "$endedness" = "SE" ]; then
+        call_in="{input[1]}"
+        call_desc="single-end Bismark coverage"
+    else
+        call_in="{input[0]}"
+        call_desc="paired-end Bismark coverage"
+    fi
+    if [ ! -f "$call_in" ]; then
+        echo "error: methylation_summary: no $call_desc file for sample {sample} ($call_in)" >&2
+        exit 1
+    fi
+    cp "$call_in" "$SCRATCH/calls/" || { echo "error: methylation_summary: could not copy $call_desc for sample {sample}" >&2; exit 1; }
+    sample_call_names+=("$(basename "$call_in")")
+    n_calls=1
 elif [ "$taps_route" = true ]; then
     args="-f rastair -n rastair"
-    cp "{input[5]}" "$SCRATCH/calls/" 2>/dev/null || true
+    sum_name=rastair
+    call_in="{input[5]}"
+    if [ ! -f "$call_in" ]; then
+        echo "error: methylation_summary: no rastair 0.8 call file for sample {sample} ($call_in)" >&2
+        exit 1
+    fi
+    cp "$call_in" "$SCRATCH/calls/" || { echo "error: methylation_summary: could not copy the rastair call file for sample {sample}" >&2; exit 1; }
+    sample_call_names+=("$(basename "$call_in")")
+    n_calls=1
 else
     args="-f bedgraph -n methyldackel"
-    for f in "{input[2]}" "{input[3]}" "{input[4]}"; do
-        [ -f "$f" ] && cp "$f" "$SCRATCH/calls/"
+    sum_name=methyldackel
+    # The CHG/CHH bedGraphs belong to the all_contexts branch only; never
+    # include stale files from an earlier all_contexts run.
+    mdc_candidates=("{input[2]}")
+    if [ "{config.all_contexts}" = "true" ]; then
+        mdc_candidates+=("{input[3]}" "{input[4]}")
+    fi
+    for f in "${mdc_candidates[@]}"; do
+        if [ -f "$f" ]; then
+            cp "$f" "$SCRATCH/calls/" || { echo "error: methylation_summary: could not copy MethylDackel bedGraph $f for sample {sample}" >&2; exit 1; }
+            sample_call_names+=("$(basename "$f")")
+            n_calls=$((n_calls + 1))
+            call_in="$f"
+        fi
     done
+    if [ "$n_calls" -eq 0 ]; then
+        echo "error: methylation_summary: no MethylDackel bedGraph for sample {sample} (expected CpG, or CpG/CHG/CHH with all_contexts = true)" >&2
+        exit 1
+    fi
 fi
 # --------------------------------------------------------------- controls
-if [ "{config.control_fasta}" != "" ] && [ -f "{input[7]}" ]; then
-    cp "{input[7]}" "$SCRATCH/calls/"
+controls_included=false
+if [ "{config.control_fasta}" != "" ]; then
+    if [ ! -f "{input[7]}" ] || [ ! -f "{input[6]}" ]; then
+        echo "error: methylation_summary: control_fasta is configured but sample {sample} has no spike-in control calls/report ({input[7]} / {input[6]})" >&2
+        exit 1
+    fi
+    cp "{input[7]}" "$SCRATCH/calls/" || { echo "error: methylation_summary: could not copy the control CX report for sample {sample}" >&2; exit 1; }
     # The vendored script recognises a Bismark alignment report named
     # controls.*_report.txt; stage the per-sample report under that name.
-    cp "{input[6]}" "$SCRATCH/calls/controls.{sample}_report.txt"
-elif [ "{config.control_fasta}" != "" ]; then
-    echo "warning: no spike-in control calls for sample {sample}: its methylation summary has no controls." >&2
+    cp "{input[6]}" "$SCRATCH/calls/controls.{sample}_report.txt" || { echo "error: methylation_summary: could not copy the control alignment report for sample {sample}" >&2; exit 1; }
+    controls_included=true
 fi
 if [ -z "$(find "$SCRATCH/calls" -type f -print -quit)" ]; then
     echo "error: no methylation calls found to summarise for sample {sample}" >&2
     exit 1
 fi
-[ -n "{config.control_contigs}" ] && args="$args -c {config.control_contigs}"
+if [ -n "{config.control_contigs}" ]; then args="$args -c {config.control_contigs}"; fi
+echo "methylation_summary: sample {sample}: route=$sum_name call_files=$n_calls controls=$controls_included" >&2
 # Test-only widening hook for the concurrency regression test; unset in
 # normal runs.
 if [ -n "${OXO_TEST_SUMMARY_SLEEP:-}" ]; then sleep "$OXO_TEST_SUMMARY_SLEEP"; fi
 # shellcheck disable=SC2086
 ( cd "$SCRATCH" && "$root/bin/methylation_summary.sh" $args -- {sample} calls/* )
-if [ -z "$(find "$SCRATCH" -maxdepth 1 -name '*_mqc.tsv' -print -quit)" ]; then
+# Did the selected sample call files contain any data rows? (Empty call files
+# are legitimate for a zero-call sample; then no sample table is expected.)
+nonempty_calls=false
+for cf in "${sample_call_names[@]}"; do
+    staged="$SCRATCH/calls/$cf"
+    case "$staged" in
+        *.gz)
+            gzip -t -- "$staged" || { echo "error: methylation_summary: call file $staged for sample {sample} is not valid gzip" >&2; exit 1; }
+            if gzip -cd -- "$staged" | awk '!/^#/ && !/^track/ && !/^browser/ && NF { found = 1 } END { exit !found }'; then
+                nonempty_calls=true
+            fi
+            ;;
+        *)
+            if awk '!/^#/ && !/^track/ && !/^browser/ && NF { found = 1 } END { exit !found }' "$staged"; then
+                nonempty_calls=true
+            fi
+            ;;
+    esac
+done
+sample_tables=$(find "$SCRATCH" -maxdepth 1 -type f -name "{sample}.*_mqc.tsv" ! -name "*_controls_*" -print -quit)
+if [ "$nonempty_calls" = true ] && [ -z "$sample_tables" ]; then
+    echo "error: methylation_summary.sh wrote no sample methylation tables for the non-empty calls of sample {sample}" >&2
+    exit 1
+fi
+if [ "$nonempty_calls" = false ]; then
+    echo "warning: methylation_summary: sample {sample} has no methylation call rows; no sample tables written." >&2
+fi
+if [ -z "$(find "$SCRATCH" -maxdepth 1 -type f -name '*_mqc.tsv' -print -quit)" ]; then
     echo "error: methylation_summary.sh wrote no MultiQC tables for sample {sample}" >&2
     exit 1
 fi
@@ -6485,7 +6903,10 @@ if [ "{config.run_targeted_sequencing}" = "true" ] && [ -n "{config.target_regio
     panel_files=""
     if [ "{config.aligner}" = "bismark" ] || [ "{config.aligner}" = "bismark_hisat" ]; then
         for f in {config.out_dir}/bismark/methylation_calls/methylation_coverage/*.targeted.cov; do
-            [ -f "$f" ] && { cp "$f" "$SCRATCH/panel_calls/"; panel_files="$panel_files panel_calls/$(basename "$f")"; }
+            if [ -f "$f" ]; then
+                cp "$f" "$SCRATCH/panel_calls/" || { echo "error: methylation_summary: could not copy panel coverage $f" >&2; exit 1; }
+                panel_files="$panel_files panel_calls/$(basename "$f")"
+            fi
         done
     elif [ "$taps_route" = true ]; then
         if [ "{config.taps_caller}" = "rastair2" ]; then
@@ -6493,10 +6914,16 @@ if [ "{config.run_targeted_sequencing}" = "true" ] && [ -n "{config.target_regio
         else
             f={config.out_dir}/rastair/call/{sample}.targeted.bed
         fi
-        if [ -f "$f" ]; then cp "$f" "$SCRATCH/panel_calls/"; panel_files="panel_calls/$(basename "$f")"; fi
+        if [ -f "$f" ]; then
+            cp "$f" "$SCRATCH/panel_calls/" || { echo "error: methylation_summary: could not copy panel calls $f" >&2; exit 1; }
+            panel_files="panel_calls/$(basename "$f")"
+        fi
     else
         for f in {config.out_dir}/methyldackel/*.targeted.bedGraph; do
-            [ -f "$f" ] && { cp "$f" "$SCRATCH/panel_calls/"; panel_files="$panel_files panel_calls/$(basename "$f")"; }
+            if [ -f "$f" ]; then
+                cp "$f" "$SCRATCH/panel_calls/" || { echo "error: methylation_summary: could not copy panel bedGraph $f" >&2; exit 1; }
+                panel_files="$panel_files panel_calls/$(basename "$f")"
+            fi
         done
     fi
     if [ -z "$panel_files" ]; then
@@ -6591,6 +7018,9 @@ SCRATCH=$(mktemp -d "${TMPDIR:-/tmp}/methylsieve.{sample}.XXXXXX")
 trap 'rm -rf "$SCRATCH"' EXIT
 out="{config.out_dir}/methylsieve/{sample}"
 mkdir -p "$SCRATCH" "$out"
+# Clear this sample's previous methylsieve publication (a rerun with
+# different control contigs/chemistry must not leave stale optional files).
+( cd "$out" && rm -rf -- ./* ./.[!.]* )
 chem="taps"
 [ "{config.illumina_5base}" = "true" ] && chem="illumina-5base"
 # --control-contig per configured control, deduplicated like upstream
@@ -6692,8 +7122,13 @@ case "$bam" in
     /*) bam_abs="$bam" ;;
     *)  bam_abs="$root/$bam" ;;
 esac
-mkdir -p "$SCRATCH" {config.out_dir}/methylsieve/regions/{sample}
-printf 'region\\tkind\\ttemplates\\n' > {config.out_dir}/methylsieve/regions/{sample}/regions.tsv
+out="{config.out_dir}/methylsieve/regions/{sample}"
+mkdir -p "$SCRATCH" "$out"
+# Clear the whole per-sample region publication (regions.tsv and old
+# <kind>/<label>/ directories) so removed panels/controls leave no stale
+# metrics for MultiQC.
+( cd "$out" && rm -rf -- ./* ./.[!.]* )
+printf 'region\\tkind\\ttemplates\\n' > "$out/regions.tsv"
 chem="taps"
 [ "{config.illumina_5base}" = "true" ] && chem="illumina-5base"
 # Panel regions: the single target BED, or every manifest row.
@@ -6754,7 +7189,7 @@ for kind in panel control; do
             | LC_ALL=C sort -u -T "$scratch" -S 1G \\
             > "$scratch/names.txt"
         templates=$(wc -l < "$scratch/names.txt" | tr -d ' ')
-        printf '%s\\t%s\\t%s\\n' "$region_label" "$kind" "$templates" >> {config.out_dir}/methylsieve/regions/{sample}/regions.tsv
+        printf '%s\\t%s\\t%s\\n' "$region_label" "$kind" "$templates" >> "$out/regions.tsv"
         if [ "$templates" -eq 0 ]; then
             echo "warning: --run_methylsieve: no read pairs of sample {sample} overlap the $kind $region_label, so it gets no methylsieve metrics for it." >&2
             rm -rf "$scratch"
@@ -6772,7 +7207,7 @@ for kind in panel control; do
             --sample {sample} \\
             --mbias-mask \\
             --compression-level 1 )
-        region_out="{config.out_dir}/methylsieve/regions/{sample}/$kind/$region_label"
+        region_out="$out/$kind/$region_label"
         mkdir -p "$region_out"
         if [ -f "$scratch/$prefix.summary.tsv" ] && [ -f "$scratch/$prefix.mbias.tsv" ]; then
             ( cd "$scratch" && "$root/bin/methylsieve_summary.sh" -r "$region_label" -k "$kind" -- {sample} "$prefix.summary.tsv" "$prefix.mbias.tsv" )
@@ -6860,7 +7295,7 @@ if [ -n "$structures" ]; then
     fi
 else
     for fastq in $fastqs; do
-        header=$(gzip -cd -- "$fastq" | head -n 1 || true)
+        header=$(set +o pipefail; gzip -cd -- "$fastq" | head -n 1) || header=""
         if [ -z "$header" ]; then
             echo "error: --with_umi without --umi_read_structure reads the UMI from the read names, but $fastq (sample {sample}) is empty or not readable gzip." >&2
             exit 1
@@ -7403,12 +7838,16 @@ shell = """
 set -euo pipefail
 SCRATCH=$(mktemp -d "${TMPDIR:-/tmp}/widen_targets_cpg_panels.XXXXXX")
 trap 'rm -rf "$SCRATCH"' EXIT
-mkdir -p "$SCRATCH" {config.out_dir}/targeted/panels/widened
+out="{config.out_dir}/targeted/panels/widened"
+mkdir -p "$SCRATCH" "$out"
+# Clear the singleton widened-panel directory so removed/renamed panels
+# leave no stale widened BEDs or issue notes.
+( cd "$out" && rm -rf -- ./* ./.[!.]* )
 manifest="{config.target_panels_manifest}"
 header=$(head -n 1 "$manifest" | tr -d '\r')
 sep=$(printf '\t')
 if [ "$header" = "panel,bed" ]; then sep=','; fi
-: > {config.out_dir}/targeted/panels/widened/panels.tsv
+: > "$out/panels.tsv"
 awk -F"$sep" 'NR > 1 && NF >= 2 { gsub(/\r$/, "", $1); gsub(/\r$/, "", $2); print $1 "\t" $2 }' "$manifest" > "$SCRATCH/panels.tsv"
 root=$PWD
 while IFS=$'\t' read -r panel bed; do
@@ -7423,13 +7862,13 @@ while IFS=$'\t' read -r panel bed; do
         echo "error: widen_targets_cpg.sh wrote no usable intervals for panel $panel" >&2
         exit 1
     fi
-    mv "$SCRATCH/$panel/widened_targets.bed" "{config.out_dir}/targeted/panels/widened/$panel.widened.bed"
+    mv "$SCRATCH/$panel/widened_targets.bed" "$out/$panel.widened.bed"
     if [ -s "$SCRATCH/$panel/target_issues.txt" ]; then
         echo "warning: --target_panels_manifest ($panel): $(wc -l < "$SCRATCH/$panel/target_issues.txt" | tr -d ' ') target(s) skipped or clipped to fit the FASTA:" >&2
         sed -n '1,5p' "$SCRATCH/$panel/target_issues.txt" >&2
-        mv "$SCRATCH/$panel/target_issues.txt" "{config.out_dir}/targeted/panels/widened/$panel.issues.txt"
+        mv "$SCRATCH/$panel/target_issues.txt" "$out/$panel.issues.txt"
     fi
-    printf '%s\t%s\n' "$panel" "{config.out_dir}/targeted/panels/widened/$panel.widened.bed" >> {config.out_dir}/targeted/panels/widened/panels.tsv
+    printf '%s\t%s\n' "$panel" "$out/$panel.widened.bed" >> "$out/panels.tsv"
 done < "$SCRATCH/panels.tsv"
 """
 
@@ -7469,6 +7908,8 @@ out="{config.out_dir}/targeted/panels/bedgraph/{sample}"
 SCRATCH=$(mktemp -d "${TMPDIR:-/tmp}/filter_bedgraph_panels.{sample}.XXXXXX")
 trap 'rm -rf "$SCRATCH"' EXIT
 mkdir -p "$SCRATCH" "$out"
+# Clear stale per-panel files from earlier manifests.
+( cd "$out" && rm -rf -- ./* ./.[!.]* )
 taps_route=false
 if [ "{config.aligner}" != "bismark" ] && [ "{config.aligner}" != "bismark_hisat" ]; then
     if [ "{config.taps}" = "true" ] || [ "{config.illumina_5base}" = "true" ] || [ "{config.aligner}" = "bwamem" ]; then
@@ -7565,6 +8006,8 @@ out="{config.out_dir}/targeted/panels/coverage/{sample}"
 SCRATCH=$(mktemp -d "${TMPDIR:-/tmp}/filter_cov_panels.{sample}.XXXXXX")
 trap 'rm -rf "$SCRATCH"' EXIT
 mkdir -p "$SCRATCH" "$out"
+# Clear stale per-panel coverage files from earlier manifests.
+( cd "$out" && rm -rf -- ./* ./.[!.]* )
 cov=""
 for cand in "{input[0]}" "{input[1]}"; do
     [ -f "$cand" ] && { cov="$cand"; break; }
@@ -7643,6 +8086,8 @@ out="{config.out_dir}/targeted/panels/enrichment_metrics/{sample}"
 SCRATCH=$(mktemp -d "${TMPDIR:-/tmp}/picard_collecthsmetrics_panels.{sample}.XXXXXX")
 trap 'rm -rf "$SCRATCH"' EXIT
 mkdir -p "$SCRATCH" "$out"
+# Clear stale per-panel HsMetrics files from earlier manifests.
+( cd "$out" && rm -rf -- ./* ./.[!.]* )
 manifest="{config.target_panels_manifest}"
 header=$(head -n 1 "$manifest" | tr -d '\r')
 sep=$(printf '\t')
@@ -7766,6 +8211,8 @@ SCRATCH=$(mktemp -d "${TMPDIR:-/tmp}/targeted_panels_methylation_summary.{sample
 trap 'rm -rf "$SCRATCH"' EXIT
 out="{config.out_dir}/targeted/panels/methylation_summary/{sample}"
 mkdir -p "$SCRATCH" "$out"
+# Clear stale per-panel summary tables from earlier manifests.
+( cd "$out" && rm -rf -- ./* ./.[!.]* )
 taps_route=false
 format=bedgraph
 tool=methyldackel
@@ -7840,13 +8287,28 @@ when = "config.unmapped && (config.aligner == \"bismark\" || config.aligner == \
 depends_on = ["config_guard", "bismark_align", "bismark_align_5base"]
 shell = """
 set -euo pipefail
-mkdir -p "{output[0]}"
-# Publish whatever Bismark wrote (zero unmapped reads gives an empty
-# directory, matching upstream's glob that publishes nothing).
-for f in "{config.out_dir}/bismark/alignments/unmapped_work/{sample}_1_val_1.fq.gz_unmapped_reads_1.fq.gz" \
-         "{config.out_dir}/bismark/alignments/unmapped_work/{sample}_2_val_2.fq.gz_unmapped_reads_2.fq.gz"; do
-    [ -f "$f" ] && mv "$f" "{output[0]}/" || true
-done
+out="{output[0]}"
+mkdir -p "$out"
+# Clear this sample's previous publication first: a zero-unmapped rerun must
+# leave an empty directory, never stale FASTQs from an earlier run.
+( cd "$out" && rm -rf -- ./* ./.[!.]* )
+work="{config.out_dir}/bismark/alignments/unmapped_work"
+u1="$work/{sample}_1_val_1.fq.gz_unmapped_reads_1.fq.gz"
+u2="$work/{sample}_2_val_2.fq.gz_unmapped_reads_2.fq.gz"
+have1=false; have2=false
+[ -f "$u1" ] && have1=true
+[ -f "$u2" ] && have2=true
+if [ "$have1" != "$have2" ]; then
+    echo "error: bismark_unmapped: incomplete staged unmapped read pair for sample {sample} (R1=$have1 R2=$have2)" >&2
+    exit 1
+fi
+if [ "$have1" = true ]; then
+    mv "$u1" "$out/" || { echo "error: bismark_unmapped: could not publish unmapped R1 for sample {sample}" >&2; exit 1; }
+    mv "$u2" "$out/" || { echo "error: bismark_unmapped: could not publish unmapped R2 for sample {sample}" >&2; exit 1; }
+    echo "bismark_unmapped: sample {sample}: published 2 unmapped FASTQ files" >&2
+else
+    echo "bismark_unmapped: sample {sample}: published 0 unmapped FASTQ files (none written)" >&2
+fi
 """
 
 [rules.resources]
@@ -7866,9 +8328,17 @@ when = "config.unmapped && config.single_end_mode && {meta.endedness} == 'SE' &&
 depends_on = ["config_guard", "bismark_align_se"]
 shell = """
 set -euo pipefail
-mkdir -p "{output[0]}"
+out="{output[0]}"
+mkdir -p "$out"
+# Clear stale publication before publishing this run's result.
+( cd "$out" && rm -rf -- ./* ./.[!.]* )
 src="{config.out_dir}/bismark/alignments/unmapped_work/{sample}_trimmed.fq.gz_unmapped_reads.fq.gz"
-[ -f "$src" ] && mv "$src" "{output[0]}/" || true
+if [ -f "$src" ]; then
+    mv "$src" "$out/" || { echo "error: bismark_unmapped_se: could not publish the unmapped read for sample {sample}" >&2; exit 1; }
+    echo "bismark_unmapped_se: sample {sample}: published 1 unmapped FASTQ file" >&2
+else
+    echo "bismark_unmapped_se: sample {sample}: published 0 unmapped FASTQ files (none written)" >&2
+fi
 """
 
 [rules.resources]
@@ -7896,6 +8366,8 @@ SCRATCH=$(mktemp -d "${TMPDIR:-/tmp}/targeted_methylation_summary_rastair2.{samp
 trap 'rm -rf "$SCRATCH"' EXIT
 out="{config.out_dir}/targeted/panel_summary/{sample}"
 mkdir -p "$SCRATCH" "$out"
+# Clear stale tables (e.g. from a renamed target BED label) before publishing.
+( cd "$out" && rm -rf -- ./* ./.[!.]* )
 label=$(basename "{config.target_regions_file}")
 label=${label%.gz}
 label=${label%.bed}
@@ -8251,13 +8723,14 @@ multiqc \\
     $args \\
     $cfg \\
     $panels_config \\
-    "$WORK"/
+    "$WORK"/ || { echo "error: multiqc failed" >&2; exit 1; }
 mkdir -p {config.out_dir}/multiqc/{config.aligner}
 # Relative deletion: absolute out_dir values would otherwise trigger the
 # engine's dangerous-recursive-deletion guard.
 (cd {config.out_dir}/multiqc/{config.aligner} && rm -rf multiqc_data)
-mv "$SCRATCH/multiqc_report.html" {output[0]}
-mv "$SCRATCH/multiqc_data" {output[1]}
+rm -f {config.out_dir}/multiqc/{config.aligner}/multiqc_report.html
+mv "$SCRATCH/multiqc_report.html" {output[0]} || { echo "error: multiqc wrote no HTML report" >&2; exit 1; }
+mv "$SCRATCH/multiqc_data" {output[1]} || { echo "error: multiqc wrote no multiqc_data directory" >&2; exit 1; }
 """
 
 [rules.resources]
@@ -8456,13 +8929,14 @@ multiqc \\
     $args \\
     $cfg \\
     $panels_config \\
-    "$WORK"/
+    "$WORK"/ || { echo "error: multiqc failed" >&2; exit 1; }
 mkdir -p {config.out_dir}/multiqc/{config.aligner}
 # Relative deletion: absolute out_dir values would otherwise trigger the
 # engine's dangerous-recursive-deletion guard.
 (cd {config.out_dir}/multiqc/{config.aligner} && rm -rf multiqc_data)
-mv "$SCRATCH/multiqc_report.html" {output[0]}
-mv "$SCRATCH/multiqc_data" {output[1]}
+rm -f {config.out_dir}/multiqc/{config.aligner}/multiqc_report.html
+mv "$SCRATCH/multiqc_report.html" {output[0]} || { echo "error: multiqc wrote no HTML report" >&2; exit 1; }
+mv "$SCRATCH/multiqc_data" {output[1]} || { echo "error: multiqc wrote no multiqc_data directory" >&2; exit 1; }
 """
 
 [rules.resources]
@@ -8662,13 +9136,14 @@ multiqc \\
     $args \\
     $cfg \\
     $panels_config \\
-    "$WORK"/
+    "$WORK"/ || { echo "error: multiqc failed" >&2; exit 1; }
 mkdir -p {config.out_dir}/multiqc/{config.aligner}
 # Relative deletion: absolute out_dir values would otherwise trigger the
 # engine's dangerous-recursive-deletion guard.
 (cd {config.out_dir}/multiqc/{config.aligner} && rm -rf multiqc_data)
-mv "$SCRATCH/multiqc_report.html" {output[0]}
-mv "$SCRATCH/multiqc_data" {output[1]}
+rm -f {config.out_dir}/multiqc/{config.aligner}/multiqc_report.html
+mv "$SCRATCH/multiqc_report.html" {output[0]} || { echo "error: multiqc wrote no HTML report" >&2; exit 1; }
+mv "$SCRATCH/multiqc_data" {output[1]} || { echo "error: multiqc wrote no multiqc_data directory" >&2; exit 1; }
 """
 
 [rules.resources]

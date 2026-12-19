@@ -41,6 +41,8 @@ summary=$2
 mbias=$3
 
 if [ -n "$region" ]; then
+    # Canonical label shared with config_guard's collision check and
+    # bin/methylation_summary.sh: lower case, non-[a-z0-9] -> '_'.
     id="methylsieve_${kind}_$(printf '%s' "$region" | tr '[:upper:]' '[:lower:]' | sed 's/[^a-z0-9]/_/g')"
     title="methylsieve (${kind} ${region})"
     scope="reads overlapping the ${kind} ${region} (both mates of each pair)"
