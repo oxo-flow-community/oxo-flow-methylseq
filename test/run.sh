@@ -15,38 +15,190 @@ rm -rf results .oxo-flow logs refs
 TMPDIR_TEST=$(mktemp -d "${TMPDIR:-/tmp}/oxo-methylseq-test.XXXXXX")
 trap 'rm -rf "$TMPDIR_TEST"' EXIT
 
+fail() {
+    echo "FAIL: $*" >&2
+    exit 1
+}
+
+# Extract a rule's expanded debug shell plus the [rules.envvars] exports the
+# engine prepends at execution time. The engine renders envvars as
+# `export KEY='value'` (single-quote escaping), not in the debug shell text,
+# so the test harness supplies the same exports from the debug Envvars line.
+render_debug_shell() {
+    # render_debug_shell <debug-output-file> <out> <all|instance> [target]
+    python3 - "$@" <<'PY'
+import re
+import sys
+
+debug_path, out_path, mode = sys.argv[1], sys.argv[2], sys.argv[3]
+target = sys.argv[4] if len(sys.argv) > 4 else None
+text = open(debug_path, encoding="utf-8", errors="replace", newline="").read()
+lines = text.split('\n')
+header_re = re.compile(r"^── Rule: (.+) ──$")
+rule_blocks = []
+cur_name = None
+cur_lines = []
+for line in lines:
+    m = header_re.match(line)
+    if m:
+        if cur_name is not None:
+            rule_blocks.append((cur_name, cur_lines))
+        cur_name = m.group(1)
+        cur_lines = []
+    elif cur_name is not None:
+        cur_lines.append(line)
+if cur_name is not None:
+    rule_blocks.append((cur_name, cur_lines))
+
+
+def parse_rust_string(s, i):
+    # s[i] == '"'; parse a Rust debug-escaped string and return (value, next_i)
+    assert s[i] == '"'
+    i += 1
+    out = []
+    while i < len(s):
+        c = s[i]
+        if c == '"':
+            return ''.join(out), i + 1
+        if c == '\\':
+            i += 1
+            if i >= len(s):
+                break
+            e = s[i]
+            if e == 'n':
+                out.append('\n'); i += 1
+            elif e == 'r':
+                out.append('\r'); i += 1
+            elif e == 't':
+                out.append('\t'); i += 1
+            elif e == '0':
+                out.append('\0'); i += 1
+            elif e == '\\':
+                out.append('\\'); i += 1
+            elif e == '"':
+                out.append('"'); i += 1
+            elif e == "'":
+                out.append("'"); i += 1
+            elif e == 'x' and i + 2 < len(s):
+                out.append(chr(int(s[i + 1:i + 3], 16))); i += 3
+            elif e == 'u' and i + 1 < len(s) and s[i + 1] == '{':
+                j = s.index('}', i + 2)
+                out.append(chr(int(s[i + 2:j], 16))); i = j + 1
+            else:
+                out.append(e); i += 1
+        else:
+            out.append(c); i += 1
+    raise ValueError("unterminated Rust string")
+
+
+def parse_env_line(line):
+    idx = line.find('{')
+    if idx < 0:
+        return {}
+    s = line[idx:]
+    env = {}
+    i = 1
+    while i < len(s):
+        while i < len(s) and s[i] in ' ,\t':
+            i += 1
+        if i >= len(s) or s[i] == '}':
+            break
+        if s[i] != '"':
+            raise ValueError(f"bad envvars line: {line!r}")
+        key, i = parse_rust_string(s, i)
+        while i < len(s) and s[i] in ' :\t':
+            i += 1
+        if i >= len(s) or s[i] != '"':
+            raise ValueError(f"bad envvars line: {line!r}")
+        val, i = parse_rust_string(s, i)
+        env[key] = val
+    return env
+
+
+def shell_of(block_lines):
+    shell_lines = []
+    env = {}
+    in_shell = False
+    for line in block_lines:
+        if line.startswith('  Envvars: '):
+            env = parse_env_line(line)
+            continue
+        m = re.match(r'^  Shell \(expanded\): ?(.*)$', line)
+        if m and not in_shell:
+            in_shell = True
+            if m.group(1) != '':
+                shell_lines.append(m.group(1))
+            continue
+        if in_shell:
+            if re.match(r'^  (Description|Outputs|Dependencies): ', line):
+                in_shell = False
+                continue
+            shell_lines.append(line)
+    return env, '\n'.join(shell_lines)
+
+
+def quote_env(v):
+    return "'" + v.replace("'", "'\\''") + "'"
+
+
+def emit(env, shells, strip_comments):
+    out = []
+    if env:
+        for k in sorted(env):
+            out.append(f"export {k}={quote_env(env[k])}")
+    for shell in shells:
+        if strip_comments:
+            shell = '\n'.join(
+                l for l in shell.split('\n') if not l.lstrip().startswith('#')
+            )
+        out.append(shell)
+    open(out_path, 'w', encoding='utf-8', newline='').write('\n'.join(out) + ('\n' if out else ''))
+
+
+if mode == 'all':
+    shells = []
+    env = {}
+    for _name, blk in rule_blocks:
+        e, sh = shell_of(blk)
+        if sh and not env:
+            env = e
+        if sh:
+            shells.append(sh)
+    emit(env, shells, True)
+elif mode == 'instance':
+    for name, blk in rule_blocks:
+        if name == target:
+            e, sh = shell_of(blk)
+            emit(e, [sh] if sh else [], False)
+            break
+    else:
+        raise SystemExit(f"rule instance {target!r} not found in debug output")
+else:
+    raise SystemExit(f"unknown mode {mode!r}")
+PY
+}
+
 # Expanded shell for one rule (all instances), comments stripped so assertions
 # match executable flags rather than explanatory comments.
 expanded_to() {
     local workflow=${2:-main.oxoflow}
     local out=$3
-    "$OXO" debug "$workflow" -r "$1" 2>&1 \
-        | awk '
-            /Shell \(expanded\):/ { sub(/^.*Shell \(expanded\): */, ""); if ($0 != "") print; f = 1; next }
-            /^── Rule:/ { f = 0 }
-            /^  (Description|Outputs|Dependencies):/ { f = 0 }
-            f { print }
-          ' \
-        | sed '/^[[:space:]]*#/d' > "$out"
-}
-
-fail() {
-    echo "FAIL: $*" >&2
-    exit 1
+    local dbg
+    dbg=$(mktemp "${TMPDIR:-/tmp}/oxo-debug.XXXXXX")
+    "$OXO" debug "$workflow" -r "$1" > "$dbg" 2>&1
+    render_debug_shell "$dbg" "$out" all
+    rm -f "$dbg"
 }
 
 # Expanded shell for one rule instance (e.g. bob_cohort_S1), comments kept so
 # block markers can be sliced out (LOW 11).
 expanded_instance() {
     local rule=$1 inst=$2 workflow=$3 out=$4
-    "$OXO" debug "$workflow" -r "$rule" 2>&1 \
-        | awk -v want="── Rule: $inst ──" '
-            $0 == want { f = 1; next }
-            f && /^── Rule:/ { f = 0 }
-            f && /Shell \(expanded\):/ { sub(/^.*Shell \(expanded\): */, ""); if ($0 != "") print; c = 1; next }
-            f && c && /^  (Description|Outputs|Dependencies):/ { c = 0; next }
-            f && c { print }
-          ' > "$out"
+    local dbg
+    dbg=$(mktemp "${TMPDIR:-/tmp}/oxo-debug.XXXXXX")
+    "$OXO" debug "$workflow" -r "$rule" > "$dbg" 2>&1
+    render_debug_shell "$dbg" "$out" instance "$inst"
+    rm -f "$dbg"
 }
 
 make_stub() {
@@ -68,28 +220,28 @@ echo "==> lint (warnings are acceptable, errors are not)"
 "$OXO" lint main.oxoflow
 
 echo "==> tool pins match nf-core/methylseq 5.0.0"
-grep -q 'bioconda::bismark=3.6.0' envs/bismark.yaml envs/bismark_genomeprep.yaml \
+grep -q 'bioconda::bismark=3.6.0' envs/upstream/bismark.yaml envs/upstream/bismark_genomeprep.yaml \
     || fail "Bismark is not pinned to 3.6.0"
-grep -q 'bioconda::trim-galore=2.7.0' envs/trimgalore.yaml \
+grep -q 'bioconda::trim-galore=2.7.0' envs/upstream/trimgalore.yaml \
     || fail "Trim Galore is not pinned to 2.7.0"
-if grep -q 'trim-galore=0.6.10\|cutadapt=4.9\|pigz=2.8' envs/trimgalore.yaml; then
+if grep -q 'trim-galore=0.6.10\|cutadapt=4.9\|pigz=2.8' envs/upstream/trimgalore.yaml; then
     fail "Trim Galore 2.7.0 env still carries the 0.6.10 cutadapt/pigz pins"
 fi
-grep -q 'bioconda::samtools=1.25' envs/samtools.yaml envs/samtools_faidx.yaml \
+grep -q 'bioconda::samtools=1.25' envs/upstream/samtools.yaml envs/upstream/samtools_faidx.yaml \
     || fail "samtools is not pinned to 1.25"
-grep -q 'bioconda::samtools=1.22.1' envs/bwa.yaml \
+grep -q 'bioconda::samtools=1.22.1' envs/upstream/bwa.yaml \
     || fail "the BWA-MEM env must keep the upstream 1.22.1 samtools pin"
-grep -q 'bioconda::picard=3.5.0' envs/picard.yaml \
+grep -q 'bioconda::picard=3.5.0' envs/upstream/picard.yaml \
     || fail "markduplicates/addorreplacereadgroups Picard is not pinned to 3.5.0"
-grep -q 'bioconda::picard=3.4.0' envs/picard_targeted.yaml \
+grep -q 'bioconda::picard=3.4.0' envs/upstream/picard_targeted.yaml \
     || fail "targeted Picard rules are not pinned to the upstream 3.4.0"
 grep -A1 'PICARD_MARKDUPLICATES:' main.oxoflow | grep -q 'picard: 3.5.0' \
     || fail "software-versions file does not report Picard 3.5.0 for MarkDuplicates"
 grep -A1 'PICARD_COLLECTHSMETRICS:' main.oxoflow | grep -q 'picard: 3.4.0' \
     || fail "software-versions file does not report Picard 3.4.0 for CollectHsMetrics"
-grep -q 'bioconda::multiqc=1.35' envs/multiqc.yaml \
+grep -q 'bioconda::multiqc=1.35' envs/upstream/multiqc.yaml \
     || fail "MultiQC is not pinned to 1.35"
-grep -q 'bioconda::bwameth=0.2.10' envs/bwameth.yaml \
+grep -q 'bioconda::bwameth=0.2.10' envs/upstream/bwameth.yaml \
     || fail "bwameth is not pinned to 0.2.10"
 grep -q '"tag": "5.0.0"' metadata.json \
     || fail "metadata.json source tag is not 5.0.0"
@@ -111,31 +263,31 @@ if meta["rule_count"] != len(rules):
     print("rule_count", meta["rule_count"], "!= actual", len(rules), file=sys.stderr)
     sys.exit(1)
 PY
-grep -q 'bioconda::bwa-mem3=0.18.0' envs/bwamem3.yaml envs/bwamem3_index.yaml envs/bismark.yaml \
+grep -q 'bioconda::bwa-mem3=0.18.0' envs/upstream/bwamem3.yaml envs/upstream/bwamem3_index.yaml envs/upstream/bismark.yaml \
     || fail "bwa-mem3 is not pinned to 0.18.0"
-grep -q 'bioconda::dupblaster=0.3.1' envs/dupblaster.yaml \
+grep -q 'bioconda::dupblaster=0.3.1' envs/upstream/dupblaster.yaml \
     || fail "dupblaster is not pinned to 0.3.1"
-grep -q 'bioconda::fg-mako=0.1.8' envs/mako.yaml \
+grep -q 'bioconda::fg-mako=0.1.8' envs/upstream/mako.yaml \
     || fail "mako is not pinned to 0.1.8"
-grep -q 'bioconda::rastair=2.2.0' envs/rastair2.yaml \
+grep -q 'bioconda::rastair=2.2.0' envs/upstream/rastair2.yaml \
     || fail "rastair 2 is not pinned to 2.2.0"
-grep -q 'bioconda::bcftools=1.25' envs/bcftools.yaml \
+grep -q 'bioconda::bcftools=1.25' envs/upstream/bcftools.yaml \
     || fail "bcftools is not pinned to 1.25"
-grep -q 'conda-forge::gawk=5.3.1' envs/methylation_summary.yaml \
+grep -q 'conda-forge::gawk=5.3.1' envs/upstream/methylation_summary.yaml \
     || fail "the rastair2 summary gawk is not pinned to 5.3.1"
-grep -q 'bioconda::riker=0.5.0' envs/riker.yaml \
+grep -q 'bioconda::riker=0.5.0' envs/upstream/riker.yaml \
     || fail "riker is not pinned to 0.5.0"
-grep -q 'bioconda::methurator=2.2.0' envs/methurator.yaml \
+grep -q 'bioconda::methurator=2.2.0' envs/upstream/methurator.yaml \
     || fail "methurator is not pinned to 2.2.0"
-grep -q 'bioconda::methylsieve=0.3.0' envs/methylsieve.yaml \
+grep -q 'bioconda::methylsieve=0.3.0' envs/upstream/methylsieve.yaml \
     || fail "methylsieve is not pinned to 0.3.0"
-grep -q 'bioconda::samtools=1.25' envs/methylsieve.yaml \
+grep -q 'bioconda::samtools=1.25' envs/upstream/methylsieve.yaml \
     || fail "the methylsieve region env does not pin samtools 1.25"
-grep -q 'bioconda::fgumi=0.9.0' envs/fgumi.yaml envs/fgumi_runall.yaml \
+grep -q 'bioconda::fgumi=0.9.0' envs/upstream/fgumi.yaml envs/upstream/fgumi_runall.yaml \
     || fail "fgumi is not pinned to 0.9.0"
-grep -q 'bioconda::bwa-mem3=0.18.0' envs/fgumi_runall.yaml \
+grep -q 'bioconda::bwa-mem3=0.18.0' envs/upstream/fgumi_runall.yaml \
     || fail "the fgumi runall env does not pin bwa-mem3 0.18.0"
-grep -q 'conda-forge::gzip=1.14' envs/fgumi.yaml \
+grep -q 'conda-forge::gzip=1.14' envs/upstream/fgumi.yaml \
     || fail "the fgumi fastq gzip is not pinned to 1.14"
 for entry in BWAMEM3_INDEX BWAMEM3_MEM DUPBLASTER MAKO RASTAIR2_MBIAS RASTAIR2_CALL RASTAIR2_SUMMARY BCFTOOLS_STATS \
     RIKER_MULTI METHURATOR_GTESTIMATOR METHYLSIEVE FGUMI_RUNALL FGUMI_DEDUP METHYLATION_SUMMARY; do
@@ -379,7 +531,7 @@ make_se_variant() {
         "$out" > "$out.tmp"
     mv "$out.tmp" "$out"
 }
-trap 'rm -f .phase2-*.oxoflow .phase3-*.oxoflow .se-tmp.oxoflow; rm -rf "$TMPDIR_TEST"' EXIT
+trap 'rm -f .phase2-*.oxoflow .phase3-*.oxoflow .g4-*.oxoflow .se-tmp.oxoflow; rm -rf "$TMPDIR_TEST"' EXIT
 make_variant .phase2-b3.oxoflow aligner=bwamem3
 expanded_to bwamem3_align_unsorted .phase2-b3.oxoflow "$TMPDIR_TEST/b3-align.shell"
 grep -q 'meth="--meth"' "$TMPDIR_TEST/b3-align.shell" \
@@ -390,12 +542,14 @@ grep -q "ID:%s" "$TMPDIR_TEST/b3-align.shell" \
     || fail "bwa-mem3 alignment does not add the read group"
 grep -q 'output-fmt-option level=1' "$TMPDIR_TEST/b3-align.shell" \
     || fail "dupblaster-path bwa-mem3 alignment is not lightly compressed"
-grep -q '\[ "false" = "true" \]' "$TMPDIR_TEST/b3-align.shell" \
-    || fail "plain bwa-mem3 alignment does not select bare --meth"
+grep -q '\[ "${OXO_CFG_TAPS}" = "true" \]' "$TMPDIR_TEST/b3-align.shell" \
+    && grep -qFx "export OXO_CFG_TAPS='false'" "$TMPDIR_TEST/b3-align.shell" \
+    || fail "plain bwa-mem3 alignment does not use the false TAPS envvar"
 make_variant .phase2-b3taps.oxoflow aligner=bwamem3 taps=true
 expanded_to bwamem3_align_unsorted .phase2-b3taps.oxoflow "$TMPDIR_TEST/b3taps-align.shell"
-grep -q '\[ "true" = "true" \]' "$TMPDIR_TEST/b3taps-align.shell" \
-    || fail "TAPS bwa-mem3 alignment does not select --meth=taps"
+grep -q '\[ "${OXO_CFG_TAPS}" = "true" \]' "$TMPDIR_TEST/b3taps-align.shell" \
+    && grep -qFx "export OXO_CFG_TAPS='true'" "$TMPDIR_TEST/b3taps-align.shell" \
+    || fail "TAPS bwa-mem3 alignment does not use the true TAPS envvar"
 # Picard dedup path
 "$OXO" dry-run main.oxoflow --samples first:1 aligner=bwamem3 dedup_tool=picard > "$TMPDIR_TEST/b3picard.txt" 2>&1
 grep -qE 'bwamem3_align_sorted_cohort_S1 +\[run:' "$TMPDIR_TEST/b3picard.txt" \
@@ -442,8 +596,9 @@ make_variant .phase2-bis5q.oxoflow aligner=bismark illumina_5base=true five_base
 expanded_to bismark_align_5base .phase2-bis5q.oxoflow "$TMPDIR_TEST/bis5q-align.shell"
 grep -q -- '--illumina_5base --bwamem3' "$TMPDIR_TEST/bis5q-align.shell" \
     || fail "Illumina 5-Base mode does not pass --illumina_5base --bwamem3"
-grep -q -- '--five_base_baseq 20' "$TMPDIR_TEST/bis5q-align.shell" \
-    || fail "Illumina 5-Base mode does not pass --five_base_baseq"
+grep -q -- '--five_base_baseq ${OXO_CFG_FIVE_BASE_BASEQ}' "$TMPDIR_TEST/bis5q-align.shell" \
+    && grep -qFx "export OXO_CFG_FIVE_BASE_BASEQ='20'" "$TMPDIR_TEST/bis5q-align.shell" \
+    || fail "Illumina 5-Base mode does not pass --five_base_baseq from the config envvar"
 "$OXO" dry-run main.oxoflow --samples first:1 aligner=bismark taps=true cytosine_report=true > "$TMPDIR_TEST/bis5cyt.txt" 2>&1
 grep -qE 'bismark_coverage2cytosine_5base_cohort_S1 +\[run:' "$TMPDIR_TEST/bis5cyt.txt" \
     || fail "5-Base/TAPS cytosine_report does not use the FASTA-genome coverage2cytosine"
@@ -473,16 +628,19 @@ grep -q 'unpaired="--unpaired"' "$TMPDIR_TEST/r2-call.shell" \
     || fail "rastair2 call has no --unpaired path"
 make_variant .phase2-r2noml.oxoflow aligner=bwamem3 taps=true taps_caller=rastair2 accept_rastair2_license=true rastair2_no_ml=true
 expanded_to rastair2_call .phase2-r2noml.oxoflow "$TMPDIR_TEST/r2noml.shell"
-grep -q 'if \[ "true" = "true" \]; then' "$TMPDIR_TEST/r2noml.shell" \
-    || fail "rastair2_no_ml does not select --no-ml"
+grep -q 'if \[ "${OXO_CFG_RASTAIR2_NO_ML}" = "true" \]; then' "$TMPDIR_TEST/r2noml.shell" \
+    && grep -qFx "export OXO_CFG_RASTAIR2_NO_ML='true'" "$TMPDIR_TEST/r2noml.shell" \
+    || fail "rastair2_no_ml does not select --no-ml from the config envvar"
 make_variant .phase2-r2ml.oxoflow aligner=bwamem3 taps=true taps_caller=rastair2 accept_rastair2_license=true rastair2_ml_threshold=0.7
 expanded_to rastair2_call .phase2-r2ml.oxoflow "$TMPDIR_TEST/r2ml.shell"
-grep -q -- '--ml 0.7' "$TMPDIR_TEST/r2ml.shell" \
-    || fail "rastair2_ml_threshold does not select --ml"
+grep -q -- '--ml ${OXO_CFG_RASTAIR2_ML_THRESHOLD}' "$TMPDIR_TEST/r2ml.shell" \
+    && grep -qFx "export OXO_CFG_RASTAIR2_ML_THRESHOLD='0.7'" "$TMPDIR_TEST/r2ml.shell" \
+    || fail "rastair2_ml_threshold does not select --ml from the config envvar"
 make_variant .phase2-r2all.oxoflow aligner=bwamem3 taps=true taps_caller=rastair2 accept_rastair2_license=true rastair2_all_sites=true
 expanded_to rastair2_call .phase2-r2all.oxoflow "$TMPDIR_TEST/r2all.shell"
-grep -q '\[ "true" = "true" \] && cpgs=""' "$TMPDIR_TEST/r2all.shell" \
-    || fail "rastair2_all_sites does not drop --cpgs-only"
+grep -q '\[ "${OXO_CFG_RASTAIR2_ALL_SITES}" = "true" \] && cpgs=""' "$TMPDIR_TEST/r2all.shell" \
+    && grep -qFx "export OXO_CFG_RASTAIR2_ALL_SITES='true'" "$TMPDIR_TEST/r2all.shell" \
+    || fail "rastair2_all_sites does not drop --cpgs-only from the config envvar"
 # trim_OT/trim_OB replace the M-bias estimate for both callers
 "$OXO" dry-run main.oxoflow --samples first:1 aligner=bwamem3 taps=true taps_caller=rastair2 accept_rastair2_license=true trim_OT=0,0,10,0 trim_OB=0,0,3,0 > "$TMPDIR_TEST/r2trim.txt" 2>&1
 if grep -qE 'rastair2_mbias_bwamem3_cohort_S1 +\[run:' "$TMPDIR_TEST/r2trim.txt"; then
@@ -492,12 +650,15 @@ grep -qE 'rastair2_call_cohort_S1 +\[run:' "$TMPDIR_TEST/r2trim.txt" \
     || fail "trim_OT/trim_OB do not run rastair2 call"
 make_variant .phase2-r2trim.oxoflow aligner=bwamem3 taps=true taps_caller=rastair2 accept_rastair2_license=true trim_OT=0,0,10,0 trim_OB=0,0,3,0
 expanded_to rastair2_call .phase2-r2trim.oxoflow "$TMPDIR_TEST/r2trim.shell"
-grep -q 'trim_OT="0,0,10,0"; trim_OB="0,0,3,0"' "$TMPDIR_TEST/r2trim.shell" \
-    || fail "rastair2 call does not use the explicit trim_OT/trim_OB values"
+grep -q 'trim_OT="${OXO_CFG_TRIM_OT}"; trim_OB="${OXO_CFG_TRIM_OB}"' "$TMPDIR_TEST/r2trim.shell" \
+    && grep -qFx "export OXO_CFG_TRIM_OT='0,0,10,0'" "$TMPDIR_TEST/r2trim.shell" \
+    && grep -qFx "export OXO_CFG_TRIM_OB='0,0,3,0'" "$TMPDIR_TEST/r2trim.shell" \
+    || fail "rastair2 call does not use the explicit trim_OT/trim_OB envvars"
 make_variant .phase2-r2region.oxoflow aligner=bwamem3 taps=true taps_caller=rastair2 accept_rastair2_license=true rastair2_mbias_region=chr1:1-500
 expanded_to rastair2_mbias_bwamem3 .phase2-r2region.oxoflow "$TMPDIR_TEST/r2region.shell"
-grep -q 'region="chr1:1-500"' "$TMPDIR_TEST/r2region.shell" \
-    || fail "rastair2_mbias_region does not reach rastair per-read"
+grep -q 'region="${OXO_CFG_RASTAIR2_MBIAS_REGION}"' "$TMPDIR_TEST/r2region.shell" \
+    && grep -qFx "export OXO_CFG_RASTAIR2_MBIAS_REGION='chr1:1-500'" "$TMPDIR_TEST/r2region.shell" \
+    || fail "rastair2_mbias_region does not reach rastair per-read through the config envvar"
 grep -q -- '--bed "$SCRATCH/per_read.bed.gz"' "$TMPDIR_TEST/r2region.shell" \
     || fail "rastair2 mbias does not run in its per-sample scratch directory"
 [ "$(grep -c 'bin/select_mbias_cutoffs.sh' main.oxoflow)" -eq 3 ] \
@@ -540,8 +701,10 @@ grep -qE 'rastair_call_bwamem3_cohort_S1 +\[run:' "$TMPDIR_TEST/r8trim.txt" \
     || fail "trim_OT does not run the rastair 0.8 call"
 make_variant .phase2-r8trim.oxoflow aligner=bwamem3 taps=true trim_OT=2,0,2,0
 expanded_to rastair_call_bwamem3 .phase2-r8trim.oxoflow "$TMPDIR_TEST/r8trim.shell"
-grep -q 'trim_OT="2,0,2,0"; trim_OB=""' "$TMPDIR_TEST/r8trim.shell" \
-    || fail "rastair 0.8 call does not use the explicit trim_OT value"
+grep -q 'trim_OT="${OXO_CFG_TRIM_OT}"; trim_OB="${OXO_CFG_TRIM_OB}"' "$TMPDIR_TEST/r8trim.shell" \
+    && grep -qFx "export OXO_CFG_TRIM_OT='2,0,2,0'" "$TMPDIR_TEST/r8trim.shell" \
+    && grep -qFx "export OXO_CFG_TRIM_OB=''" "$TMPDIR_TEST/r8trim.shell" \
+    || fail "rastair 0.8 call does not use the explicit trim_OT envvar"
 
 echo "==> Phase 2: 5.0.0 targeted filters and targeted TAPS"
 "$OXO" dry-run main.oxoflow --samples first:1 run_targeted_sequencing=true target_regions_file=test/fixtures/refs/targets.bed collecthsmetrics=true > "$TMPDIR_TEST/target.txt" 2>&1
@@ -589,7 +752,7 @@ make_variant .phase3-riker.oxoflow run_riker=true run_targeted_sequencing=true t
 expanded_to riker_multi .phase3-riker.oxoflow "$TMPDIR_TEST/riker.shell"
 grep -q -- '--tools alignment basic isize wgs gcbias' "$TMPDIR_TEST/riker.shell" \
     || fail "riker does not request the upstream tools"
-grep -q -- 'args="\$args hybcap"' "$TMPDIR_TEST/riker.shell" \
+grep -q -- 'args+=(hybcap)' "$TMPDIR_TEST/riker.shell" \
     || fail "riker does not add the hybcap collector with targeted sequencing"
 grep -q -- '--hybcap::near-distance 500' "$TMPDIR_TEST/riker.shell" \
     || fail "riker does not pass --hybcap::near-distance 500"
@@ -607,10 +770,13 @@ grep -q 'results/methurator/summaries/S1.yml' "$TMPDIR_TEST/methurator.txt" \
     || fail "methurator does not declare the per-sample summary YAML"
 make_variant .phase3-methurator.oxoflow run_methurator=true methurator_compute_ci=true methurator_minimum_coverage=2,20 methurator_t_max=4 rrbs=true
 expanded_to methurator_gtestimator .phase3-methurator.oxoflow "$TMPDIR_TEST/methurator.shell"
-for flag in '--compute_ci' '--rrbs' '--minimum-coverage 2,20' '--t-max 4' '--fasta "$root/refs/FastaRef/reference.fa"'; do
+for flag in '--compute_ci' '--rrbs' '--minimum-coverage "${OXO_CFG_METHURATOR_MINIMUM_COVERAGE}"' '--t-max "${OXO_CFG_METHURATOR_T_MAX}"' '--fasta "$root/refs/FastaRef/reference.fa"'; do
     grep -q -- "$flag" "$TMPDIR_TEST/methurator.shell" \
         || fail "methurator gtestimator does not pass $flag"
 done
+grep -qFx "export OXO_CFG_METHURATOR_MINIMUM_COVERAGE='2,20'" "$TMPDIR_TEST/methurator.shell" \
+    && grep -qFx "export OXO_CFG_METHURATOR_T_MAX='4'" "$TMPDIR_TEST/methurator.shell" \
+    || fail "methurator config envvars do not carry the requested coverage/t-max"
 if grep -q 'for cand in .*reference.fa' "$TMPDIR_TEST/methurator.shell"; then
     fail "methurator treats the reference FASTA as a candidate BAM"
 fi
@@ -658,8 +824,9 @@ make_variant .phase3-summary.oxoflow run_methylation_summary=true control_fasta=
 expanded_to methylation_summary .phase3-summary.oxoflow "$TMPDIR_TEST/summary.shell"
 grep -q -- '-f bedgraph -n bismark' "$TMPDIR_TEST/summary.shell" \
     || fail "the Bismark summary does not use the bedgraph/bismark modes"
-grep -q -- '-c chr1' "$TMPDIR_TEST/summary.shell" \
-    || fail "the methylation summary does not pass control_contigs"
+grep -q -- '-c ${OXO_CFG_CONTROL_CONTIGS}' "$TMPDIR_TEST/summary.shell" \
+    && grep -qFx "export OXO_CFG_CONTROL_CONTIGS='chr1'" "$TMPDIR_TEST/summary.shell" \
+    || fail "the methylation summary does not pass control_contigs from the config envvar"
 grep -q 'controls.S1_report.txt' "$TMPDIR_TEST/summary.shell" \
     || fail "the methylation summary does not stage the control alignment report"
 expanded_to control_bismark_calls .phase3-summary.oxoflow "$TMPDIR_TEST/controls.shell"
@@ -684,15 +851,18 @@ make_variant .phase3-umi.oxoflow with_umi=true umi_read_structure='8M+T 8M+T' um
 expanded_to bismark_deduplicate .phase3-umi.oxoflow "$TMPDIR_TEST/umi-dedup.shell"
 grep -q -- '--barcode --umi_mismatches \$mismatches' "$TMPDIR_TEST/umi-dedup.shell" \
     || fail "Bismark UMI dedup does not pass --barcode/--umi_mismatches"
-grep -q '\[ "identity" = "identity" \] && mismatches=0' "$TMPDIR_TEST/umi-dedup.shell" \
+grep -q '\[ "${OXO_CFG_UMI_DEDUP_STRATEGY}" = "identity" \] && mismatches=0' "$TMPDIR_TEST/umi-dedup.shell" \
+    && grep -qFx "export OXO_CFG_UMI_DEDUP_STRATEGY='identity'" "$TMPDIR_TEST/umi-dedup.shell" \
     || fail "Bismark UMI dedup does not use identity mismatches for umi_dedup_strategy = identity"
 grep -q 'with_umi needs the fgumi-fastq reads' "$TMPDIR_TEST/umi-bismark.txt" \
     || fail "Trim Galore/FastQC has no UMI-read guard"
 expanded_to fgumi_fastq .phase3-umi.oxoflow "$TMPDIR_TEST/umi-fastq.shell"
 grep -q -- '--annotate-read-names' "$TMPDIR_TEST/umi-fastq.shell" \
     || fail "fgumi fastq does not annotate read names for Bismark"
-grep -q -- '--read-structures 8M+T 8M+T' "$TMPDIR_TEST/umi-bismark.txt" \
-    || fail "fgumi extract does not receive the read structures"
+expanded_to fgumi_extract .phase3-umi.oxoflow "$TMPDIR_TEST/umi-extract.shell"
+grep -qF -- 'cmd+=(--read-structures "${structures[@]}")' "$TMPDIR_TEST/umi-extract.shell" \
+    && grep -qFx "export OXO_CFG_UMI_READ_STRUCTURE='8M+T 8M+T'" "$TMPDIR_TEST/umi-extract.shell" \
+    || fail "fgumi extract does not receive the read structures through the config envvar"
 # bwa-mem3 route: fgumi runall then dedup + coordinate sort
 "$OXO" dry-run main.oxoflow --samples first:1 aligner=bwamem3 with_umi=true umi_read_structure='8M+T 8M+T' \
     > "$TMPDIR_TEST/umi-b3.txt" 2>&1
@@ -837,26 +1007,36 @@ grep -q 'NOMe.CpG' "$TMPDIR_TEST/nome-cov.shell" \
 echo "==> absolute fasta and out_dir paths"
 FASTA_ABS="$PWD/test/fixtures/refs/genome.fa"
 OUT_ABS="$PWD/abs-results"
-"$OXO" dry-run main.oxoflow --samples first:1 "fasta=$FASTA_ABS" "out_dir=$OUT_ABS" > "$TMPDIR_TEST/abs.txt" 2>&1
-grep -q 'case "'"$FASTA_ABS"'" in' "$TMPDIR_TEST/abs.txt" \
-    || fail "genome preparation has no absolute-path case for fasta"
-grep -q 'fasta_abs="'"$FASTA_ABS"'"' "$TMPDIR_TEST/abs.txt" \
+make_variant .phase3-abs.oxoflow "fasta=$FASTA_ABS" "out_dir=$OUT_ABS"
+expanded_to bismark_genomepreparation .phase3-abs.oxoflow "$TMPDIR_TEST/abs-genome.shell"
+grep -q 'case "${OXO_CFG_FASTA}" in' "$TMPDIR_TEST/abs-genome.shell" \
+    || fail "genome preparation has no absolute-path case for the fasta config envvar"
+grep -q 'fasta_abs="${OXO_CFG_FASTA}"' "$TMPDIR_TEST/abs-genome.shell" \
     || fail "genome preparation does not use the absolute fasta path"
-if grep -qF 'ln -sf "$PWD"/'"$FASTA_ABS" "$TMPDIR_TEST/abs.txt"; then
+grep -qFx "export OXO_CFG_FASTA='$FASTA_ABS'" "$TMPDIR_TEST/abs-genome.shell" \
+    || fail "genome preparation did not receive the absolute fasta config"
+if grep -qF 'ln -sf "$PWD/${OXO_CFG_FASTA}"' "$TMPDIR_TEST/abs-genome.shell"; then
     fail "genome preparation still prefixes an absolute fasta with \$PWD"
 fi
-grep -q 'out_dir_abs="'"$OUT_ABS"'"' "$TMPDIR_TEST/abs.txt" \
+expanded_to multiqc .phase3-abs.oxoflow "$TMPDIR_TEST/abs-mqc.shell"
+grep -q 'out_dir_abs="${OXO_CFG_OUT_DIR}"' "$TMPDIR_TEST/abs-mqc.shell" \
     || fail "MultiQC has no absolute out_dir case"
-grep -q 'case "\$f" in' "$TMPDIR_TEST/abs.txt" \
-    || fail "report/MultiQC staging has no absolute input-path case"
+grep -qFx "export OXO_CFG_OUT_DIR='$OUT_ABS'" "$TMPDIR_TEST/abs-mqc.shell" \
+    || fail "MultiQC did not receive the absolute out_dir config"
+grep -q 'case "$src" in' "$TMPDIR_TEST/abs-mqc.shell" \
+    || fail "MultiQC staging has no absolute input-path case"
 # absolute cleanup must be relative-deletion based (engine safety guard)
-grep -qF '(cd '"$OUT_ABS"'/multiqc/bismark && rm -rf multiqc_data)' "$TMPDIR_TEST/abs.txt" \
+grep -qF '(cd "${OXO_CFG_OUT_DIR}/multiqc/${OXO_CFG_ALIGNER}" && rm -rf multiqc_data)' "$TMPDIR_TEST/abs-mqc.shell" \
     || fail "MultiQC does not clean its absolute data dir with a relative deletion"
-if grep -qF 'rm -rf '"$OUT_ABS" "$TMPDIR_TEST/abs.txt"; then
+if grep -qF 'rm -rf '"$OUT_ABS" "$TMPDIR_TEST/abs-mqc.shell"; then
     fail "an absolute recursive deletion is still present"
 fi
-"$OXO" dry-run main.oxoflow --samples first:1 "out_dir=$OUT_ABS" run_qualimap=true > "$TMPDIR_TEST/abs-qual.txt" 2>&1
-grep -qF '(cd '"$OUT_ABS"'/bismark/qualimap/bamqc && rm -rf S1)' "$TMPDIR_TEST/abs-qual.txt" \
+make_variant .phase3-abs-qual.oxoflow "out_dir=$OUT_ABS" run_qualimap=true
+expanded_instance qualimap_bamqc qualimap_bamqc_cohort_S1 .phase3-abs-qual.oxoflow \
+    "$TMPDIR_TEST/abs-qual.shell"
+grep -qFx "export OXO_CFG_OUT_DIR='$OUT_ABS'" "$TMPDIR_TEST/abs-qual.shell" \
+    || fail "qualimap did not receive the absolute out_dir config"
+grep -qF '(cd "${OXO_CFG_OUT_DIR}"/bismark/qualimap/bamqc && rm -rf S1)' "$TMPDIR_TEST/abs-qual.shell" \
     || fail "qualimap does not clean its absolute output dir with a relative deletion"
 
 echo "==> single-end mode: engine metadata capability probe"
@@ -874,7 +1054,7 @@ else
     sed -e 's|^# metadata_file = "metadata/samples.tsv"|metadata_file = "metadata/samples.tsv"|' \
         -e 's/^single_end_mode = false$/single_end_mode = true/' \
         main.oxoflow > .se-tmp.oxoflow
-    trap 'rm -f .phase2-*.oxoflow .phase3-*.oxoflow .se-tmp.oxoflow; rm -rf "$TMPDIR_TEST"' EXIT
+    trap 'rm -f .phase2-*.oxoflow .phase3-*.oxoflow .g4-*.oxoflow .se-tmp.oxoflow; rm -rf "$TMPDIR_TEST"' EXIT
     "$OXO" dry-run .se-tmp.oxoflow --samples @test/fixtures/samples_se.tsv > "$TMPDIR_TEST/sedry.txt" 2>&1
     grep -qE "would (run|execute)" "$TMPDIR_TEST/sedry.txt"
     # the single-end chain runs for S3 ...
@@ -1164,9 +1344,12 @@ for ((i = 0; i < ${#args[@]}; i++)); do
 done
 [ -f "$in" ] || { echo "methylsieve input does not exist: $in" >&2; exit 1; }
 [ -f "$ref" ] || { echo "methylsieve reference does not exist: $ref" >&2; exit 1; }
-printf 'x\n' > S1.masked.bam
-printf 'x\n' > S1.summary.tsv
-printf 'x\n' > S1.methylsieve_mqc.tsv
+printf 'BAM\001' > S1.masked.bam
+printf 'scope\tn_evaluated\tCpG_meth_rate\tCpH_conv_rate\tCpA_conv_rate\tCpC_conv_rate\tCpT_conv_rate\tr1_mask_5p\tr2_mask_5p\tse_mask_5p\tse_mask_3p\n' > S1.summary.tsv
+printf 'genome\t100\t0.5\t0\t0\t0\t0\t1\t2\t0\t0\n' >> S1.summary.tsv
+printf 'read\tend\tcontext\tcycle\tn_total\tn_methylated\n' > S1.mbias.tsv
+printf 'r1\t5p\tCpG\t1\t10\t5\n' >> S1.mbias.tsv
+printf 'pdf\n' > S1.mbias.pdf
 STUB
 ( cd "$SB" && PATH="$SB/stubs:$PATH" STUB_LOG="$SB/calls.log" bash "$TMPDIR_TEST/reg-abs-sieve.sh" ) \
     > "$TMPDIR_TEST/reg-abs-sieve.log" 2>&1 \
@@ -1366,8 +1549,11 @@ grep -q 'test/fixtures/raw_taps' "$TMPDIR_TEST/reg-m10.txt" \
 echo "==> review LOW 11: the methurator MultiQC table keeps every coverage row"
 make_variant .phase3-reg-methurator.oxoflow run_methurator=true
 expanded_instance multiqc multiqc .phase3-reg-methurator.oxoflow "$TMPDIR_TEST/reg-l11-all.sh"
-sed -n '/^# methurator custom content/,/^# Multi-panel targeted sequencing/p' \
-    "$TMPDIR_TEST/reg-l11-all.sh" > "$TMPDIR_TEST/reg-l11-block.sh"
+{
+    grep '^export OXO_CFG_' "$TMPDIR_TEST/reg-l11-all.sh"
+    sed -n '/^# methurator custom content/,/^# Multi-panel targeted sequencing/p' \
+        "$TMPDIR_TEST/reg-l11-all.sh"
+} > "$TMPDIR_TEST/reg-l11-block.sh"
 [ -s "$TMPDIR_TEST/reg-l11-block.sh" ] || fail "the methurator MultiQC block is empty"
 SB="$TMPDIR_TEST/reg-l11-sb"
 mkdir -p "$SB/multiqc_work" "$SB/results/methurator/summaries"
@@ -1436,10 +1622,10 @@ grep -q 'methurator error-ignore' metadata.json \
 if grep -q 'Only the upstream mouse test_taps dataset and the riker PDF/RNA/BigWig extras remain excluded' metadata.json; then
     fail "metadata.json still carries the stale exclusion sentence"
 fi
-if grep -q 'rastair2 summary mode only\|Phase 2 entries are wired' envs/methylation_summary.yaml config/multiqc_config.yml; then
+if grep -q 'rastair2 summary mode only\|Phase 2 entries are wired' envs/upstream/methylation_summary.yaml config/multiqc_config.yml; then
     fail "a stale Phase 2-only environment/report comment is still present"
 fi
-grep -q 'Phase 3' envs/methylation_summary.yaml || fail "the methylation summary env comment does not mention Phase 3"
+grep -q 'Phase 3' envs/upstream/methylation_summary.yaml || fail "the methylation summary env comment does not mention Phase 3"
 grep -q 'Phase 3' config/multiqc_config.yml || fail "the MultiQC config comment does not mention Phase 3"
 
 echo "==> review LOW 15: single-panel labels are sanitised and controls gate minins on PE"
@@ -1614,13 +1800,13 @@ SAMPLE = {
     "targeted_methylation_summary_rastair2",
 }
 SINGLE = {
-    "bwamem3_index", "bismark_summary", "picard_bedtointervallist",
+    "bwamem3_index", "bwamem3_index_high_memory", "bismark_summary", "picard_bedtointervallist",
     "widen_targets_cpg", "widen_targets_cpg_panels",
     "multiqc", "multiqc_bwameth", "multiqc_bwamem", "multiqc_bwamem3",
 }
 CONTIG = {"control_contigs_check"}
 NONSTRICT = {
-    "bwamem3_index", "bismark_align", "bismark_align_se", "bwameth_align",
+    "bwamem3_index", "bwamem3_index_high_memory", "bismark_align", "bismark_align_se", "bwameth_align",
     "bwamem3_align_sorted", "samtools_sort", "samtools_sort_alignment",
     "picard_markduplicates", "picard_markduplicates_bwamem", "dupblaster", "mako",
     "picard_markduplicates_bwamem3", "bismark_report", "bismark_report_se",
@@ -1804,5 +1990,8 @@ PY
 
 echo "==> audit 2026-12 live-audit fixes (executed boundary-stub tests + static sweep)"
 . test/audit_fixes.sh
+
+echo "==> G4 audit 2026-12-20 fixes (executed branch tests + mutation checks + static sweep)"
+. test/g4_audit_fixes.sh
 
 echo "PASS"

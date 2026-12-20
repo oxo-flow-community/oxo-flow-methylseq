@@ -1447,20 +1447,20 @@ awk -F '\t' '$1 == "S3" && $2 == "25.00" && $3 == 1 && $4 == "4.00" { ok = 1 } E
 python3 - .phase3-audit-target-summary-bismark.oxoflow .phase3-audit-mut-b2.oxoflow <<'PY'
 import sys
 s = open(sys.argv[1]).read()
-new = '''    if [ "{config.aligner}" = "bismark" ] || [ "{config.aligner}" = "bismark_hisat" ]; then
-        panel_src="{config.out_dir}/bismark/methylation_calls/methylation_coverage/{sample}_1_val_1_bismark_bt2_pe.deduplicated.bismark.cov.targeted.cov"
+new = '''    if [ "${OXO_CFG_ALIGNER}" = "bismark" ] || [ "${OXO_CFG_ALIGNER}" = "bismark_hisat" ]; then
+        panel_src="${OXO_CFG_OUT_DIR}/bismark/methylation_calls/methylation_coverage/{sample}_1_val_1_bismark_bt2_pe.deduplicated.bismark.cov.targeted.cov"
         if [ ! -f "$panel_src" ]; then
             echo "error: methylation_summary: run_targeted_sequencing is enabled but sample {sample} has no targeted Bismark coverage file ($panel_src)" >&2
             exit 1
         fi
         cp "$panel_src" "$SCRATCH/panel_calls/" || { echo "error: methylation_summary: could not copy panel coverage $panel_src for sample {sample}" >&2; exit 1; }
-        panel_files="panel_calls/$(basename "$panel_src")"
+        panel_files+=("panel_calls/$(basename "$panel_src")")
     elif [ "$taps_route" = true ]; then'''
-old = '''    if [ "{config.aligner}" = "bismark" ] || [ "{config.aligner}" = "bismark_hisat" ]; then
-        for f in {config.out_dir}/bismark/methylation_calls/methylation_coverage/*.targeted.cov; do
+old = '''    if [ "${OXO_CFG_ALIGNER}" = "bismark" ] || [ "${OXO_CFG_ALIGNER}" = "bismark_hisat" ]; then
+        for f in ${OXO_CFG_OUT_DIR}/bismark/methylation_calls/methylation_coverage/*.targeted.cov; do
             if [ -f "$f" ]; then
                 cp "$f" "$SCRATCH/panel_calls/" || { echo "error: methylation_summary: could not copy panel coverage $f" >&2; exit 1; }
-                panel_files="$panel_files panel_calls/$(basename "$f")"
+                panel_files+=("panel_calls/$(basename "$f")")
             fi
         done
     elif [ "$taps_route" = true ]; then'''
@@ -1674,7 +1674,7 @@ grep -qF "REF=$(realpath_py "$SB/refs/BwamethIndex/reference.fa")" "$SB/calls.lo
 [ -f "$SB/results/bwameth/alignments/S1.bam" ] \
     || fail "bwameth_align gz did not publish the BAM"
 # mutation: always linking the configured FASTA makes the gz run point at the .gz file
-sed 's|if \[\[ {config.fasta} != \*.gz \]\]; then|if true; then|' .phase3-audit-bwameth-gz.oxoflow \
+sed 's|if \[\[ "${OXO_CFG_FASTA}" != \*.gz \]\]; then|if true; then|' .phase3-audit-bwameth-gz.oxoflow \
     > .phase3-audit-mut-bwalign-gz.oxoflow
 expanded_instance bwameth_align bwameth_align_cohort_S1 .phase3-audit-mut-bwalign-gz.oxoflow \
     "$TMPDIR_TEST/a7-bwalign-gz-mut.sh"
@@ -2262,6 +2262,7 @@ fi
 [ -s "$SB/refs/Bwamem3Index/bwamem3/genome.fa.meth.amb" ] \
     || fail "bwamem3_index did not publish the --meth index"
 grep -q -- '--meth-only' "$SB/calls.log" || fail "bwamem3_index did not pass --meth-only"
+grep -q -- '--max-memory 560M' "$SB/calls.log"     || fail "bwamem3_index did not derive --max-memory 560M from the tiny FASTA"
 
 # mako sort/index: success and failure injection
 expanded_instance mako mako_cohort_S1 .phase3-audit-bwamem3.oxoflow \
@@ -2456,7 +2457,8 @@ fi
 # multiqc or staging ln aborts the rule with a clear error.
 expanded_instance multiqc multiqc main.oxoflow "$TMPDIR_TEST/a8-multiqc.sh"
 SB="$TMPDIR_TEST/a8-multiqc-sb"
-mkdir -p "$SB/results/multiqc/bismark/multiqc_data" "$SB/stubs"
+mkdir -p "$SB/results/multiqc/bismark/multiqc_data" "$SB/results/pipeline_info" "$SB/stubs"
+printf 'versions\n' > "$SB/results/pipeline_info/nf_core_methylseq_software_mqc_versions.yml"
 printf 'stale\n' > "$SB/results/multiqc/bismark/multiqc_data/stale.txt"
 printf 'stale\n' > "$SB/results/multiqc/bismark/multiqc_report.html"
 make_stub "$SB/stubs/multiqc" <<'STUB'
@@ -2508,9 +2510,16 @@ def check(cond, msg):
     if not cond:
         errors.append(msg)
 
-env_files = sorted(root.glob("envs/*.yaml"))
-check(env_files, "no env specs found")
-for p in env_files:
+source_files = sorted(root.glob("envs/upstream/*.yaml"))
+env_files = sorted(root.glob("envs/*.lock.yml"))
+check(source_files, "no direct-pin env source specs found")
+check(env_files, "no exact-closure env lockfiles found")
+check(
+    {p.name[:-len(".yaml")] for p in source_files}
+    == {p.name[:-len(".lock.yml")] for p in env_files},
+    "env source specs and lockfiles do not pair one-to-one",
+)
+for p in source_files:
     txt = p.read_text()
     m = re.search(r'(?m)^name:\s*(\S+)\s*$', txt)
     check(bool(m) and m.group(1) == p.stem, f"{p}: name does not match filename stem")
@@ -2536,11 +2545,21 @@ for p in env_files:
         if re.search(r'[<>~^]', right) or right == '*':
             errors.append(f"{p}: dependency is not exact-pinned: {d}")
 
+for p in env_files:
+    txt = p.read_text()
+    stem = p.name[:-len(".lock.yml")]
+    m = re.search(r'(?m)^name:\s*(\S+)\s*$', txt)
+    check(bool(m) and m.group(1) == stem, f"{p}: lock name does not match filename stem")
+    check(re.search(r'(?m)^channels:\s*$', txt) is not None, f"{p}: no channels block")
+    check(re.search(r'(?m)^dependencies:\s*$', txt) is not None, f"{p}: no dependencies block")
+
 src = (root / "main.oxoflow").read_text()
 refs = set(re.findall(r'conda\s*=\s*"envs/([^"]+)"', src))
 envs = {p.name for p in env_files}
 check(refs <= envs, f"main.oxoflow references missing env specs: {sorted(refs - envs)}")
 check(envs <= refs, f"unreferenced env specs: {sorted(envs - refs)}")
+check(all(r.endswith(".lock.yml") for r in refs),
+      f"main.oxoflow still points at non-lockfile env specs: {sorted(r for r in refs if not r.endswith('.lock.yml'))}")
 check(re.search(r'(?mi)^\s*container\s*=', src) is None, "workflow still declares a container")
 
 blocks = re.split(r'(?m)^\[\[rules\]\]$', src)[1:]
@@ -2600,7 +2619,7 @@ for exact in (
     check(exact in ms_sh, f"methylation_summary missing exact targeted path {exact}")
 check("for ctx in CHG CHH; do" in ms_sh,
       "methylation_summary does not iterate the CHG/CHH targeted bedGraphs")
-check('if [ "{config.all_contexts}" = "true" ]; then' in ms_sh,
+check('if [ "${OXO_CFG_ALL_CONTEXTS}" = "true" ]; then' in ms_sh,
       "methylation_summary does not gate targeted CHG/CHH on all_contexts")
 for dep in ("filter_cov_targets", "bedtools_intersect_bwameth",
             "bedtools_intersect_bwameth_chg", "bedtools_intersect_bwameth_chh",

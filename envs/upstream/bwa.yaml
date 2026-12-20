@@ -1,0 +1,15 @@
+# Environment for BWA index building and BWA-MEM alignment — pinned exactly
+# to the upstream nf-core/methylseq 5.0.0 module environments
+# (modules/nf-core/bwa/index/environment.yml and
+# modules/nf-core/bwa/mem/environment.yml: bwa 0.7.19 with htslib/samtools
+# 1.22.1). The samtools pins cover the in-pipeline `samtools sort` of the
+# BWA-MEM output; the samtools sort/index rules use the 1.25 envs.
+name: bwa
+channels:
+  - conda-forge
+  - bioconda
+  - nodefaults
+dependencies:
+  - bioconda::bwa=0.7.19
+  - bioconda::htslib=1.22.1
+  - bioconda::samtools=1.22.1

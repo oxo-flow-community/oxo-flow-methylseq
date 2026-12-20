@@ -1,0 +1,10 @@
+# Environment for dupblaster duplicate marking — pinned exactly to the
+# upstream nf-core/methylseq 5.0.0 module environment
+# (modules/nf-core/dupblaster/environment.yml, bioconda::dupblaster=0.3.1).
+name: dupblaster
+channels:
+  - conda-forge
+  - bioconda
+  - nodefaults
+dependencies:
+  - bioconda::dupblaster=0.3.1

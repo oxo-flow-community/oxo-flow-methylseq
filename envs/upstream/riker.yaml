@@ -1,0 +1,12 @@
+# Environment for riker multi (upstream nf-core/methylseq 5.0.0 module:
+# bioconda::riker=0.5.0). bedtools is merged in so the rule can build the
+# union BED of several targeted panels inline (upstream MERGE_TARGETS uses
+# bedtools 2.31.1 in its own environment); see README deviation 27.
+name: riker
+channels:
+  - conda-forge
+  - bioconda
+  - nodefaults
+dependencies:
+  - bioconda::riker=0.5.0
+  - bioconda::bedtools=2.31.1

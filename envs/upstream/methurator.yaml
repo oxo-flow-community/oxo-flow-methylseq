@@ -1,0 +1,9 @@
+# Environment for methurator gt-estimator and plot (upstream
+# nf-core/methylseq 5.0.0 modules: bioconda::methurator=2.2.0).
+name: methurator
+channels:
+  - conda-forge
+  - bioconda
+  - nodefaults
+dependencies:
+  - bioconda::methurator=2.2.0

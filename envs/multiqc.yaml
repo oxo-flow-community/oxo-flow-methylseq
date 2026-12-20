@@ -1,9 +1,0 @@
-# Environment for MultiQC — pinned exactly to the upstream
-# nf-core/methylseq 5.0.0 module environment
-# (modules/nf-core/multiqc/environment.yml, bioconda::multiqc=1.35).
-name: multiqc
-channels:
-  - conda-forge
-  - bioconda
-dependencies:
-  - bioconda::multiqc=1.35

@@ -1,0 +1,13 @@
+# Environment for the rastair 2 MultiQC summary — pinned exactly to the
+# upstream nf-core/methylseq 5.0.0 rastair2_summary module environment
+# (modules/local/rastair2_summary/environment.yml: gawk=5.3.1, gzip=1.15).
+# Phase 3 wires the bedgraph (Bismark/MethylDackel), rastair 0.8 and
+# rastair2 branches, the per-sample controls and the per-panel labels.
+name: methylation_summary
+channels:
+  - conda-forge
+  - bioconda
+  - nodefaults
+dependencies:
+  - conda-forge::gawk=5.3.1
+  - conda-forge::gzip=1.15

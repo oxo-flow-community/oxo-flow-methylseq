@@ -1,0 +1,13 @@
+# Environment for bwameth index building and alignment — pinned exactly to
+# the upstream nf-core/methylseq 5.0.0 module environments
+# (modules/nf-core/bwameth/index/environment.yml and
+# modules/nf-core/bwameth/align/environment.yml; alignment also carries
+# samtools=1.25 for its `samtools view` pipe).
+name: bwameth
+channels:
+  - conda-forge
+  - bioconda
+  - nodefaults
+dependencies:
+  - bioconda::bwameth=0.2.10
+  - bioconda::samtools=1.25
