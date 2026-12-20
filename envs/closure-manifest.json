@@ -996,7 +996,7 @@
     },
     "picard": {
       "source": "envs/upstream/picard.yaml",
-      "source_sha256": "1362cf086ff900d0fb62ef6eaca6f11942f3feabc0bb3bc8d7c1309265932ed2",
+      "source_sha256": "966f2b3213b11eeadbe6b0edcb20706abc968b7cc5f52fabf64f7896f24b2868",
       "packages": [
         "bioconda::picard=3.5.0=hdfd78af_1",
         "conda-forge::_openmp_mutex=4.5=20_gnu",

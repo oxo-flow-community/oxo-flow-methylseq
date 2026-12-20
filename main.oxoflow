@@ -1441,8 +1441,36 @@ case "$raw_dir" in
     *)  raw_abs="$PWD/$raw_dir" ;;
 esac
 inputs=()
-for f in "$raw_abs/{sample}_"*"_R1.fastq.gz"; do
+# Reproduce the engine's exact input_groups membership for the declared
+# pattern: raw directory literal, then sample and unit wildcards that are
+# greedy non-whitespace captures, then _<mate>.fastq.gz. The greedy sample
+# capture splits at the rightmost underscore that still has at least one
+# character after it (excluding the suffix), and the instance is keyed by
+# that sample value. A plain <sample>_* glob would also capture files of a
+# longer sample name sharing the prefix (e.g. S1_extra under S1); filter to
+# the exact group key. LC_ALL=C keeps glob order in byte order, matching
+# the engine's path sort regardless of the host locale.
+LC_ALL=C
+for f in "$raw_abs/"*"_R1.fastq.gz"; do
     [ -f "$f" ] || continue
+    base=$(basename "$f")
+    case "$base" in
+        *[[:space:]]*) continue ;;
+    esac
+    rest=${base%_R1.fastq.gz}
+    [ "$rest" != "$base" ] || continue
+    # Drop the final character, then split at the last underscore before it.
+    # That mirrors the greedy sample capture; no underscore or an empty
+    # sample prefix means the pattern does not match.
+    stem=${rest%?}
+    group=${stem%_*}
+    [ -n "$group" ] && [ "$group" != "$stem" ] || continue
+    offset=$(( ${#group} + 1 ))
+    unit=${rest:$offset}
+    [ -n "$unit" ] || continue
+    if [ "$group" != "{sample}" ]; then
+        continue
+    fi
     inputs+=("$f")
 done
 if [ "${#inputs[@]}" -eq 0 ]; then
@@ -1488,19 +1516,47 @@ case "$raw_dir" in
     *)  raw_abs="$PWD/$raw_dir" ;;
 esac
 inputs=()
-for f in "$raw_abs/{sample}_"*"_R2.fastq.gz"; do
+# Reproduce the engine's exact input_groups membership for the declared
+# pattern: raw directory literal, then sample and unit wildcards that are
+# greedy non-whitespace captures, then _<mate>.fastq.gz. The greedy sample
+# capture splits at the rightmost underscore that still has at least one
+# character after it (excluding the suffix), and the instance is keyed by
+# that sample value. A plain <sample>_* glob would also capture files of a
+# longer sample name sharing the prefix (e.g. S1_extra under S1); filter to
+# the exact group key. LC_ALL=C keeps glob order in byte order, matching
+# the engine's path sort regardless of the host locale.
+LC_ALL=C
+for f in "$raw_abs/"*"_R2.fastq.gz"; do
     [ -f "$f" ] || continue
+    base=$(basename "$f")
+    case "$base" in
+        *[[:space:]]*) continue ;;
+    esac
+    rest=${base%_R2.fastq.gz}
+    [ "$rest" != "$base" ] || continue
+    # Drop the final character, then split at the last underscore before it.
+    # That mirrors the greedy sample capture; no underscore or an empty
+    # sample prefix means the pattern does not match.
+    stem=${rest%?}
+    group=${stem%_*}
+    [ -n "$group" ] && [ "$group" != "$stem" ] || continue
+    offset=$(( ${#group} + 1 ))
+    unit=${rest:$offset}
+    [ -n "$unit" ] || continue
+    if [ "$group" != "{sample}" ]; then
+        continue
+    fi
     inputs+=("$f")
 done
 if [ "${#inputs[@]}" -eq 0 ]; then
-    echo "error: cat_fastq_r1 found no R2 fastq inputs for sample {sample} under $raw_dir" >&2
+    echo "error: cat_fastq_r2 found no R2 fastq inputs for sample {sample} under $raw_dir" >&2
     exit 1
 fi
-mkdir -p "${OXO_CFG_OUT_DIR}/fastq" || { echo "error: cat_fastq_r1: could not create ${OXO_CFG_OUT_DIR}/fastq" >&2; exit 1; }
+mkdir -p "${OXO_CFG_OUT_DIR}/fastq" || { echo "error: cat_fastq_r2: could not create ${OXO_CFG_OUT_DIR}/fastq" >&2; exit 1; }
 out="${OXO_CFG_OUT_DIR}/fastq/{sample}_R2.fastq.gz"
 if ! cat "${inputs[@]}" > "$out"; then
     rm -f "$out"
-    echo "error: cat_fastq_r1 failed for sample {sample}" >&2
+    echo "error: cat_fastq_r2 failed for sample {sample}" >&2
     exit 1
 fi
 """

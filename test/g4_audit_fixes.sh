@@ -807,13 +807,29 @@ for name, sh in rules.items():
     for bad in ('$reads', '$fastqs', '$panel_files', '$bams', '$structures_arg', '$structures'):
         assert not re.search(re.escape(bad) + r'\b', sh), f"{name}: unquoted path-list variable {bad}"
 
-# 4. cat_fastq discovers its input_groups files with a quoted glob + array and
-# cats the array (no unquoted {input}).
+# 4. cat_fastq discovers its input_groups files via quoted glob + exact
+# engine-group key filtering + array cat (no unquoted {input}, and no
+# <sample>_ prefix glob that would capture longer sample names like S1_extra).
 for name in ("cat_fastq_r1", "cat_fastq_r2"):
     sh = rules[name]
+    suffix = "_R1.fastq.gz" if name == "cat_fastq_r1" else "_R2.fastq.gz"
     assert 'inputs=()' in sh and 'cat "${inputs[@]}"' in sh, name
     assert 'cat {input}' not in sh and 'for f in {input}' not in sh, name
-    assert sh.count('"$raw_abs/{sample}_"*') == 1, name
+    assert f'for f in "$raw_abs/"*"{suffix}"; do' in sh, name
+    assert 'LC_ALL=C' in sh, name
+    assert f'rest=${{base%{suffix}}}' in sh, name
+    assert 'case "$base" in' in sh and '*[[:space:]]*) continue' in sh, name
+    assert 'stem=${rest%?}' in sh, name
+    assert 'group=${stem%_*}' in sh, name
+    assert '[ -n "$group" ] && [ "$group" != "$stem" ] || continue' in sh, name
+    assert 'offset=$(( ${#group} + 1 ))' in sh, name
+    assert 'unit=${rest:$offset}' in sh, name
+    assert '[ -n "$unit" ] || continue' in sh, name
+    assert 'if [ "$group" != "{sample}" ]; then' in sh, name
+    assert f'error: {name} found no' in sh, name
+for name, sh in rules.items():
+    assert '"$raw_abs/{sample}_"' not in sh, f"{name}: sample-prefix glob remains"
+    assert not re.search(r'raw_abs/\{sample\}_', sh), f"{name}: sample-prefix raw_abs pattern remains"
 
 # 5. MultiQC staging derives every declared expand_inputs pattern explicitly
 # and fails closed when no input was staged.
@@ -1221,3 +1237,89 @@ rm -rf "$OUT/fastq"
 if cmp -s "$OUT/fastq/S1_R1.fastq.gz" "$TMPDIR_TEST/want-r1"; then
     fail "mutation: unquoted \$inputs unexpectedly kept the full concatenation"
 fi
+
+# F. cat_fastq exact input-group membership: sample names sharing an
+# underscore prefix (S1 vs S1_extra; tumor vs tumor_rep2; Ctrl vs Ctrl_2)
+# must never capture each other's lane files; Ctrl's L1_ unit also checks the
+# greedy sample split (Ctrl_L1__R1 belongs to Ctrl, not a unit-less name).
+SB="$TMPDIR_TEST/g4-cat-prefix-sb"
+RAW="$SB/raw dir"
+OUT="$SB/results with space"
+mkdir -p "$RAW" "$OUT"
+python3 - "$RAW" <<'PY'
+import pathlib, sys
+raw = pathlib.Path(sys.argv[1])
+samples = {
+    "S1": ["L1", "L2"],
+    "S1_extra": ["L1", "L2"],
+    "tumor": ["L1", "L2"],
+    "tumor_rep2": ["L1", "L2"],
+    "Ctrl": ["L1", "L1_"],
+    "Ctrl_2": ["L1"],
+}
+for sample, units in samples.items():
+    for unit in units:
+        for mate in ("R1", "R2"):
+            (raw / f"{sample}_{unit}_{mate}.fastq.gz").write_text(f"{sample}_{unit}_{mate}\n")
+PY
+python3 - "$RAW" "$OUT" <<'PY'
+import re, sys
+s = open('main.oxoflow').read()
+s = re.sub(r'(?m)^raw_dir = .*$', lambda _m: f'raw_dir = "{sys.argv[1]}"', s, count=1)
+s = re.sub(r'(?m)^out_dir = .*$', lambda _m: f'out_dir = "{sys.argv[2]}"', s, count=1)
+old = 'samples = ["S1", "S2"]'
+new = 'samples = ["S1", "S1_extra", "tumor", "tumor_rep2", "Ctrl", "Ctrl_2"]'
+assert s.count(old) == 1, s.count(old)
+s = s.replace(old, new, 1)
+open('.g4-cat-prefix.oxoflow', 'w').write(s)
+PY
+for smp in S1 S1_extra tumor tumor_rep2 Ctrl Ctrl_2; do
+    for mate in r1 r2; do
+        rule="cat_fastq_${mate}"
+        expanded_instance "$rule" "${rule}_${smp}" .g4-cat-prefix.oxoflow \
+            "$TMPDIR_TEST/g4-cat-prefix-${smp}-${mate}.sh"
+        ( cd "$SB" && bash "$TMPDIR_TEST/g4-cat-prefix-${smp}-${mate}.sh" ) \
+            > "$TMPDIR_TEST/g4-cat-prefix-${smp}-${mate}.log" 2>&1 \
+            || { cat "$TMPDIR_TEST/g4-cat-prefix-${smp}-${mate}.log" >&2; \
+                 fail "cat_fastq_${mate} failed for prefix-collision sample $smp"; }
+    done
+done
+python3 - "$OUT" <<'PY' || fail "cat_fastq prefix-collision membership failed"
+import pathlib, sys
+out = pathlib.Path(sys.argv[1]) / "fastq"
+samples = {
+    "S1": ["L1", "L2"],
+    "S1_extra": ["L1", "L2"],
+    "tumor": ["L1", "L2"],
+    "tumor_rep2": ["L1", "L2"],
+    "Ctrl": ["L1", "L1_"],
+    "Ctrl_2": ["L1"],
+}
+for sample, units in samples.items():
+    for mate in ("R1", "R2"):
+        want = "".join(f"{sample}_{unit}_{mate}\n" for unit in units)
+        got = (out / f"{sample}_{mate}.fastq.gz").read_text()
+        assert got == want, f"{sample}_{mate}: got {got!r}, want {want!r}"
+PY
+# Mutation: restore the old <sample>_ prefix glob and disable the exact group
+# filter; S1 then silently pulls in S1_extra's lanes (the new test catches it).
+python3 - .g4-cat-prefix.oxoflow .g4-cat-prefix-mut.oxoflow <<'PY'
+import sys
+s = open(sys.argv[1]).read()
+old_filter = 'if [ "$group" != "{sample}" ]; then'
+assert s.count(old_filter) == 2, s.count(old_filter)
+s = s.replace(old_filter, 'if false; then')
+for mate in ("R1", "R2"):
+    old_glob = f'for f in "$raw_abs/"*"_{mate}.fastq.gz"; do'
+    new_glob = f'for f in "$raw_abs/{{sample}}_"*"_{mate}.fastq.gz"; do'
+    assert s.count(old_glob) == 1, (mate, s.count(old_glob))
+    s = s.replace(old_glob, new_glob, 1)
+open(sys.argv[2], 'w').write(s)
+PY
+expanded_instance cat_fastq_r1 cat_fastq_r1_S1 .g4-cat-prefix-mut.oxoflow \
+    "$TMPDIR_TEST/g4-cat-prefix-mut.sh"
+( cd "$SB" && bash "$TMPDIR_TEST/g4-cat-prefix-mut.sh" ) \
+    > "$TMPDIR_TEST/g4-cat-prefix-mut.log" 2>&1 \
+    || { cat "$TMPDIR_TEST/g4-cat-prefix-mut.log" >&2; fail "mutated cat_fastq_r1 shell failed"; }
+grep -q '^S1_extra_L1_R1$' "$OUT/fastq/S1_R1.fastq.gz" \
+    || fail "mutation: old cat_fastq prefix glob did not mix S1_extra into S1 (test would not catch it)"

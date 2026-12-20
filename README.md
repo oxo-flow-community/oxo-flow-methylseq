@@ -402,7 +402,9 @@ argv token, no command execution), spaced reference/index/control/regions/
 known-splices paths and a spaced `out_dir`/`raw_dir` (MultiQC staged
 symlinks all resolve to real inputs, `bismark_report`/`bismark_summary`
 stage resolved inputs and pass BAMs as array arguments, `bwa_mem` exact
-argv tokens, `cat_fastq` concatenation), `config_guard` rejection of shell
+argv tokens, `cat_fastq` exact engine input-group membership and lane
+concatenation including prefix-colliding sample names `S1`/`S1_extra`,
+`tumor`/`tumor_rep2`, `Ctrl`/`Ctrl_2`), `config_guard` rejection of shell
 metacharacters in path config keys, FASTA-derived bwa-mem3 memory with the
 192G human-scale override, the rastair2 targeted-summary gate, methylsieve
 M-bias validation on whole-BAM and region paths, and FastQC memory
@@ -1186,7 +1188,8 @@ adds the 2026-12-20 G4 audit matrix: exact conda-closure manifest audit
 (`test/check_env_locks.py`) plus deletion/addition/source-hash/solver
 mutations, MultiQC whitespace/metachar-title and spaced `out_dir`/`raw_dir`
 executed tests and mutations (staged symlinks resolve, exact argv tokens),
-`bismark_report`/`bismark_summary` spaced staging/array tests, FASTA-derived
+`bismark_report`/`bismark_summary` spaced staging/array tests, `cat_fastq`
+exact input-group membership/prefix-collision tests, FASTA-derived
 bwa-mem3 memory guard (3 Gb sparse FASTA) and high-memory override,
 rastair2 targeted summary gate, methylsieve M-bias validation, FastQC
 derived memory, and a static sweep over every rule shell (all config via
