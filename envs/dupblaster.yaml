@@ -5,5 +5,6 @@ name: dupblaster
 channels:
   - conda-forge
   - bioconda
+  - nodefaults
 dependencies:
   - bioconda::dupblaster=0.3.1

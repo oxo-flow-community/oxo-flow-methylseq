@@ -373,7 +373,8 @@ port. The changes and the evidence behind them:
   SHA-256.
 
 Executed-vs-static test matrix: `test/run.sh` (including
-`test/audit_fixes.sh`) executes with boundary stubs every branch touched
+`test/audit_fixes.sh` and the 2026-12-20 G4 suite `test/g4_audit_fixes.sh`)
+executes with boundary stubs every branch touched
 above (panels/controls, PE/SE/rastair/MethyDackel summaries including the
 per-sample single-panel targeted Bismark/SE/MethyDackel/rastair routes,
 controls, extractor split/comprehensive/SE and zero-call sets, unmapped
@@ -387,8 +388,14 @@ rerun/stale/failure cases, numeric/scientific assertions and mutations that
 revert each guard to confirm the tests fail; the env-pin, container, CI-pin,
 no-`|| true`, directory-cleanup, samtools-family guard, exact
 targeted-summary path and `samtools_faidx` decompression checks are static
-Python assertions over `envs/*.yaml`, `main.oxoflow` and
-`.github/workflows/ci.yml`. Full 5.0.0 upstream data runs are not repeated
+Python assertions over `envs/*.yaml`, `envs/*.lock.yml`, `main.oxoflow`
+and `.github/workflows/ci.yml`. The G4 suite adds executed/mutation tests
+for exact conda-closure pin auditing, whitespace MultiQC titles, spaced
+reference/index/control/regions/known-splices paths (including a spaced
+`out_dir`), FASTA-derived bwa-mem3 memory with the 192G human-scale
+override, the rastair2 targeted-summary gate, methylsieve M-bias
+validation on whole-BAM and region paths, and FastQC memory derivation.
+Full 5.0.0 upstream data runs are not repeated
 here; the historical live-verification notes under "Test" remain the record
 of the earlier live runs with oxo-flow 0.35.0.
 
@@ -450,13 +457,21 @@ cd oxo-flow-methylseq
   column) ship `<dir>/<sample>_R1.fastq.gz` only and are routed per-sample by
   their row in the metadata samplesheet — see the single-end section under
   Usage.
-- **Compute** — up to 12 CPUs / 72 GB RAM per rule, the maximum across the
-  heavy rules (`bismark_genomepreparation`, `trimgalore`, `bismark_align`,
-  `bismark_deduplicate`, `bismark_methylationextractor`, `bwameth_index`,
-  `bwameth_align`, `bwa_mem`, `bwamem3_index`, `bwamem3_align_*`). Scale `-j` to what your machine can run in
-  parallel.
-- **Tools** — delivered as conda environments with pinned versions, one per
-  rule group (`envs/*.yaml`): `bismark=3.6.0` (genome preparation,
+- **Compute** — up to 12 CPUs and 72 GB RAM per rule by default (the
+  maximum across the heavy rules: `bismark_genomepreparation`, `trimgalore`,
+  `bismark_align`, `bismark_deduplicate`, `bismark_methylationextractor`,
+  `bwameth_index`, `bwameth_align`, `bwa_mem`, `bwamem3_index`,
+  `bwamem3_align_*`). Building a human/mouse-scale bwa-mem3 `--meth` index
+  needs more: set `bwamem3_index_high_memory = true` to select the 192 GB
+  `bwamem3_index_high_memory` rule (or supply a prebuilt
+  `bwamem3_index`). Scale `-j` to what your machine can run in parallel.
+- **Tools** — delivered as exact conda environments, one per rule group.
+  Each rule consumes a full linux-64 transitive closure lockfile
+  (`envs/<name>.lock.yml`, every package pinned to
+  `channel::name=version=build` and audited by `test/check_env_locks.py`)
+  generated from the direct upstream pins kept in `envs/<name>.yaml`; the
+  lockfiles target the Linux x86_64 bench/HPC platform. Direct pins:
+  `bismark=3.6.0` (genome preparation,
   alignment incl. 5-Base/TAPS, deduplication, extraction, reports),
   `trim-galore=2.7.0`, `fastqc=0.12.1` (standalone `skip_trimming` path),
   `samtools=1.25` / `htslib=1.25` (the BWA-MEM env keeps the upstream
@@ -472,8 +487,8 @@ cd oxo-flow-methylseq
   findutils for `fgumi runall`), `multiqc=1.35`,
   `coreutils=9.5`, `tar=1.34`, `gzip=1.13` (fgumi fastq: 1.14),
   `r-base=4.4.0` (rastair 0.8 helper scripts) / `r-base=4.4.3`
-  (rastair 2 report packages), created on demand from
-  conda-forge/bioconda. Install conda or mamba to run them.
+  (rastair 2 report packages), created on demand from conda-forge/bioconda
+  using the lockfiles. Install conda or mamba to run them.
 - **Disk** — allow space in `config.out_dir` (default `results/`) for aligned
   BAMs, methylation calls, and reports.
 
@@ -709,7 +724,7 @@ upstream attribution in [NOTICE.md](NOTICE.md).
 | BWAMETH_ALIGN | `bwameth_align` | bwameth 0.2.10, samtools 1.25 | identical command with a per-sample temp `bwameth_ref/` directory of symlinks (5.0.0 fix: never writes into the shared index); one or two reads per sample (SE/PE from its metadata row); raw/concatenated fallbacks with `skip_trimming`; the upstream GPU path (`PARABRICKS_FQ2BAMMETH`) is not ported |
 | BWA_INDEX | `bwa_index` | bwa 0.7.19 | `bwa index -p`; fixed 4 threads/24G/24h budget (upstream sizes memory dynamically) |
 | BWA_MEM | `bwa_mem` | bwa 0.7.19, samtools 1.22.1 | upstream module env; upstream `sort_bam = true`: `bwa mem \| samtools sort`; index prefix found by globbing `*.amb`; raw/concatenated fallbacks with `skip_trimming` |
-| BWAMEM3_INDEX | `bwamem3_index` / `bwamem3_untar` | bwa-mem3 0.18.0 | `index --meth --meth-only --tmp-dir <mktemp dir> --max-memory <task budget> -t cpus -p bwamem3/<fasta>`; a prebuilt `bwamem3_index` may be a `.tar.gz`, a directory or an index prefix. Upstream sizes memory per FASTA; the port uses a fixed 72G budget (documented) |
+| BWAMEM3_INDEX | `bwamem3_index` / `bwamem3_index_high_memory` / `bwamem3_untar` | bwa-mem3 0.18.0 | `index --meth --meth-only --tmp-dir <mktemp dir> --max-memory <FASTA-derived budget> -t cpus -p bwamem3/<fasta>`; a prebuilt `bwamem3_index` may be a `.tar.gz`, a directory or an index prefix. The budget follows upstream (`280 MB * ceil(FASTA/10 Mb) * 2`, ~560 MB per 10 Mb); the default 72G rule covers refs up to ~1.3 Gb and fails fast above that, and `bwamem3_index_high_memory = true` selects the 192G human/mouse-scale rule (deviation 37) |
 | BWAMEM3_MEM | `bwamem3_align_unsorted` / `bwamem3_align_sorted` | bwa-mem3 0.18.0, samtools 1.25 | `mem --meth` (bisulfite/EM-seq) or `mem --meth=taps` (TAPS/5-Base), `-K 150000000`, Illumina read group; unsorted + level-1 BAM for dupblaster, or `samtools sort --write-index` with Picard/no dedup |
 | DUPBLASTER | `dupblaster` | dupblaster 0.3.1 | default bwa-mem3 dedup: `--single-end-strategy strand-aware/picard-exact`, sequencing-duplicate detection off unless `dupblaster_sequencing_duplicates`, level-1 compression, `--tmp-dir <mktemp dir>` |
 | MAKO | `mako` | fg-mako 0.1.8 | coordinate sort + BAI of the dupblaster-marked BAM (`--write-index --max-memory 256M --tmp-dir <mktemp dir>`) |
@@ -1014,6 +1029,26 @@ limitation — never a silent claim of parity:
     `samtools_faidx` and skip-dedup symlink targets resolve; the other
     reference-index symlink shells are covered by expanded-shell checks.
 
+37. **bwa-mem3 index memory** — upstream `BWAMEM3_INDEX` sizes `task.memory`
+    dynamically at `280 MB * ceil(FASTA_size/10 Mb) * 2` (~560 MB per 10 Mb;
+    ~168 GB for a 3 Gb human genome). Static oxo-flow rule resources cannot
+    follow the input size, so the port computes the required `--max-memory`
+    from the staged FASTA and fails closed before invoking bwa-mem3 when it
+    exceeds the task allocation. The default `bwamem3_index` rule keeps the
+    previous 72G budget (up to ~1.3 Gb references) and the opt-in 192G
+    `bwamem3_index_high_memory` rule (`bwamem3_index_high_memory = true`, or
+    a prebuilt `--bwamem3_index`) covers human/mouse references.
+38. **Exact conda closure lockfiles** — `envs/*.yaml` remain the direct
+    upstream pin manifests, while every rule now uses the sibling
+    `envs/*.lock.yml` generated by solving those pins for linux-64 with
+    conda-forge + bioconda (`nodefaults`): every transitive package is
+    pinned to `channel::name=version=build` and the closure is audited by
+    `test/check_env_locks.py`. This prevents transitive solver drift on
+    rebuilds; the lockfiles are Linux x86_64 (the bench/HPC target), and
+    other platforms can recreate from the direct-pin `envs/*.yaml` sources
+    (not used by the defaults). Engine lint therefore no longer reports
+    W016 for the rules.
+
 ## Upstream 5.0.0 feature inventory
 
 This table records every 5.0.0 feature, whether it is ported in this phase,
@@ -1117,7 +1152,13 @@ labels and the single-end control `--minins`/`--maxins` gate.
 2026-12-19 audit matrix described under "Live-audit hardening": executed
 boundary-stub branch/failure/rerun tests with numeric assertions, mutation
 self-tests, the engine v0.36.1 symlink probe, and the static env-pin /
-container / CI-pin / directory-cleanup sweep. The suite uses the pinned CI
+container / CI-pin / directory-cleanup sweep. `test/g4_audit_fixes.sh`
+adds the 2026-12-20 G4 audit matrix: full conda closure pin audit
+(`test/check_env_locks.py`) plus mutations, MultiQC whitespace-title and
+spaced-path executed tests and mutations, FASTA-derived bwa-mem3 memory
+guard (3 Gb sparse FASTA) and high-memory override, rastair2 targeted
+summary gate, methylsieve M-bias validation, FastQC derived memory, and a
+static quote sweep over every rule shell. The suite uses the pinned CI
 engine when run as `OXO=/path/to/oxo-flow bash test/run.sh`.
 
 ```bash

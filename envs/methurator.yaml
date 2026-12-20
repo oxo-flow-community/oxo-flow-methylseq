@@ -4,5 +4,6 @@ name: methurator
 channels:
   - conda-forge
   - bioconda
+  - nodefaults
 dependencies:
   - bioconda::methurator=2.2.0

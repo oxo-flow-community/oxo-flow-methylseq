@@ -6,5 +6,6 @@ name: picard_targeted
 channels:
   - conda-forge
   - bioconda
+  - nodefaults
 dependencies:
   - bioconda::picard=3.4.0

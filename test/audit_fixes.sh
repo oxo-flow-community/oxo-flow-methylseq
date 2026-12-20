@@ -1674,7 +1674,7 @@ grep -qF "REF=$(realpath_py "$SB/refs/BwamethIndex/reference.fa")" "$SB/calls.lo
 [ -f "$SB/results/bwameth/alignments/S1.bam" ] \
     || fail "bwameth_align gz did not publish the BAM"
 # mutation: always linking the configured FASTA makes the gz run point at the .gz file
-sed 's|if \[\[ {config.fasta} != \*.gz \]\]; then|if true; then|' .phase3-audit-bwameth-gz.oxoflow \
+sed 's|if \[\[ "{config.fasta}" != \*.gz \]\]; then|if true; then|' .phase3-audit-bwameth-gz.oxoflow \
     > .phase3-audit-mut-bwalign-gz.oxoflow
 expanded_instance bwameth_align bwameth_align_cohort_S1 .phase3-audit-mut-bwalign-gz.oxoflow \
     "$TMPDIR_TEST/a7-bwalign-gz-mut.sh"
@@ -2262,6 +2262,7 @@ fi
 [ -s "$SB/refs/Bwamem3Index/bwamem3/genome.fa.meth.amb" ] \
     || fail "bwamem3_index did not publish the --meth index"
 grep -q -- '--meth-only' "$SB/calls.log" || fail "bwamem3_index did not pass --meth-only"
+grep -q -- '--max-memory 560M' "$SB/calls.log"     || fail "bwamem3_index did not derive --max-memory 560M from the tiny FASTA"
 
 # mako sort/index: success and failure injection
 expanded_instance mako mako_cohort_S1 .phase3-audit-bwamem3.oxoflow \
@@ -2508,9 +2509,16 @@ def check(cond, msg):
     if not cond:
         errors.append(msg)
 
-env_files = sorted(root.glob("envs/*.yaml"))
-check(env_files, "no env specs found")
-for p in env_files:
+source_files = sorted(root.glob("envs/*.yaml"))
+env_files = sorted(root.glob("envs/*.lock.yml"))
+check(source_files, "no direct-pin env source specs found")
+check(env_files, "no exact-closure env lockfiles found")
+check(
+    {p.name[:-len(".yaml")] for p in source_files}
+    == {p.name[:-len(".lock.yml")] for p in env_files},
+    "env source specs and lockfiles do not pair one-to-one",
+)
+for p in source_files:
     txt = p.read_text()
     m = re.search(r'(?m)^name:\s*(\S+)\s*$', txt)
     check(bool(m) and m.group(1) == p.stem, f"{p}: name does not match filename stem")
@@ -2536,11 +2544,21 @@ for p in env_files:
         if re.search(r'[<>~^]', right) or right == '*':
             errors.append(f"{p}: dependency is not exact-pinned: {d}")
 
+for p in env_files:
+    txt = p.read_text()
+    stem = p.name[:-len(".lock.yml")]
+    m = re.search(r'(?m)^name:\s*(\S+)\s*$', txt)
+    check(bool(m) and m.group(1) == stem, f"{p}: lock name does not match filename stem")
+    check(re.search(r'(?m)^channels:\s*$', txt) is not None, f"{p}: no channels block")
+    check(re.search(r'(?m)^dependencies:\s*$', txt) is not None, f"{p}: no dependencies block")
+
 src = (root / "main.oxoflow").read_text()
 refs = set(re.findall(r'conda\s*=\s*"envs/([^"]+)"', src))
 envs = {p.name for p in env_files}
 check(refs <= envs, f"main.oxoflow references missing env specs: {sorted(refs - envs)}")
 check(envs <= refs, f"unreferenced env specs: {sorted(envs - refs)}")
+check(all(r.endswith(".lock.yml") for r in refs),
+      f"main.oxoflow still points at non-lockfile env specs: {sorted(r for r in refs if not r.endswith('.lock.yml'))}")
 check(re.search(r'(?mi)^\s*container\s*=', src) is None, "workflow still declares a container")
 
 blocks = re.split(r'(?m)^\[\[rules\]\]$', src)[1:]

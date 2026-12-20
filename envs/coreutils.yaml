@@ -5,6 +5,7 @@ name: coreutils
 channels:
   - conda-forge
   - bioconda
+  - nodefaults
 dependencies:
   - conda-forge::coreutils=9.5
   - conda-forge::grep=3.11

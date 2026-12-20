@@ -8,6 +8,7 @@ name: bismark_genomeprep
 channels:
   - conda-forge
   - bioconda
+  - nodefaults
 dependencies:
   - bioconda::bismark=3.6.0
   - conda-forge::gzip=1.13

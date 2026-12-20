@@ -5,6 +5,7 @@ name: samtools
 channels:
   - conda-forge
   - bioconda
+  - nodefaults
 dependencies:
   - bioconda::htslib=1.25
   - bioconda::samtools=1.25

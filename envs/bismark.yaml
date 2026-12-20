@@ -10,6 +10,7 @@ name: bismark
 channels:
   - conda-forge
   - bioconda
+  - nodefaults
 dependencies:
   - bioconda::bismark=3.6.0
   - bioconda::bwa-mem3=0.18.0

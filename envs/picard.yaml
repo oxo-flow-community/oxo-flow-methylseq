@@ -8,5 +8,6 @@ name: picard
 channels:
   - conda-forge
   - bioconda
+  - nodefaults
 dependencies:
   - bioconda::picard=3.5.0

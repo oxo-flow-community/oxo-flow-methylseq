@@ -7,6 +7,7 @@ name: bwameth
 channels:
   - conda-forge
   - bioconda
+  - nodefaults
 dependencies:
   - bioconda::bwameth=0.2.10
   - bioconda::samtools=1.25

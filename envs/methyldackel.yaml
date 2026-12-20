@@ -6,5 +6,6 @@ name: methyldackel
 channels:
   - conda-forge
   - bioconda
+  - nodefaults
 dependencies:
   - bioconda::methyldackel=0.6.1

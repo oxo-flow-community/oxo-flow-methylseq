@@ -5,6 +5,7 @@ name: fgumi
 channels:
   - conda-forge
   - bioconda
+  - nodefaults
 dependencies:
   - bioconda::fgumi=0.9.0
   - conda-forge::gzip=1.14

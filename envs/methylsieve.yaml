@@ -7,6 +7,7 @@ name: methylsieve
 channels:
   - conda-forge
   - bioconda
+  - nodefaults
 dependencies:
   - bioconda::methylsieve=0.3.0
   - bioconda::samtools=1.25

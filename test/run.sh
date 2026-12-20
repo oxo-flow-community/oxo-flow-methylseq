@@ -379,7 +379,7 @@ make_se_variant() {
         "$out" > "$out.tmp"
     mv "$out.tmp" "$out"
 }
-trap 'rm -f .phase2-*.oxoflow .phase3-*.oxoflow .se-tmp.oxoflow; rm -rf "$TMPDIR_TEST"' EXIT
+trap 'rm -f .phase2-*.oxoflow .phase3-*.oxoflow .g4-*.oxoflow .se-tmp.oxoflow; rm -rf "$TMPDIR_TEST"' EXIT
 make_variant .phase2-b3.oxoflow aligner=bwamem3
 expanded_to bwamem3_align_unsorted .phase2-b3.oxoflow "$TMPDIR_TEST/b3-align.shell"
 grep -q 'meth="--meth"' "$TMPDIR_TEST/b3-align.shell" \
@@ -589,7 +589,7 @@ make_variant .phase3-riker.oxoflow run_riker=true run_targeted_sequencing=true t
 expanded_to riker_multi .phase3-riker.oxoflow "$TMPDIR_TEST/riker.shell"
 grep -q -- '--tools alignment basic isize wgs gcbias' "$TMPDIR_TEST/riker.shell" \
     || fail "riker does not request the upstream tools"
-grep -q -- 'args="\$args hybcap"' "$TMPDIR_TEST/riker.shell" \
+grep -q -- 'args+=(hybcap)' "$TMPDIR_TEST/riker.shell" \
     || fail "riker does not add the hybcap collector with targeted sequencing"
 grep -q -- '--hybcap::near-distance 500' "$TMPDIR_TEST/riker.shell" \
     || fail "riker does not pass --hybcap::near-distance 500"
@@ -850,13 +850,13 @@ grep -q 'out_dir_abs="'"$OUT_ABS"'"' "$TMPDIR_TEST/abs.txt" \
 grep -q 'case "\$f" in' "$TMPDIR_TEST/abs.txt" \
     || fail "report/MultiQC staging has no absolute input-path case"
 # absolute cleanup must be relative-deletion based (engine safety guard)
-grep -qF '(cd '"$OUT_ABS"'/multiqc/bismark && rm -rf multiqc_data)' "$TMPDIR_TEST/abs.txt" \
+grep -qF '(cd "'"$OUT_ABS"'"/multiqc/bismark && rm -rf multiqc_data)' "$TMPDIR_TEST/abs.txt" \
     || fail "MultiQC does not clean its absolute data dir with a relative deletion"
 if grep -qF 'rm -rf '"$OUT_ABS" "$TMPDIR_TEST/abs.txt"; then
     fail "an absolute recursive deletion is still present"
 fi
 "$OXO" dry-run main.oxoflow --samples first:1 "out_dir=$OUT_ABS" run_qualimap=true > "$TMPDIR_TEST/abs-qual.txt" 2>&1
-grep -qF '(cd '"$OUT_ABS"'/bismark/qualimap/bamqc && rm -rf S1)' "$TMPDIR_TEST/abs-qual.txt" \
+grep -qF '(cd "'"$OUT_ABS"'"/bismark/qualimap/bamqc && rm -rf S1)' "$TMPDIR_TEST/abs-qual.txt" \
     || fail "qualimap does not clean its absolute output dir with a relative deletion"
 
 echo "==> single-end mode: engine metadata capability probe"
@@ -874,7 +874,7 @@ else
     sed -e 's|^# metadata_file = "metadata/samples.tsv"|metadata_file = "metadata/samples.tsv"|' \
         -e 's/^single_end_mode = false$/single_end_mode = true/' \
         main.oxoflow > .se-tmp.oxoflow
-    trap 'rm -f .phase2-*.oxoflow .phase3-*.oxoflow .se-tmp.oxoflow; rm -rf "$TMPDIR_TEST"' EXIT
+    trap 'rm -f .phase2-*.oxoflow .phase3-*.oxoflow .g4-*.oxoflow .se-tmp.oxoflow; rm -rf "$TMPDIR_TEST"' EXIT
     "$OXO" dry-run .se-tmp.oxoflow --samples @test/fixtures/samples_se.tsv > "$TMPDIR_TEST/sedry.txt" 2>&1
     grep -qE "would (run|execute)" "$TMPDIR_TEST/sedry.txt"
     # the single-end chain runs for S3 ...
@@ -1164,9 +1164,12 @@ for ((i = 0; i < ${#args[@]}; i++)); do
 done
 [ -f "$in" ] || { echo "methylsieve input does not exist: $in" >&2; exit 1; }
 [ -f "$ref" ] || { echo "methylsieve reference does not exist: $ref" >&2; exit 1; }
-printf 'x\n' > S1.masked.bam
-printf 'x\n' > S1.summary.tsv
-printf 'x\n' > S1.methylsieve_mqc.tsv
+printf 'BAM\001' > S1.masked.bam
+printf 'scope\tn_evaluated\tCpG_meth_rate\tCpH_conv_rate\tCpA_conv_rate\tCpC_conv_rate\tCpT_conv_rate\tr1_mask_5p\tr2_mask_5p\tse_mask_5p\tse_mask_3p\n' > S1.summary.tsv
+printf 'genome\t100\t0.5\t0\t0\t0\t0\t1\t2\t0\t0\n' >> S1.summary.tsv
+printf 'read\tend\tcontext\tcycle\tn_total\tn_methylated\n' > S1.mbias.tsv
+printf 'r1\t5p\tCpG\t1\t10\t5\n' >> S1.mbias.tsv
+printf 'pdf\n' > S1.mbias.pdf
 STUB
 ( cd "$SB" && PATH="$SB/stubs:$PATH" STUB_LOG="$SB/calls.log" bash "$TMPDIR_TEST/reg-abs-sieve.sh" ) \
     > "$TMPDIR_TEST/reg-abs-sieve.log" 2>&1 \
@@ -1614,13 +1617,13 @@ SAMPLE = {
     "targeted_methylation_summary_rastair2",
 }
 SINGLE = {
-    "bwamem3_index", "bismark_summary", "picard_bedtointervallist",
+    "bwamem3_index", "bwamem3_index_high_memory", "bismark_summary", "picard_bedtointervallist",
     "widen_targets_cpg", "widen_targets_cpg_panels",
     "multiqc", "multiqc_bwameth", "multiqc_bwamem", "multiqc_bwamem3",
 }
 CONTIG = {"control_contigs_check"}
 NONSTRICT = {
-    "bwamem3_index", "bismark_align", "bismark_align_se", "bwameth_align",
+    "bwamem3_index", "bwamem3_index_high_memory", "bismark_align", "bismark_align_se", "bwameth_align",
     "bwamem3_align_sorted", "samtools_sort", "samtools_sort_alignment",
     "picard_markduplicates", "picard_markduplicates_bwamem", "dupblaster", "mako",
     "picard_markduplicates_bwamem3", "bismark_report", "bismark_report_se",
@@ -1804,5 +1807,8 @@ PY
 
 echo "==> audit 2026-12 live-audit fixes (executed boundary-stub tests + static sweep)"
 . test/audit_fixes.sh
+
+echo "==> G4 audit 2026-12-20 fixes (executed branch tests + mutation checks + static sweep)"
+. test/g4_audit_fixes.sh
 
 echo "PASS"

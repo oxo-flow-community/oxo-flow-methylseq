@@ -6,6 +6,7 @@ name: riker
 channels:
   - conda-forge
   - bioconda
+  - nodefaults
 dependencies:
   - bioconda::riker=0.5.0
   - bioconda::bedtools=2.31.1

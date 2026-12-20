@@ -8,6 +8,7 @@ name: rastair2
 channels:
   - conda-forge
   - bioconda
+  - nodefaults
 dependencies:
   - bioconda::htslib=1.24
   - bioconda::rastair=2.2.0
