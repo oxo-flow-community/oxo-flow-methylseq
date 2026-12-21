@@ -26,8 +26,9 @@ fail() {
 # dry-run even though execution-time re-evaluation runs it (oxo-flow #1667).
 # Detect that behavior once; positive plan assertions below accept the
 # optional-missing state only for declared optional rules (optional="any"
-# or optional = true) and print each accepted state. The executed shell tests in
-# test/audit_2026_12_22_optional_any.sh cover those branches deterministically.
+# or optional = true) and print each accepted state. Executed shell tests
+# (test/audit_2026_12_22_optional_any.sh and the existing audit suites) cover
+# those branches deterministically.
 # Negative assertions reject the optional-missing state as well as [run:] so a
 # wrongly enabled gate cannot hide behind the engine boundary.
 ENGINE_OPTIONAL_ANY_SKIP=0
@@ -1133,7 +1134,8 @@ echo "==> single-end mode: engine metadata capability probe"
 # the dry-run plan; the resolved engine bakes the metadata row in. The
 # single-end dry-run below needs the resolved engine, so skip it otherwise.
 # Engine 0.38 exits 1 for a non-runnable plan; the probe only inspects whether
-# {meta.*} was resolved, and the branch below fails if the placeholder remains.
+# {meta.*} was resolved, and the single-end branch below is skipped when the
+# placeholder remains.
 "$OXO" dry-run test/fixtures/metaprobe/probe.oxoflow > "$TMPDIR_TEST/metaprobe.txt" 2>&1 || true
 if grep -q '{meta\.' "$TMPDIR_TEST/metaprobe.txt"; then
     echo "SKIP single-end test (engine does not resolve {meta.*}; needs oxo-flow >= 0.17.0)"

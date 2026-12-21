@@ -362,13 +362,15 @@ port. The changes and the evidence behind them:
   `bwameth_align` aligns a gzipped reference against the decompressed FASTA
   the index was built from (it previously overwrote that link with the
   `.gz`), `dupblaster`/`rastair2_summary`/riker optional moves/controls and
-  the MethylDackel rules fail closed, and the MethylDackel rules run in
-  private per-sample scratch directories (no shared cwd symlinks, no writes
-  beside the input BAM). `samtools_faidx` now decompresses a `.gz` reference
-  to a private temp file, requires gzip success and non-empty output before
-  publishing, and guards the `faidx` call and `.fai` check, so a corrupt,
-  truncated or empty gzip cannot publish a 0-byte/partial reference with exit
-  0; a sweep of the other `gzip -cd` sites confirmed they are strict or
+  the MethylDackel rules fail closed (the MethylDackel mbias rules now also
+  reject empty tool output before publishing), and the MethylDackel rules
+  run in private per-sample scratch directories (no shared cwd symlinks, no
+  writes beside the input BAM). `samtools_faidx` now decompresses a `.gz`
+  reference to a private temp file, requires gzip success and non-empty
+  output before publishing, and guards the `faidx` call and `.fai` check,
+  so a corrupt, truncated or empty gzip cannot publish a 0-byte/partial
+  reference with exit 0; a sweep of the other `gzip -cd` sites confirmed
+  they are strict or
   guarded. `trimgalore_nofastqc`/`trimgalore_se_nofastqc` now
   use the fgumi-stripped reads when `with_umi = true` and `skip_fastqc = true`.
 - **Environment/CI pins** — `bismark` env pins `gzip=1.13` (the extractor
@@ -1212,15 +1214,22 @@ for declared optional rules while printing each accepted state, pins the
 exact skip set for the default/cytosine_report/nomeseq/bwameth/bwamem3
 plans, and keeps every negative gate assertion rejecting the optional-missing
 state as well as `[run:]`. `test/audit_2026_12_22_optional_any.sh` executes
-the affected rule shells with deterministic stubs (success, rerun/stale
-clearing where applicable, missing-output validation, and failure injection)
-for `samtools_sort`, `bismark_coverage2cytosine{,_nomeseq}`,
+the plan-skipped rule shells it covers with deterministic stubs — success
+with row/numeric assertions and stub-injected failure for every listed
+rule, plus targeted missing-input/missing-output and rerun/stale-clearing
+tests and mutation self-tests for the `samtools_idxstats`,
+`bismark_coverage2cytosine_nomeseq`, `rastair_call_bwamem`,
+`rastair_mbias_bwamem3` and `multiqc_bwamem` failure guards — for
+`samtools_sort`, `bismark_coverage2cytosine{,_nomeseq}`,
 `samtools_stats{,_bwamem3}`, `samtools_flagstat_bwamem3`,
-`methyldackel_mbias_bwamem3`, `methylsieve_collate`, `rastair_call_bwamem3`,
-`rastair2_mbias_bwamem3` (CpG and zero-CpG branches),
-`filter_cov_targets`, `bedtools_intersect_bwameth{,_chg,_chh}`,
-`picard_collecthsmetrics_bwamem3`, and `multiqc_bwameth`/`multiqc_bwamem3`;
-the remaining plan-skipped rules are already executed by
+`samtools_idxstats`, `methyldackel_mbias_bwamem3`, `methylsieve_collate`,
+`rastair_call_bwamem` and `rastair_call_bwamem3`, `rastair_mbias_bwamem3`,
+`rastair2_mbias_bwamem3` (CpG and zero-CpG branches), `filter_cov_targets`,
+`bedtools_intersect_bwameth{,_chg,_chh}`,
+`picard_collecthsmetrics_bwamem3`, and
+`multiqc_bwameth`/`multiqc_bwamem3`/`multiqc_bwamem` (plus the bwameth
+`methyldackel_mbias` empty-output guard); the remaining
+plan-skipped rules are executed by
 `test/audit_fixes.sh`/`test/g4_audit_fixes.sh`/`test/run.sh`. The same suite
 passes on 0.38.0 (using the documented plan boundary) and on the CI-pinned
 v0.36.1 (which reports no optional-missing skips).
