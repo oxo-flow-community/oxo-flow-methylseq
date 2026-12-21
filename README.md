@@ -1197,6 +1197,34 @@ derived memory, and a static sweep over every rule shell (all config via
 lists). The suite uses the pinned CI
 engine when run as `OXO=/path/to/oxo-flow bash test/run.sh`.
 
+**Engine 0.38 optional-any plan boundary.** oxo-flow 0.38 (issue #1667)
+evaluates `optional = "any"` / `optional = true` inputs at plan time against
+files already on disk, so on a clean tree it reports rules whose alternatives
+are in-plan producer outputs as `[skip: optional inputs missing]` even though
+execution-time re-evaluation runs them (S1 `samtools_sort`/`bismark_summary`/
+`multiqc`, and the branch-specific `samtools_*`, `methyldackel_*`,
+`bismark_coverage2cytosine*`, `rastair*`, `bedtools_intersect*`,
+`filter_cov_targets`, `picard_collecthsmetrics*`, `riker_multi`,
+`methurator_gtestimator`, `methylsieve*`, `methylation_summary`, `multiqc_*`
+and panel rules). `test/run.sh` probes that behavior once
+(`ENGINE_OPTIONAL_ANY_SKIP`), accepts the optional-missing plan state only
+for declared optional rules while printing each accepted state, pins the
+exact skip set for the default/cytosine_report/nomeseq/bwameth/bwamem3
+plans, and keeps every negative gate assertion rejecting the optional-missing
+state as well as `[run:]`. `test/audit_2026_12_22_optional_any.sh` executes
+the affected rule shells with deterministic stubs (success, rerun/stale
+clearing where applicable, missing-output validation, and failure injection)
+for `samtools_sort`, `bismark_coverage2cytosine{,_nomeseq}`,
+`samtools_stats{,_bwamem3}`, `samtools_flagstat_bwamem3`,
+`methyldackel_mbias_bwamem3`, `methylsieve_collate`, `rastair_call_bwamem3`,
+`rastair2_mbias_bwamem3` (CpG and zero-CpG branches),
+`filter_cov_targets`, `bedtools_intersect_bwameth{,_chg,_chh}`,
+`picard_collecthsmetrics_bwamem3`, and `multiqc_bwameth`/`multiqc_bwamem3`;
+the remaining plan-skipped rules are already executed by
+`test/audit_fixes.sh`/`test/g4_audit_fixes.sh`/`test/run.sh`. The same suite
+passes on 0.38.0 (using the documented plan boundary) and on the CI-pinned
+v0.36.1 (which reports no optional-missing skips).
+
 ```bash
 bash test/run.sh
 ```

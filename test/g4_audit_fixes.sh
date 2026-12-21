@@ -359,14 +359,14 @@ fi
 echo "==> G4 4: bwa-mem3 index memory from FASTA + high-memory override"
 "$OXO" dry-run main.oxoflow --samples first:1 aligner=bwamem3 \
     bwamem3_index_high_memory=true > "$TMPDIR_TEST/g4-b3-high.txt" 2>&1
-grep -qE '(^|[[:space:]])bwamem3_index_high_memory +\[run:' "$TMPDIR_TEST/g4-b3-high.txt" \
-    || fail "bwamem3_index_high_memory=true does not select the 192G rule"
+assert_runs "$TMPDIR_TEST/g4-b3-high.txt" bwamem3_index_high_memory \
+    "bwamem3_index_high_memory=true does not select the 192G rule"
 grep -qE '(^|[[:space:]])bwamem3_index +\[skip:' "$TMPDIR_TEST/g4-b3-high.txt" \
     || fail "bwamem3_index_high_memory=true still selects the 72G rule"
 "$OXO" dry-run main.oxoflow --samples first:1 aligner=bwamem3 \
     > "$TMPDIR_TEST/g4-b3-default.txt" 2>&1
-grep -qE '(^|[[:space:]])bwamem3_index +\[run:' "$TMPDIR_TEST/g4-b3-default.txt" \
-    || fail "default bwamem3 branch does not select bwamem3_index"
+assert_runs "$TMPDIR_TEST/g4-b3-default.txt" bwamem3_index \
+    "default bwamem3 branch does not select bwamem3_index"
 grep -qE '(^|[[:space:]])bwamem3_index_high_memory +\[skip:' "$TMPDIR_TEST/g4-b3-default.txt" \
     || fail "default bwamem3 branch still selects the high-memory rule"
 
@@ -467,7 +467,7 @@ make_variant .g4-r2-bis.oxoflow aligner=bismark taps=true taps_caller=rastair2 \
 if grep -q 'targeted_methylation_summary_rastair2.*unreachable' "$TMPDIR_TEST/g4-r2-bis.txt"; then
     fail "fixed rastair2 summary gate still marks the Bismark route unreachable"
 fi
-if grep -qE '(^|[[:space:]])targeted_methylation_summary_rastair2_cohort_S1 +\[run:' "$TMPDIR_TEST/g4-r2-bis.txt"; then
+if grep -qE '(^|[[:space:]])targeted_methylation_summary_rastair2_cohort_S1 +\[(run:|skip: optional inputs missing\])' "$TMPDIR_TEST/g4-r2-bis.txt"; then
     fail "fixed rastair2 summary gate runs on the Bismark route"
 fi
 # Mutation: restore the over-broad old gate; dry-run must mark it unreachable.

@@ -20,6 +20,107 @@ fail() {
     exit 1
 }
 
+# Engine capability probe: oxo-flow 0.38 evaluates optional="any" inputs at
+# plan time against files already on disk, so a rule whose candidates are all
+# produced by in-plan rules is reported [skip: optional inputs missing] in
+# dry-run even though execution-time re-evaluation runs it (oxo-flow #1667).
+# Detect that behavior once; positive plan assertions below accept the
+# optional-missing state only for declared optional rules (optional="any"
+# or optional = true) and print each accepted state. The executed shell tests in
+# test/audit_2026_12_22_optional_any.sh cover those branches deterministically.
+# Negative assertions reject the optional-missing state as well as [run:] so a
+# wrongly enabled gate cannot hide behind the engine boundary.
+ENGINE_OPTIONAL_ANY_SKIP=0
+OPTIONAL_ANY_RULES=$(python3 - <<'PY'
+import re
+text = open("main.oxoflow", encoding="utf-8").read()
+names = []
+for match in re.finditer(r"\[\[rules\]\](.*?)(?=\n\[\[rules\]\]|\Z)", text, re.S):
+    block = match.group(1)
+    name = re.search(r'name = "([^"]+)"', block)
+    if name and re.search(r'^optional\s*=\s*(?:true|"any")\s*$', block, re.M):
+        names.append(name.group(1))
+print(" ".join(names))
+PY
+)
+OPTIONAL_PROBE_DIR="$TMPDIR_TEST/optional-any-probe"
+mkdir -p "$OPTIONAL_PROBE_DIR"
+cat > "$OPTIONAL_PROBE_DIR/probe.oxoflow" <<'EOF'
+[workflow]
+name = "optional_probe"
+[[sample_groups]]
+name = "cohort"
+samples = ["S1"]
+[[rules]]
+name = "producer"
+output = ["out/a.txt", "out/b.txt"]
+shell = "mkdir -p out; echo ok > out/a.txt; echo ok > out/b.txt"
+[[rules]]
+name = "consumer"
+input = ["out/a.txt", "out/b.txt"]
+optional = "any"
+output = ["out/c.txt"]
+shell = "cp {input[0]} {output[0]}"
+EOF
+if "$OXO" dry-run "$OPTIONAL_PROBE_DIR/probe.oxoflow" > "$OPTIONAL_PROBE_DIR/plan.txt" 2>&1 \
+    && grep -q 'consumer .*\[skip: optional inputs missing\]' "$OPTIONAL_PROBE_DIR/plan.txt"; then
+    ENGINE_OPTIONAL_ANY_SKIP=1
+    echo "note: engine skips in-plan optional-any inputs at plan time (oxo-flow #1667); plan assertions accept that state only for optional-any rules and executed shell tests cover the branches"
+fi
+
+is_optional_any_rule() {
+    case " $OPTIONAL_ANY_RULES " in
+        *" $1 "*) return 0 ;;
+        *) return 1 ;;
+    esac
+}
+
+plan_rule_state() {
+    # plan_rule_state <plan-file> <rule> <state-prefix-after-[>
+    grep -qE "^[[:space:]]*[0-9]+\. ${2}(_cohort_[^[:space:]]+)?[[:space:]]+\[${3}" "$1"
+}
+
+OPTIONAL_SKIP_NOTED=" "
+note_optional_skip() {
+    case "$OPTIONAL_SKIP_NOTED" in
+        *" $1 "*) return 0 ;;
+    esac
+    OPTIONAL_SKIP_NOTED="$OPTIONAL_SKIP_NOTED$1 "
+    echo "  note: $1 planned [skip: optional inputs missing] (oxo-flow #1667 boundary; executed shell tests cover the branch)" >&2
+}
+
+plan_rule_ran_or_optional_boundary() {
+    local file=$1 rule=$2
+    if plan_rule_state "$file" "$rule" "run:"; then
+        return 0
+    fi
+    if [ "$ENGINE_OPTIONAL_ANY_SKIP" = 1 ] \
+        && is_optional_any_rule "$rule" \
+        && plan_rule_state "$file" "$rule" "skip: optional inputs missing\]"; then
+        note_optional_skip "$rule"
+        return 0
+    fi
+    return 1
+}
+
+plan_section() {
+    # plan_section <plan-file> <rule> <trailing-lines> <out>
+    local file=$1 rule=$2 lines=$3 out=$4
+    : > "$out"
+    if plan_rule_state "$file" "$rule" "run:"; then
+        grep -A "$lines" -E "^[[:space:]]*[0-9]+\. ${rule}(_cohort_[^[:space:]]+)?[[:space:]]+\[run:" "$file" > "$out"
+        return 0
+    fi
+    if [ "$ENGINE_OPTIONAL_ANY_SKIP" = 1 ] \
+        && is_optional_any_rule "$rule" \
+        && plan_rule_state "$file" "$rule" "skip: optional inputs missing\]"; then
+        note_optional_skip "$rule"
+        grep -A "$lines" -E "^[[:space:]]*[0-9]+\. ${rule}(_cohort_[^[:space:]]+)?[[:space:]]+\[skip: optional inputs missing\]" "$file" > "$out"
+        return 0
+    fi
+    return 0
+}
+
 # Extract a rule's expanded debug shell plus the [rules.envvars] exports the
 # engine prepends at execution time. The engine renders envvars as
 # `export KEY='value'` (single-quote escaping), not in the debug shell text,
@@ -209,8 +310,7 @@ make_stub() {
 
 assert_runs() {
     # A rule may be a singleton (no {sample}) or a cohort instance.
-    grep -qE "(^|[[:space:]])$2(_cohort_S1)? +\[run:" "$1" \
-        || fail "$3"
+    plan_rule_ran_or_optional_boundary "$1" "$2" || fail "$3"
 }
 
 echo "==> validate"
@@ -343,13 +443,13 @@ grep -q -- '--fastqc_args' "$TMPDIR_TEST/trimgalore.shell" \
 grep -q -- 'trimming_report.json' "$TMPDIR_TEST/trimgalore.shell" \
     || fail "Trim Galore JSON reports are not produced"
 # FastQC runs inside Trim Galore in the default path (upstream 5.0.0)
-if grep -qE '^  [0-9]+\. fastqc_cohort_S1 +\[run:' "$TMPDIR_TEST/default.txt"; then
+if grep -qE '^  [0-9]+\. fastqc_cohort_S1 +\[(run:|skip: optional inputs missing\])' "$TMPDIR_TEST/default.txt"; then
     fail "standalone FastQC should not run when trimming is enabled"
 fi
 
 echo "==> 5.0.0 default path: split methylation calls + R2 auto defaults"
-grep -A 6 'bismark_methylationextractor_cohort_S1 .*\[run:' "$TMPDIR_TEST/default.txt" \
-    > "$TMPDIR_TEST/extractor.section" || true
+plan_section "$TMPDIR_TEST/default.txt" bismark_methylationextractor 6 \
+    "$TMPDIR_TEST/extractor.section"
 grep -q 'methylation_calls/CpG_OT_' "$TMPDIR_TEST/extractor.section" \
     || fail "default extraction does not declare the split CpG_OT files"
 if grep -q 'CpG_context_' "$TMPDIR_TEST/extractor.section"; then
@@ -374,19 +474,16 @@ grep -q 'r2_5p_handled=true' "$TMPDIR_TEST/clip.txt" \
 
 echo "==> 5.0.0 --skip_fastqc: Trim Galore runs without FastQC"
 "$OXO" dry-run main.oxoflow --samples first:1 skip_fastqc=true > "$TMPDIR_TEST/nofastqc.txt" 2>&1
-grep -qE 'trimgalore_nofastqc_cohort_S1 +\[run:' "$TMPDIR_TEST/nofastqc.txt" \
-    || fail "skip_fastqc does not select the no-FastQC Trim Galore rule"
-if grep -qE 'trimgalore_cohort_S1 +\[run:' "$TMPDIR_TEST/nofastqc.txt"; then
+assert_runs "$TMPDIR_TEST/nofastqc.txt" trimgalore_nofastqc "skip_fastqc does not select the no-FastQC Trim Galore rule"
+if grep -qE 'trimgalore_cohort_S1 +\[(run:|skip: optional inputs missing\])' "$TMPDIR_TEST/nofastqc.txt"; then
     fail "skip_fastqc still runs the FastQC Trim Galore rule"
 fi
 
 echo "==> 5.0.0 --skip_trimming: raw reads reach Bismark, standalone FastQC runs"
 "$OXO" dry-run main.oxoflow --samples first:1 skip_trimming=true > "$TMPDIR_TEST/skiptrim.txt" 2>&1
-grep -qE 'fastqc_cohort_S1 +\[run:' "$TMPDIR_TEST/skiptrim.txt" \
-    || fail "skip_trimming does not run the standalone FASTQC rule"
-grep -qE 'bismark_align_cohort_S1 +\[run:' "$TMPDIR_TEST/skiptrim.txt" \
-    || fail "skip_trimming does not run Bismark alignment"
-if grep -qE 'trimgalore_cohort_S1 +\[run:' "$TMPDIR_TEST/skiptrim.txt"; then
+assert_runs "$TMPDIR_TEST/skiptrim.txt" fastqc "skip_trimming does not run the standalone FASTQC rule"
+assert_runs "$TMPDIR_TEST/skiptrim.txt" bismark_align "skip_trimming does not run Bismark alignment"
+if grep -qE 'trimgalore_cohort_S1 +\[(run:|skip: optional inputs missing\])' "$TMPDIR_TEST/skiptrim.txt"; then
     fail "skip_trimming still runs Trim Galore"
 fi
 grep -q 'test/fixtures/raw/S1_R1.fastq.gz' "$TMPDIR_TEST/skiptrim.txt" \
@@ -394,13 +491,12 @@ grep -q 'test/fixtures/raw/S1_R1.fastq.gz' "$TMPDIR_TEST/skiptrim.txt" \
 
 echo "==> 5.0.0 --comprehensive: merged methylation-call variant"
 "$OXO" dry-run main.oxoflow --samples first:1 comprehensive=true > "$TMPDIR_TEST/comp.txt" 2>&1
-grep -qE 'bismark_methylationextractor_comprehensive_cohort_S1 +\[run:' "$TMPDIR_TEST/comp.txt" \
-    || fail "comprehensive=true does not select the merged-call rule"
-if grep -qE 'bismark_methylationextractor_cohort_S1 +\[run:' "$TMPDIR_TEST/comp.txt"; then
+assert_runs "$TMPDIR_TEST/comp.txt" bismark_methylationextractor_comprehensive "comprehensive=true does not select the merged-call rule"
+if grep -qE 'bismark_methylationextractor_cohort_S1 +\[(run:|skip: optional inputs missing\])' "$TMPDIR_TEST/comp.txt"; then
     fail "comprehensive=true still runs the split-call rule"
 fi
-grep -A 6 'bismark_methylationextractor_comprehensive_cohort_S1 .*\[run:' "$TMPDIR_TEST/comp.txt" \
-    > "$TMPDIR_TEST/comp-extractor.section" || true
+plan_section "$TMPDIR_TEST/comp.txt" bismark_methylationextractor_comprehensive 6 \
+    "$TMPDIR_TEST/comp-extractor.section"
 grep -q 'CpG_context_' "$TMPDIR_TEST/comp-extractor.section" \
     || fail "comprehensive=true does not declare merged CpG output"
 if grep -q 'methylation_calls/CpG_OT_' "$TMPDIR_TEST/comp-extractor.section"; then
@@ -434,8 +530,7 @@ grep -q 'Plan:' "$TMPDIR_TEST/unknown-key.txt" \
 for bad in "slamseq=true" "combined_index=true local_alignment=true" "combined_index=true aligner=bwameth" "local_alignment=true relax_mismatches=true"; do
     # shellcheck disable=SC2086
     "$OXO" dry-run main.oxoflow --samples first:1 $bad > "$TMPDIR_TEST/guard-dry.txt" 2>&1
-    grep -qE 'config_guard +\[run:' "$TMPDIR_TEST/guard-dry.txt" \
-        || fail "config_guard was not selected for: $bad"
+    assert_runs "$TMPDIR_TEST/guard-dry.txt" config_guard "config_guard was not selected for: $bad"
 done
 # and a real run fails before doing any work
 rm -rf .oxo-flow
@@ -454,16 +549,16 @@ rm -rf .oxo-flow
 
 echo "==> coverage2cytosine: Bismark 3.6.0 report names"
 "$OXO" dry-run main.oxoflow --samples first:1 cytosine_report=true > "$TMPDIR_TEST/cyt.txt" 2>&1
-grep -A 8 'bismark_coverage2cytosine_cohort_S1 .*\[run:' "$TMPDIR_TEST/cyt.txt" \
-    > "$TMPDIR_TEST/cyt.section" || true
+plan_section "$TMPDIR_TEST/cyt.txt" bismark_coverage2cytosine 8 \
+    "$TMPDIR_TEST/cyt.section"
 grep -q 'CpG_report.txt.gz' "$TMPDIR_TEST/cyt.section" \
     || fail "cytosine_report does not declare the 3.6.0 CpG_report.txt.gz output"
 if grep -q 'coverage/{sample}.cov.gz\|/S1.cov.gz' "$TMPDIR_TEST/cyt.section"; then
     fail "cytosine_report still declares a CpG .cov.gz that Bismark 3.6.0 does not write"
 fi
 "$OXO" dry-run main.oxoflow --samples first:1 nomeseq=true > "$TMPDIR_TEST/nome.txt" 2>&1
-grep -A 10 'bismark_coverage2cytosine_nomeseq_cohort_S1 .*\[run:' "$TMPDIR_TEST/nome.txt" \
-    > "$TMPDIR_TEST/nome.section" || true
+plan_section "$TMPDIR_TEST/nome.txt" bismark_coverage2cytosine_nomeseq 10 \
+    "$TMPDIR_TEST/nome.section"
 grep -q 'NOMe.CpG_report.txt.gz' "$TMPDIR_TEST/nome.section" \
     || fail "nomeseq does not declare the NOMe.CpG report"
 grep -q 'NOMe.GpC.cov.gz' "$TMPDIR_TEST/nome.section" \
@@ -503,7 +598,7 @@ echo "==> Phase 2: bwa-mem3 index/align/dedup branches"
 for rule in bwamem3_index bwamem3_align_unsorted dupblaster mako methyldackel_extract_bwamem3 methyldackel_mbias_bwamem3 samtools_flagstat_bwamem3 samtools_stats_bwamem3 samtools_idxstats_bwamem3 multiqc_bwamem3; do
     assert_runs "$TMPDIR_TEST/bwamem3.txt" "$rule" "bwamem3 default branch does not run $rule"
 done
-if grep -qE 'picard_markduplicates_bwamem3_cohort_S1 +\[run:' "$TMPDIR_TEST/bwamem3.txt"; then
+if grep -qE 'picard_markduplicates_bwamem3_cohort_S1 +\[(run:|skip: optional inputs missing\])' "$TMPDIR_TEST/bwamem3.txt"; then
     fail "bwamem3 default branch runs Picard MarkDuplicates (dupblaster is the default)"
 fi
 # bwa-mem3 alignment command: --meth, fixed batch size, read group, plain index
@@ -552,25 +647,21 @@ grep -q '\[ "${OXO_CFG_TAPS}" = "true" \]' "$TMPDIR_TEST/b3taps-align.shell" \
     || fail "TAPS bwa-mem3 alignment does not use the true TAPS envvar"
 # Picard dedup path
 "$OXO" dry-run main.oxoflow --samples first:1 aligner=bwamem3 dedup_tool=picard > "$TMPDIR_TEST/b3picard.txt" 2>&1
-grep -qE 'bwamem3_align_sorted_cohort_S1 +\[run:' "$TMPDIR_TEST/b3picard.txt" \
-    || fail "dedup_tool = picard does not sort the bwa-mem3 alignment"
-grep -qE 'picard_markduplicates_bwamem3_cohort_S1 +\[run:' "$TMPDIR_TEST/b3picard.txt" \
-    || fail "dedup_tool = picard does not run Picard MarkDuplicates"
-if grep -qE 'dupblaster_cohort_S1 +\[run:' "$TMPDIR_TEST/b3picard.txt"; then
+assert_runs "$TMPDIR_TEST/b3picard.txt" bwamem3_align_sorted "dedup_tool = picard does not sort the bwa-mem3 alignment"
+assert_runs "$TMPDIR_TEST/b3picard.txt" picard_markduplicates_bwamem3 "dedup_tool = picard does not run Picard MarkDuplicates"
+if grep -qE 'dupblaster_cohort_S1 +\[(run:|skip: optional inputs missing\])' "$TMPDIR_TEST/b3picard.txt"; then
     fail "dedup_tool = picard still runs dupblaster"
 fi
 # skip_deduplication uses the sorted alignment downstream
 "$OXO" dry-run main.oxoflow --samples first:1 aligner=bwamem3 skip_deduplication=true > "$TMPDIR_TEST/b3nodedup.txt" 2>&1
-grep -qE 'bwamem3_align_sorted_cohort_S1 +\[run:' "$TMPDIR_TEST/b3nodedup.txt" \
-    || fail "skip_deduplication does not use the sorted bwa-mem3 alignment"
-if grep -qE 'mako_cohort_S1 +\[run:' "$TMPDIR_TEST/b3nodedup.txt"; then
+assert_runs "$TMPDIR_TEST/b3nodedup.txt" bwamem3_align_sorted "skip_deduplication does not use the sorted bwa-mem3 alignment"
+if grep -qE 'mako_cohort_S1 +\[(run:|skip: optional inputs missing\])' "$TMPDIR_TEST/b3nodedup.txt"; then
     fail "skip_deduplication still runs mako"
 fi
 # a prebuilt bwa-mem3 index selects the staging rule instead of the build
 "$OXO" dry-run main.oxoflow --samples first:1 aligner=bwamem3 bwamem3_index=prebuilt-index > "$TMPDIR_TEST/b3prebuilt.txt" 2>&1
-grep -qE 'bwamem3_untar +\[run:' "$TMPDIR_TEST/b3prebuilt.txt" \
-    || fail "bwamem3_index does not select the prebuilt-index rule"
-if grep -qE 'bwamem3_index +\[run:' "$TMPDIR_TEST/b3prebuilt.txt"; then
+assert_runs "$TMPDIR_TEST/b3prebuilt.txt" bwamem3_untar "bwamem3_index does not select the prebuilt-index rule"
+if grep -qE 'bwamem3_index +\[(run:|skip: optional inputs missing\])' "$TMPDIR_TEST/b3prebuilt.txt"; then
     fail "bwamem3_index still builds an index when one is supplied"
 fi
 
@@ -579,7 +670,7 @@ echo "==> Phase 2: Bismark 5-Base/TAPS mode"
 for rule in bwamem3_index bismark_align_5base bismark_deduplicate bismark_methylationextractor samtools_faidx; do
     assert_runs "$TMPDIR_TEST/bis5.txt" "$rule" "Bismark 5-Base/TAPS mode does not run $rule"
 done
-if grep -qE 'bismark_genomepreparation .*\[run:' "$TMPDIR_TEST/bis5.txt"; then
+if grep -qE 'bismark_genomepreparation .*\[(run:|skip: optional inputs missing\])' "$TMPDIR_TEST/bis5.txt"; then
     fail "Bismark 5-Base/TAPS mode still builds a Bismark index"
 fi
 make_variant .phase2-bis5.oxoflow aligner=bismark taps=true cytosine_report=true
@@ -600,9 +691,8 @@ grep -q -- '--five_base_baseq ${OXO_CFG_FIVE_BASE_BASEQ}' "$TMPDIR_TEST/bis5q-al
     && grep -qFx "export OXO_CFG_FIVE_BASE_BASEQ='20'" "$TMPDIR_TEST/bis5q-align.shell" \
     || fail "Illumina 5-Base mode does not pass --five_base_baseq from the config envvar"
 "$OXO" dry-run main.oxoflow --samples first:1 aligner=bismark taps=true cytosine_report=true > "$TMPDIR_TEST/bis5cyt.txt" 2>&1
-grep -qE 'bismark_coverage2cytosine_5base_cohort_S1 +\[run:' "$TMPDIR_TEST/bis5cyt.txt" \
-    || fail "5-Base/TAPS cytosine_report does not use the FASTA-genome coverage2cytosine"
-if grep -qE 'bismark_coverage2cytosine_cohort_S1 +\[run:' "$TMPDIR_TEST/bis5cyt.txt"; then
+assert_runs "$TMPDIR_TEST/bis5cyt.txt" bismark_coverage2cytosine_5base "5-Base/TAPS cytosine_report does not use the FASTA-genome coverage2cytosine"
+if grep -qE 'bismark_coverage2cytosine_cohort_S1 +\[(run:|skip: optional inputs missing\])' "$TMPDIR_TEST/bis5cyt.txt"; then
     fail "5-Base/TAPS cytosine_report still uses the Bismark-index rule"
 fi
 expanded_to bismark_coverage2cytosine_5base .phase2-bis5.oxoflow "$TMPDIR_TEST/bis5cyt.shell"
@@ -615,7 +705,7 @@ echo "==> Phase 2: rastair 2 license, calling options and trim overrides"
 for rule in rastair2_mbias_bwamem3 rastair2_call bcftools_stats rastair2_summary; do
     assert_runs "$TMPDIR_TEST/r2.txt" "$rule" "rastair2 branch does not run $rule"
 done
-if grep -qE 'rastair_call_bwamem3_cohort_S1 +\[run:' "$TMPDIR_TEST/r2.txt"; then
+if grep -qE 'rastair_call_bwamem3_cohort_S1 +\[(run:|skip: optional inputs missing\])' "$TMPDIR_TEST/r2.txt"; then
     fail "rastair2 branch still runs the rastair 0.8 caller"
 fi
 make_variant .phase2-r2.oxoflow aligner=bwamem3 taps=true taps_caller=rastair2 accept_rastair2_license=true
@@ -643,11 +733,10 @@ grep -q '\[ "${OXO_CFG_RASTAIR2_ALL_SITES}" = "true" \] && cpgs=""' "$TMPDIR_TES
     || fail "rastair2_all_sites does not drop --cpgs-only from the config envvar"
 # trim_OT/trim_OB replace the M-bias estimate for both callers
 "$OXO" dry-run main.oxoflow --samples first:1 aligner=bwamem3 taps=true taps_caller=rastair2 accept_rastair2_license=true trim_OT=0,0,10,0 trim_OB=0,0,3,0 > "$TMPDIR_TEST/r2trim.txt" 2>&1
-if grep -qE 'rastair2_mbias_bwamem3_cohort_S1 +\[run:' "$TMPDIR_TEST/r2trim.txt"; then
+if grep -qE 'rastair2_mbias_bwamem3_cohort_S1 +\[(run:|skip: optional inputs missing\])' "$TMPDIR_TEST/r2trim.txt"; then
     fail "trim_OT/trim_OB still run rastair2 mbias"
 fi
-grep -qE 'rastair2_call_cohort_S1 +\[run:' "$TMPDIR_TEST/r2trim.txt" \
-    || fail "trim_OT/trim_OB do not run rastair2 call"
+assert_runs "$TMPDIR_TEST/r2trim.txt" rastair2_call "trim_OT/trim_OB do not run rastair2 call"
 make_variant .phase2-r2trim.oxoflow aligner=bwamem3 taps=true taps_caller=rastair2 accept_rastair2_license=true trim_OT=0,0,10,0 trim_OB=0,0,3,0
 expanded_to rastair2_call .phase2-r2trim.oxoflow "$TMPDIR_TEST/r2trim.shell"
 grep -q 'trim_OT="${OXO_CFG_TRIM_OT}"; trim_OB="${OXO_CFG_TRIM_OB}"' "$TMPDIR_TEST/r2trim.shell" \
@@ -691,14 +780,13 @@ bin/select_mbias_cutoffs.sh S1 "$TMPDIR_TEST/mbias/reference.fa.fai" \
     || fail "mbias cutoffs selection without cutoffs did not write an empty file"
 # rastair 0.8 with explicit trims
 "$OXO" dry-run main.oxoflow --samples first:1 aligner=bwamem3 taps=true trim_OT=2,0,2,0 > "$TMPDIR_TEST/r8trim.txt" 2>&1
-if grep -qE 'rastair_mbias_bwamem3_cohort_S1 +\[run:' "$TMPDIR_TEST/r8trim.txt"; then
+if grep -qE 'rastair_mbias_bwamem3_cohort_S1 +\[(run:|skip: optional inputs missing\])' "$TMPDIR_TEST/r8trim.txt"; then
     fail "trim_OT still runs rastair 0.8 mbias"
 fi
-if grep -qE 'rastair_mbiasparser_cohort_S1 +\[run:' "$TMPDIR_TEST/r8trim.txt"; then
+if grep -qE 'rastair_mbiasparser_cohort_S1 +\[(run:|skip: optional inputs missing\])' "$TMPDIR_TEST/r8trim.txt"; then
     fail "trim_OT still runs the rastair 0.8 mbias parser"
 fi
-grep -qE 'rastair_call_bwamem3_cohort_S1 +\[run:' "$TMPDIR_TEST/r8trim.txt" \
-    || fail "trim_OT does not run the rastair 0.8 call"
+assert_runs "$TMPDIR_TEST/r8trim.txt" rastair_call_bwamem3 "trim_OT does not run the rastair 0.8 call"
 make_variant .phase2-r8trim.oxoflow aligner=bwamem3 taps=true trim_OT=2,0,2,0
 expanded_to rastair_call_bwamem3 .phase2-r8trim.oxoflow "$TMPDIR_TEST/r8trim.shell"
 grep -q 'trim_OT="${OXO_CFG_TRIM_OT}"; trim_OB="${OXO_CFG_TRIM_OB}"' "$TMPDIR_TEST/r8trim.shell" \
@@ -733,7 +821,7 @@ done
 for rule in bedtools_intersect_rastair2 picard_collecthsmetrics_bwamem3; do
     assert_runs "$TMPDIR_TEST/targettaps.txt" "$rule" "targeted TAPS branch does not run $rule"
 done
-if grep -qE 'widen_targets_cpg_cohort_S1 +\[run:' "$TMPDIR_TEST/targettaps.txt"; then
+if grep -qE 'widen_targets_cpg_cohort_S1 +\[(run:|skip: optional inputs missing\])' "$TMPDIR_TEST/targettaps.txt"; then
     fail "targeted TAPS still widens targets (rastair calls carry their strand)"
 fi
 make_variant .phase2-targettaps.oxoflow aligner=bwamem3 taps=true taps_caller=rastair2 accept_rastair2_license=true run_targeted_sequencing=true target_regions_file=test/fixtures/refs/targets.bed collecthsmetrics=true
@@ -869,7 +957,7 @@ grep -qF -- 'cmd+=(--read-structures "${structures[@]}")' "$TMPDIR_TEST/umi-extr
 for rule in umi_check fgumi_runall fgumi_dedup_bwamem3 fgumi_sort_bwamem3; do
     assert_runs "$TMPDIR_TEST/umi-b3.txt" "$rule" "the bwa-mem3 UMI route does not run $rule"
 done
-if grep -qE 'bwamem3_align_unsorted_cohort_S1 +\[run:' "$TMPDIR_TEST/umi-b3.txt"; then
+if grep -qE 'bwamem3_align_unsorted_cohort_S1 +\[(run:|skip: optional inputs missing\])' "$TMPDIR_TEST/umi-b3.txt"; then
     fail "the bwa-mem3 UMI route still runs the plain bwa-mem3 alignment"
 fi
 make_variant .phase3-umi-b3.oxoflow aligner=bwamem3 taps=true with_umi=true umi_read_structure='8M+T 8M+T'
@@ -884,7 +972,7 @@ grep -q -- '--stop-after sort' "$TMPDIR_TEST/umi-runall.shell" \
 "$OXO" dry-run main.oxoflow --samples first:1 aligner=bwamem3 with_umi=true skip_deduplication=true \
     > "$TMPDIR_TEST/umi-b3-nodedup.txt" 2>&1
 assert_runs "$TMPDIR_TEST/umi-b3-nodedup.txt" fgumi_sort_bwamem3_nodedup "skip_deduplication + UMI does not sort the runall BAM"
-if grep -qE 'fgumi_dedup_bwamem3_cohort_S1 +\[run:' "$TMPDIR_TEST/umi-b3-nodedup.txt"; then
+if grep -qE 'fgumi_dedup_bwamem3_cohort_S1 +\[(run:|skip: optional inputs missing\])' "$TMPDIR_TEST/umi-b3-nodedup.txt"; then
     fail "skip_deduplication + UMI still runs fgumi dedup"
 fi
 # UMI validation failures (umi_check runs per sample)
@@ -911,10 +999,10 @@ for rule in widen_targets_cpg_panels filter_bedgraph_panels filter_cov_panels pi
     target_panels_multiqc_config targeted_panels_methylation_summary; do
     assert_runs "$TMPDIR_TEST/panels.txt" "$rule" "the multi-panel branch does not run $rule"
 done
-if grep -qE 'widen_targets_cpg_cohort_S1 +\[run:' "$TMPDIR_TEST/panels.txt"; then
+if grep -qE 'widen_targets_cpg_cohort_S1 +\[(run:|skip: optional inputs missing\])' "$TMPDIR_TEST/panels.txt"; then
     fail "the multi-panel branch still runs the single-panel widen rule"
 fi
-if grep -qE 'picard_collecthsmetrics_cohort_S1 +\[run:' "$TMPDIR_TEST/panels.txt"; then
+if grep -qE 'picard_collecthsmetrics_cohort_S1 +\[(run:|skip: optional inputs missing\])' "$TMPDIR_TEST/panels.txt"; then
     fail "the multi-panel branch still runs the single-panel HsMetrics rule"
 fi
 make_variant .phase3-panels.oxoflow run_targeted_sequencing=true target_panels_manifest=test/fixtures/refs/panels.tsv collecthsmetrics=true run_methylation_summary=true
@@ -952,7 +1040,7 @@ guard_run panelnoflag 'requires run_targeted_sequencing' target_panels_manifest=
     > "$TMPDIR_TEST/panel-r2.txt" 2>&1
 assert_runs "$TMPDIR_TEST/panel-r2.txt" targeted_methylation_summary_rastair2 \
     "the single-panel rastair 2 targeted summary does not run"
-if grep -qE 'methylation_summary_cohort_S1 +\[run:' "$TMPDIR_TEST/panel-r2.txt"; then
+if grep -qE 'methylation_summary_cohort_S1 +\[(run:|skip: optional inputs missing\])' "$TMPDIR_TEST/panel-r2.txt"; then
     fail "the rastair 2 route still runs the genome-wide methylation summary"
 fi
 
@@ -963,7 +1051,7 @@ grep -q 'S1_1_val_1.fq.gz_unmapped_reads_1.fq.gz' "$TMPDIR_TEST/unmapped.txt" \
     || fail "the unmapped FASTQ 1 is not declared"
 grep -q 'S1_2_val_2.fq.gz_unmapped_reads_2.fq.gz' "$TMPDIR_TEST/unmapped.txt" \
     || fail "the unmapped FASTQ 2 is not declared"
-if grep -qE 'bismark_unmapped_cohort_S1 +\[run:' "$TMPDIR_TEST/default.txt"; then
+if grep -qE 'bismark_unmapped_cohort_S1 +\[(run:|skip: optional inputs missing\])' "$TMPDIR_TEST/default.txt"; then
     fail "the default run publishes unmapped FASTQs without --unmapped"
 fi
 
@@ -971,18 +1059,18 @@ echo "==> Phase 3: skip_deduplication/rrbs canonical staging"
 "$OXO" dry-run main.oxoflow --samples first:1 skip_deduplication=true > "$TMPDIR_TEST/skipdedup.txt" 2>&1
 assert_runs "$TMPDIR_TEST/skipdedup.txt" bismark_stage_skipdedup "skip_deduplication does not stage the Bismark alignment BAM"
 assert_runs "$TMPDIR_TEST/skipdedup.txt" bismark_methylationextractor "skip_deduplication leaves the extractor without its BAM"
-if grep -qE 'bismark_deduplicate_cohort_S1 +\[run:' "$TMPDIR_TEST/skipdedup.txt"; then
+if grep -qE 'bismark_deduplicate_cohort_S1 +\[(run:|skip: optional inputs missing\])' "$TMPDIR_TEST/skipdedup.txt"; then
     fail "skip_deduplication still runs deduplicate_bismark"
 fi
 "$OXO" dry-run main.oxoflow --samples first:1 aligner=bwameth rrbs=true > "$TMPDIR_TEST/rrbs-bwameth.txt" 2>&1
 assert_runs "$TMPDIR_TEST/rrbs-bwameth.txt" bwa_stage_skipdedup "rrbs does not stage the bwameth alignment BAM"
-if grep -qE 'picard_markduplicates_cohort_S1 +\[run:' "$TMPDIR_TEST/rrbs-bwameth.txt"; then
+if grep -qE 'picard_markduplicates_cohort_S1 +\[(run:|skip: optional inputs missing\])' "$TMPDIR_TEST/rrbs-bwameth.txt"; then
     fail "rrbs still runs Picard MarkDuplicates on bwameth"
 fi
 # with UMIs, rrbs keeps deduplication (upstream: the UMI makes the reads unique)
 "$OXO" dry-run main.oxoflow --samples first:1 rrbs=true with_umi=true umi_read_structure='8M+T 8M+T' > "$TMPDIR_TEST/rrbs-umi.txt" 2>&1
 assert_runs "$TMPDIR_TEST/rrbs-umi.txt" bismark_deduplicate "rrbs + UMI does not deduplicate with the barcode"
-if grep -qE 'bismark_stage_skipdedup_cohort_S1 +\[run:' "$TMPDIR_TEST/rrbs-umi.txt"; then
+if grep -qE 'bismark_stage_skipdedup_cohort_S1 +\[(run:|skip: optional inputs missing\])' "$TMPDIR_TEST/rrbs-umi.txt"; then
     fail "rrbs + UMI still stages the skipped-dedup BAM"
 fi
 
@@ -1044,7 +1132,9 @@ echo "==> single-end mode: engine metadata capability probe"
 # after the 0.16.0 release. Old engines render the placeholder literally in
 # the dry-run plan; the resolved engine bakes the metadata row in. The
 # single-end dry-run below needs the resolved engine, so skip it otherwise.
-"$OXO" dry-run test/fixtures/metaprobe/probe.oxoflow > "$TMPDIR_TEST/metaprobe.txt" 2>&1
+# Engine 0.38 exits 1 for a non-runnable plan; the probe only inspects whether
+# {meta.*} was resolved, and the branch below fails if the placeholder remains.
+"$OXO" dry-run test/fixtures/metaprobe/probe.oxoflow > "$TMPDIR_TEST/metaprobe.txt" 2>&1 || true
 if grep -q '{meta\.' "$TMPDIR_TEST/metaprobe.txt"; then
     echo "SKIP single-end test (engine does not resolve {meta.*}; needs oxo-flow >= 0.17.0)"
 else
@@ -1059,7 +1149,7 @@ else
     grep -qE "would (run|execute)" "$TMPDIR_TEST/sedry.txt"
     # the single-end chain runs for S3 ...
     for se_rule in trimgalore_se bismark_align_se bismark_deduplicate_se bismark_methylationextractor_se bismark_report_se; do
-        grep -qE "${se_rule}_cohort_S3 +\[run:" "$TMPDIR_TEST/sedry.txt"
+        assert_runs "$TMPDIR_TEST/sedry.txt" "$se_rule" "single-end chain does not run $se_rule"
     done
     # ... with the 5.0.0 raw + trimmed FastQC reports and JSON logs ...
     grep -q -- '--fastqc_raw --fastqc' "$TMPDIR_TEST/sedry.txt" \
@@ -1072,16 +1162,16 @@ else
     # when-false instances are pruned from the plan instead of being listed
     # with [skip: when condition false], so assert they never run.
     for pe_rule in fastqc trimgalore bismark_align bismark_deduplicate bismark_methylationextractor bismark_report; do
-        if grep -qE "${pe_rule}_cohort_S3 +\[run:" "$TMPDIR_TEST/sedry.txt"; then
+        if grep -qE "${pe_rule}_cohort_S3 +\[(run:|skip: optional inputs missing\])" "$TMPDIR_TEST/sedry.txt"; then
             echo "FAIL: ${pe_rule}_cohort_S3 should not run in single-end mode"; exit 1
         fi
     done
     # Single-end samples fail fast in Bismark's 5-Base/TAPS mode (upstream
     # validates this per sample); the error rule is selected for S3.
     "$OXO" dry-run .se-tmp.oxoflow --samples @test/fixtures/samples_se.tsv taps=true > "$TMPDIR_TEST/se5base.txt" 2>&1
-    grep -qE 'bismark_5base_se_error_cohort_S3 +\[run:' "$TMPDIR_TEST/se5base.txt" \
-        || fail "single-end + Bismark 5-Base/TAPS mode does not select the per-sample error rule"
-    if grep -qE 'bismark_align_5base_cohort_S3 +\[run:' "$TMPDIR_TEST/se5base.txt"; then
+    assert_runs "$TMPDIR_TEST/se5base.txt" bismark_5base_se_error \
+        "single-end + Bismark 5-Base/TAPS mode does not select the per-sample error rule"
+    if grep -qE 'bismark_align_5base_cohort_S3 +\[(run:|skip: optional inputs missing\])' "$TMPDIR_TEST/se5base.txt"; then
         fail "single-end sample still runs the paired-end Bismark 5-Base alignment"
     fi
 fi
@@ -1264,7 +1354,7 @@ for rule in bwa_stage_skipdedup methyldackel_extract methyldackel_mbias; do
     assert_runs "$TMPDIR_TEST/reg-h3-plan.txt" "$rule" \
         "UMI + skip_deduplication prunes $rule"
 done
-if grep -qE 'picard_markduplicates_cohort_S1 +\[run:' "$TMPDIR_TEST/reg-h3-plan.txt"; then
+if grep -qE 'picard_markduplicates_cohort_S1 +\[(run:|skip: optional inputs missing\])' "$TMPDIR_TEST/reg-h3-plan.txt"; then
     fail "UMI + skip_deduplication still runs Picard MarkDuplicates"
 fi
 expanded_instance bwa_stage_skipdedup bwa_stage_skipdedup_cohort_S1 \
@@ -1993,5 +2083,8 @@ echo "==> audit 2026-12 live-audit fixes (executed boundary-stub tests + static 
 
 echo "==> G4 audit 2026-12-20 fixes (executed branch tests + mutation checks + static sweep)"
 . test/g4_audit_fixes.sh
+
+echo "==> audit 2026-12-22: executed tests for plan-skipped optional-any branches"
+. test/audit_2026_12_22_optional_any.sh
 
 echo "PASS"
