@@ -4757,6 +4757,7 @@ args=""
 if [ "${OXO_CFG_ALL_CONTEXTS}" = "true" ]; then args="$args --CHG --CHH"; fi
 if [ "${OXO_CFG_IGNORE_FLAGS}" = "true" ]; then args="$args --ignoreFlags"; fi
 ( cd "$SCRATCH" && MethylDackel mbias $args "$ref_abs" "{sample}.markdup.sorted.bam" {sample} --txt > {sample}.mbias.txt )
+[ -s "$SCRATCH/{sample}.mbias.txt" ] || { echo "error: MethylDackel mbias wrote no output for sample {sample}" >&2; exit 1; }
 mv "$SCRATCH/{sample}.mbias.txt" "{output[0]}" || { echo "error: MethylDackel mbias wrote no output for sample {sample}" >&2; exit 1; }
 """
 
@@ -4981,6 +4982,7 @@ args=""
 if [ "${OXO_CFG_ALL_CONTEXTS}" = "true" ]; then args="$args --CHG --CHH"; fi
 if [ "${OXO_CFG_IGNORE_FLAGS}" = "true" ]; then args="$args --ignoreFlags"; fi
 ( cd "$SCRATCH" && MethylDackel mbias $args "$ref_abs" "{sample}.markdup.sorted.bam" {sample} --txt > {sample}.mbias.txt )
+[ -s "$SCRATCH/{sample}.mbias.txt" ] || { echo "error: MethylDackel mbias wrote no output for sample {sample}" >&2; exit 1; }
 mv "$SCRATCH/{sample}.mbias.txt" "{output[0]}" || { echo "error: MethylDackel mbias wrote no output for sample {sample}" >&2; exit 1; }
 """
 
