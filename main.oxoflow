@@ -1,5 +1,4 @@
-# oxo-flow port of nf-core/methylseq 5.0.0 (Phase 2: bwa-mem3, 5-Base/TAPS,
-# rastair2 and the 5.0.0 targeted filters).
+# oxo-flow port of nf-core/methylseq 5.0.0.
 #
 # Upstream: https://github.com/nf-core/methylseq @ 5.0.0
 #   (sha 46c8b0a474ec379d4bd6b20d7f496c7d32455cc5)
@@ -11,7 +10,7 @@
 # FastQC runs standalone only with skip_trimming (upstream 5.0.0: Trim Galore
 # writes the raw and trimmed FastQC reports in the default path).
 #
-# Phase 2 adds:
+# Supported branches beyond the default path:
 # - the bwa-mem3 0.18.0 aligner (`aligner = "bwamem3"`): a `--meth` index,
 #   `mem --meth` alignment, dupblaster 0.3.1 + mako 0.1.8 deduplication by
 #   default (`dedup_tool = ""`), or Picard MarkDuplicates
@@ -28,7 +27,7 @@
 #   targeted CpG-boundary widening/filtering (widen_targets_cpg +
 #   filter_bedgraph_targets/filter_cov_targets, `*.targeted.cov`) and
 #   targeted rastair/rastair2 calls (`*.targeted.bed`).
-# Phase 3 adds:
+# Additional coverage:
 # - riker 0.5.0 metrics on the final BAM of every aligner (`run_riker`),
 #   methurator 2.2.0 saturation estimates (`run_methurator`) and
 #   methylsieve 0.3.0 conversion/M-bias metrics on the rastair route
@@ -45,18 +44,16 @@
 #   rastair 0.8 single-end warning and the skip_deduplication/rrbs canonical
 #   staging fix.
 # Three upstream behaviours remain excluded and are recorded in the README
-# inventory/deviations and metadata.json: the upstream mouse test_taps
-# dataset, the riker PDF/RNA/BigWig extras, and the upstream methurator
-# error-ignore policy (the port's methurator rules fail loudly instead).
-# Live-audit hardening (2026-12-19, see README "Live-audit hardening"):
-# canonical panel/control label collision checks in config_guard; unmapped
-# staging/publication clears per-sample stale files and fails closed;
-# declared directory outputs are cleared before publishing; methylation_summary
-# selects PE/SE/route explicitly and fails closed; Bismark empty-context
-# placeholders are log-verified and gzip-checked; masked shell failures
-# (|| true, pipefail-less pipelines, redirected-failure files, MethyDackel
-# shared scratch, trimgalore skip_fastqc + with_umi) are fixed; declared
-# symlink outputs were verified accepted by oxo-flow v0.36.1 (CI pin).
+# ("Supported branches and upstream coverage" -> "Not ported") and
+# metadata.json: the upstream mouse test_taps dataset, the riker
+# PDF/RNA/BigWig extras, and the upstream methurator error-ignore policy
+# (the port's methurator rules fail loudly instead).
+# Implementation notes: config_guard validates panel/control label
+# collisions, path safety and invalid option combinations; every rule clears
+# its declared directory outputs, uses isolated per-sample scratch and fails
+# closed on tool/empty-output errors; declared symlink outputs are accepted
+# by oxo-flow v0.36.1 on the local CLI and Slurm (see README for the Web
+# symlink boundary).
 #
 # Fidelity notes:
 # - Commands mirror the upstream modules under the same param defaults
@@ -73,13 +70,13 @@
 # - All four 4.2.0-era aligners are ported: bismark (bowtie2, default),
 #   bismark_hisat, bwameth and bwamem, plus the TAPS (rastair 0.8),
 #   methyldackel, qualimap, preseq, targeted-sequencing (bedtools + picard)
-#   and prebuilt-index (untar/gunzip) branches. Phase 2 adds bwa-mem3,
-#   Bismark 5-Base/TAPS, rastair2 and the 5.0.0 targeted filters; Phase 3
-#   adds riker, methurator, methylsieve, the general methylation summary
-#   and spike-in controls, UMI/fgumi and multi-panel targeted sequencing
-#   (see README "Upstream 5.0.0 feature inventory"). Only the upstream
-#   mouse test_taps dataset and the riker PDF/RNA/BigWig extras remain
-#   excluded; they are not silently implied.
+#   and prebuilt-index (untar/gunzip) branches. Additional supported
+#   branches include bwa-mem3, Bismark 5-Base/TAPS, rastair2 and the 5.0.0
+#   targeted filters, plus riker, methurator, methylsieve, the general
+#   methylation summary and spike-in controls, UMI/fgumi and multi-panel
+#   targeted sequencing (see README "Supported branches and upstream
+#   coverage"). Only the upstream mouse test_taps dataset and the riker
+#   PDF/RNA/BigWig extras remain excluded; they are not silently implied.
 # - The Bismark index is always built from the reference FASTA unless
 #   config.bismark_index points at a prebuilt archive (upstream default when
 #   no --bismark_index is given). A gzipped reference FASTA is decompressed
@@ -401,7 +398,7 @@ collecthsmetrics = false
 # single-panel BED, exactly like the upstream single-panel invocation.
 target_regions_file = ""
 # Multi-panel targeted sequencing: a TSV manifest with a `panel<TAB>bed`
-# header and one row per panel (Phase 3 replaces upstream's comma-separated
+# header and one row per panel (replaces upstream's comma-separated
 # --target_regions_file list, whose variable length oxo-flow's static rule
 # outputs cannot express). Panel names are unique, use only letters, digits,
 # '.', '_' and '-', and become the per-panel file labels; each BED must exist
@@ -446,7 +443,7 @@ samples = ["S1", "S2"]
 # removed by the user. This rule always runs and reproduces upstream 5.0.0's
 # launch checks for the ported parameters: the removed slamseq key, the
 # 5.0.0 aligner/5-Base/dedup option combinations, the rastair 2 license
-# gate, the trim format, the panel manifest and the Phase 3 control/UMI
+# gate, the trim format, the panel manifest and the control/UMI
 # combinations. Options that upstream only warns about are warned about here
 # in the same way.
 [[rules]]
