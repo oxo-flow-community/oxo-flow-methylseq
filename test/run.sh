@@ -12,13 +12,30 @@ REPO_ROOT=$PWD
 # assertions on re-runs (CI-fresh clones are unaffected) — start every suite
 # from a clean slate, preserving any pre-existing user outputs first.
 source test/lib_preserve.sh
+TMPDIR_TEST=""
 cleanup_on_exit() {
     local rc=$?
-    rm -f .phase2-*.oxoflow .phase3-*.oxoflow .g4-*.oxoflow .se-tmp.oxoflow 2>/dev/null || true
-    if [ -n "${TMPDIR_TEST:-}" ]; then
-        rm -rf "$TMPDIR_TEST"
+    local restore_rc=0
+    local temp_rc=0
+    if ! rm -f .phase2-*.oxoflow .phase3-*.oxoflow .g4-*.oxoflow .se-tmp.oxoflow 2>/dev/null; then
+        echo "ERROR: test/run.sh cleanup could not remove temporary workflow copies" >&2
+        temp_rc=1
     fi
-    restore_outputs || true
+    if [ -n "${TMPDIR_TEST:-}" ]; then
+        if ! rm -rf -- "$TMPDIR_TEST"; then
+            echo "ERROR: test/run.sh cleanup could not remove temporary directory: $TMPDIR_TEST" >&2
+            temp_rc=1
+        fi
+    fi
+    restore_outputs || restore_rc=$?
+    if [ "$restore_rc" -ne 0 ]; then
+        echo "ERROR: test/run.sh cleanup could not restore all pre-existing outputs (restore rc=$restore_rc); backup retained" >&2
+        if [ "$rc" -eq 0 ]; then
+            rc="$restore_rc"
+        fi
+    elif [ "$temp_rc" -ne 0 ] && [ "$rc" -eq 0 ]; then
+        rc=1
+    fi
     exit "$rc"
 }
 trap cleanup_on_exit EXIT
@@ -26,7 +43,10 @@ preserve_outputs results .oxo-flow logs refs
 echo "==> Output preservation safety checks"
 bash test/preserve_outputs_test.sh
 rm -rf results .oxo-flow logs refs
-TMPDIR_TEST=$(mktemp -d "${TMPDIR:-/tmp}/oxo-methylseq-test.XXXXXX")
+if ! TMPDIR_TEST=$(mktemp -d "${TMPDIR:-/tmp}/oxo-methylseq-test.XXXXXX"); then
+    echo "ERROR: test/run.sh could not create a temporary test directory" >&2
+    exit 1
+fi
 
 fail() {
     echo "FAIL: $*" >&2
@@ -407,6 +427,9 @@ for entry in BWAMEM3_INDEX BWAMEM3_MEM DUPBLASTER MAKO RASTAIR2_MBIAS RASTAIR2_C
     RIKER_MULTI METHURATOR_GTESTIMATOR METHYLSIEVE FGUMI_RUNALL FGUMI_DEDUP METHYLATION_SUMMARY; do
     grep -q "^$entry:" main.oxoflow || fail "software-versions file has no $entry entry"
 done
+
+echo "==> README Markdown table guard"
+python3 test/check_markdown_tables.py README.md || fail "README Markdown tables are malformed"
 
 echo "==> dry-run with default config"
 # oxo-flow v0.11.0 prints the plan to stderr; capture both streams
