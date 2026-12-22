@@ -10,10 +10,23 @@ REPO_ROOT=$PWD
 # rule when its complete output set already exists on disk. results/ is
 # gitignored, so leftovers from a previous live run silently flip those
 # assertions on re-runs (CI-fresh clones are unaffected) — start every suite
-# from a clean slate.
+# from a clean slate, preserving any pre-existing user outputs first.
+source test/lib_preserve.sh
+cleanup_on_exit() {
+    local rc=$?
+    rm -f .phase2-*.oxoflow .phase3-*.oxoflow .g4-*.oxoflow .se-tmp.oxoflow 2>/dev/null || true
+    if [ -n "${TMPDIR_TEST:-}" ]; then
+        rm -rf "$TMPDIR_TEST"
+    fi
+    restore_outputs || true
+    exit "$rc"
+}
+trap cleanup_on_exit EXIT
+preserve_outputs results .oxo-flow logs refs
+echo "==> Output preservation safety checks"
+bash test/preserve_outputs_test.sh
 rm -rf results .oxo-flow logs refs
 TMPDIR_TEST=$(mktemp -d "${TMPDIR:-/tmp}/oxo-methylseq-test.XXXXXX")
-trap 'rm -rf "$TMPDIR_TEST"' EXIT
 
 fail() {
     echo "FAIL: $*" >&2
@@ -627,7 +640,7 @@ make_se_variant() {
         "$out" > "$out.tmp"
     mv "$out.tmp" "$out"
 }
-trap 'rm -f .phase2-*.oxoflow .phase3-*.oxoflow .g4-*.oxoflow .se-tmp.oxoflow; rm -rf "$TMPDIR_TEST"' EXIT
+trap cleanup_on_exit EXIT
 make_variant .phase2-b3.oxoflow aligner=bwamem3
 expanded_to bwamem3_align_unsorted .phase2-b3.oxoflow "$TMPDIR_TEST/b3-align.shell"
 grep -q 'meth="--meth"' "$TMPDIR_TEST/b3-align.shell" \
@@ -1146,7 +1159,7 @@ else
     sed -e 's|^# metadata_file = "metadata/samples.tsv"|metadata_file = "metadata/samples.tsv"|' \
         -e 's/^single_end_mode = false$/single_end_mode = true/' \
         main.oxoflow > .se-tmp.oxoflow
-    trap 'rm -f .phase2-*.oxoflow .phase3-*.oxoflow .g4-*.oxoflow .se-tmp.oxoflow; rm -rf "$TMPDIR_TEST"' EXIT
+    trap cleanup_on_exit EXIT
     "$OXO" dry-run .se-tmp.oxoflow --samples @test/fixtures/samples_se.tsv > "$TMPDIR_TEST/sedry.txt" 2>&1
     grep -qE "would (run|execute)" "$TMPDIR_TEST/sedry.txt"
     # the single-end chain runs for S3 ...

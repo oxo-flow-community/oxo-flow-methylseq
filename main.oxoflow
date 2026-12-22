@@ -1,5 +1,4 @@
-# oxo-flow port of nf-core/methylseq 5.0.0 (Phase 2: bwa-mem3, 5-Base/TAPS,
-# rastair2 and the 5.0.0 targeted filters).
+# oxo-flow port of nf-core/methylseq 5.0.0.
 #
 # Upstream: https://github.com/nf-core/methylseq @ 5.0.0
 #   (sha 46c8b0a474ec379d4bd6b20d7f496c7d32455cc5)
@@ -48,15 +47,12 @@
 # inventory/deviations and metadata.json: the upstream mouse test_taps
 # dataset, the riker PDF/RNA/BigWig extras, and the upstream methurator
 # error-ignore policy (the port's methurator rules fail loudly instead).
-# Live-audit hardening (2026-12-19, see README "Live-audit hardening"):
-# canonical panel/control label collision checks in config_guard; unmapped
-# staging/publication clears per-sample stale files and fails closed;
-# declared directory outputs are cleared before publishing; methylation_summary
-# selects PE/SE/route explicitly and fails closed; Bismark empty-context
-# placeholders are log-verified and gzip-checked; masked shell failures
-# (|| true, pipefail-less pipelines, redirected-failure files, MethyDackel
-# shared scratch, trimgalore skip_fastqc + with_umi) are fixed; declared
-# symlink outputs were verified accepted by oxo-flow v0.36.1 (CI pin).
+# Implementation notes: config_guard validates panel/control label
+# collisions, path safety and invalid option combinations; every rule clears
+# its declared directory outputs, uses isolated per-sample scratch and fails
+# closed on tool/empty-output errors; declared symlink outputs are accepted
+# by oxo-flow v0.36.1 on the local CLI and Slurm (see README for the Web
+# symlink boundary).
 #
 # Fidelity notes:
 # - Commands mirror the upstream modules under the same param defaults
