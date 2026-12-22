@@ -730,7 +730,7 @@ $panel_key"
         fail "target_panels_manifest '$manifest' has no panel rows."
     fi
 fi
-# ---------------------------------------------------------- Phase 3 branches
+# ---------------------------------------------- optional gated branches
 # methylsieve wraps the rastair TAPS/5-Base branch (upstream only calls it
 # inside isTaps()); reject the combination instead of silently ignoring it.
 if [ "${OXO_CFG_RUN_METHYLSIEVE}" = "true" ] && [ "$taps_route" != true ]; then
@@ -6921,7 +6921,7 @@ time_limit = "4h"
 conda = "envs/picard_targeted.lock.yml"
 
 # ---------------------------------------------------------------------------
-# 15. Phase 3 optional branches
+# 15. Optional gated branches
 # ---------------------------------------------------------------------------
 # 15a. riker multi (upstream: RIKER_MULTI, label process_medium). Runs once
 #      per final BAM on every aligner: alignment, base distribution, mean
@@ -9754,7 +9754,7 @@ if [ "${OXO_CFG_RUN_TARGETED_SEQUENCING}" = "true" ] && [ "${OXO_CFG_COLLECTHSME
         if [ -f "${OXO_CFG_OUT_DIR}/enrichment_metrics/$s.CollectHsMetrics.coverage_metrics" ]; then ln -sf "$out_dir_abs/enrichment_metrics/$s.CollectHsMetrics.coverage_metrics" "$WORK"/ || { echo "error: multiqc: could not stage an optional input into the staging directory" >&2; exit 1; }; fi
     done
 fi
-# ------------------------------------------------------- Phase 3 extras
+# --------------------------------------------------- optional-route extras
 # fgumi dedup custom content (UMI routes with duplicate marking)
 if [ "${OXO_CFG_WITH_UMI}" = "true" ] && [ "${OXO_CFG_SKIP_DEDUPLICATION}" != "true" ] && [ "${OXO_CFG_ALIGNER}" != "bismark" ] && [ "${OXO_CFG_ALIGNER}" != "bismark_hisat" ]; then
     {
@@ -10024,7 +10024,7 @@ if [ "${OXO_CFG_TAPS_CALLER}" = "rastair2" ] && { [ "${OXO_CFG_TAPS}" = "true" ]
         if [ -d "${OXO_CFG_OUT_DIR}/rastair2/summary/$s" ]; then ln -sf "$out_dir_abs/rastair2/summary/$s" "$WORK"/ || { echo "error: multiqc: could not stage an optional input into the staging directory" >&2; exit 1; }; fi
     done
 fi
-# ------------------------------------------------------- Phase 3 extras
+# --------------------------------------------------- optional-route extras
 # fgumi dedup custom content (UMI routes with duplicate marking)
 if [ "${OXO_CFG_WITH_UMI}" = "true" ] && [ "${OXO_CFG_SKIP_DEDUPLICATION}" != "true" ] && [ "${OXO_CFG_ALIGNER}" != "bismark" ] && [ "${OXO_CFG_ALIGNER}" != "bismark_hisat" ]; then
     {
@@ -10298,7 +10298,7 @@ if [ "${OXO_CFG_TAPS_CALLER}" = "rastair2" ]; then
         if [ -d "${OXO_CFG_OUT_DIR}/rastair2/summary/$s" ]; then ln -sf "$out_dir_abs/rastair2/summary/$s" "$WORK"/ || { echo "error: multiqc: could not stage an optional input into the staging directory" >&2; exit 1; }; fi
     done
 fi
-# ------------------------------------------------------- Phase 3 extras
+# --------------------------------------------------- optional-route extras
 # fgumi dedup custom content (UMI routes with duplicate marking)
 if [ "${OXO_CFG_WITH_UMI}" = "true" ] && [ "${OXO_CFG_SKIP_DEDUPLICATION}" != "true" ] && [ "${OXO_CFG_ALIGNER}" != "bismark" ] && [ "${OXO_CFG_ALIGNER}" != "bismark_hisat" ]; then
     {
@@ -10578,7 +10578,7 @@ if [ "${OXO_CFG_TAPS_CALLER}" = "rastair2" ]; then
         if [ -d "${OXO_CFG_OUT_DIR}/rastair2/summary/$s" ]; then ln -sf "$out_dir_abs/rastair2/summary/$s" "$WORK"/ || { echo "error: multiqc: could not stage an optional input into the staging directory" >&2; exit 1; }; fi
     done
 fi
-# ------------------------------------------------------- Phase 3 extras
+# --------------------------------------------------- optional-route extras
 # fgumi dedup custom content (UMI routes with duplicate marking)
 if [ "${OXO_CFG_WITH_UMI}" = "true" ] && [ "${OXO_CFG_SKIP_DEDUPLICATION}" != "true" ] && [ "${OXO_CFG_ALIGNER}" != "bismark" ] && [ "${OXO_CFG_ALIGNER}" != "bismark_hisat" ]; then
     {
