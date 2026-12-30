@@ -1852,10 +1852,10 @@ grep -q '^extractor ' "$SB/calls.log" \
     || fail "the paired-end control extractor did not run"
 
 echo "==> W40: private scratch isolation, derived QualiMap heap and unchanged strictness"
-make_variant .phase3-w40-bismark.oxoflow run_qualimap=true
-make_variant .phase3-w40-bwameth.oxoflow aligner=bwameth run_qualimap=true
+make_variant .phase3-w40-bismark.oxoflow run_qualimap=true run_preseq=true
+make_variant .phase3-w40-bwameth.oxoflow aligner=bwameth run_qualimap=true run_preseq=true
 make_variant .phase3-w40-bwamem.oxoflow aligner=bwamem run_qualimap=true
-make_variant .phase3-w40-bwamem3.oxoflow aligner=bwamem3 run_qualimap=true
+make_variant .phase3-w40-bwamem3.oxoflow aligner=bwamem3 run_qualimap=true run_preseq=true
 make_variant .phase3-w40-bwamem3-picard.oxoflow aligner=bwamem3 dedup_tool=picard
 make_variant .phase3-w40-umi-bwameth.oxoflow aligner=bwameth with_umi=true umi_read_structure='8M+T 8M+T'
 make_variant .phase3-w40-targeted-bismark.oxoflow run_targeted_sequencing=true \
@@ -1863,7 +1863,8 @@ make_variant .phase3-w40-targeted-bismark.oxoflow run_targeted_sequencing=true \
 make_variant .phase3-w40-panels-bismark.oxoflow run_targeted_sequencing=true \
     target_panels_manifest=test/fixtures/refs/panels.tsv collecthsmetrics=true run_methylation_summary=true
 make_variant .phase3-w40-rastair-bwameth.oxoflow aligner=bwameth taps=true \
-    run_targeted_sequencing=true target_regions_file=test/fixtures/refs/targets.bed
+    run_targeted_sequencing=true target_regions_file=test/fixtures/refs/targets.bed collecthsmetrics=true
+make_variant .phase3-w40-rastair-bwamem.oxoflow aligner=bwamem taps=true
 make_variant .phase3-w40-rastair2-bwameth.oxoflow aligner=bwameth taps=true taps_caller=rastair2 \
     accept_rastair2_license=true run_targeted_sequencing=true target_regions_file=test/fixtures/refs/targets.bed \
     run_methylation_summary=true
@@ -1885,13 +1886,16 @@ make_variant .phase3-audit-target-bismark.oxoflow run_targeted_sequencing=true \
     target_regions_file=test/fixtures/refs/targets.bed collecthsmetrics=true
 make_variant .phase3-audit-target-bwameth.oxoflow aligner=bwameth all_contexts=true \
     run_targeted_sequencing=true target_regions_file=test/fixtures/refs/targets.bed
+make_variant .phase3-audit-target-bwamem3.oxoflow aligner=bwamem3 \
+    run_targeted_sequencing=true target_regions_file=test/fixtures/refs/targets.bed \
+    collecthsmetrics=true
 for variant in bismark bwameth bwamem bwamem3 bwamem3-picard umi-bwameth targeted-bismark \
-               panels-bismark rastair-bwameth rastair2-bwameth rastair2-bwamem controls hisat; do
+               panels-bismark rastair-bwameth rastair-bwamem rastair2-bwameth rastair2-bwamem controls hisat; do
     "$OXO" debug ".phase3-w40-$variant.oxoflow" > "$TMPDIR_TEST/w40-$variant.debug" 2>&1 \
         || fail "debug failed for the W40 $variant branch variant"
 done
 for variant in comp se se-comp md-bwameth md-bwameth-all md-bwamem3 md-bwamem3-all \
-               target-bismark target-bwameth; do
+               target-bismark target-bwameth target-bwamem3; do
     "$OXO" debug ".phase3-audit-$variant.oxoflow" > "$TMPDIR_TEST/check-audit-$variant.debug" 2>&1 \
         || fail "debug failed for the audit $variant branch variant"
 done
@@ -1909,6 +1913,11 @@ SAMPLE = {
     "picard_markduplicates", "picard_markduplicates_bwamem", "dupblaster", "mako",
     "picard_markduplicates_bwamem3", "rastair2_mbias_bwameth", "rastair2_mbias_bwamem",
     "rastair2_mbias_bwamem3", "bismark_report", "bismark_report_se",
+    "preseq_lcextrap", "preseq_lcextrap_alt", "preseq_lcextrap_bwamem3",
+    "picard_addorreplacereadgroups", "picard_collecthsmetrics",
+    "picard_collecthsmetrics_alt", "picard_collecthsmetrics_bwamem3",
+    "rastair_mbias_bwameth", "rastair_mbias_bwamem", "rastair_call_bwameth",
+    "rastair_methylkit",
     "qualimap_bamqc", "qualimap_bamqc_alt", "qualimap_bamqc_bwamem3",
     "bedtools_intersect", "bedtools_intersect_bwameth", "bedtools_intersect_bwameth_chg",
     "bedtools_intersect_bwameth_chh", "filter_cov_targets",
@@ -1930,6 +1939,7 @@ SAMPLE = {
 SINGLE = {
     "bwamem3_index", "bwamem3_index_high_memory", "bismark_summary", "picard_bedtointervallist",
     "widen_targets_cpg", "widen_targets_cpg_panels",
+    "picard_createsequencedictionary", "multiqc_versions",
     "multiqc", "multiqc_bwameth", "multiqc_bwamem", "multiqc_bwamem3",
 }
 CONTIG = {"control_contigs_check"}
@@ -2124,5 +2134,8 @@ echo "==> G4 audit 2026-12-20 fixes (executed branch tests + mutation checks + s
 
 echo "==> audit 2026-12-22: executed tests for plan-skipped optional-any branches"
 . test/audit_2026_12_22_optional_any.sh
+
+echo "==> audit 2026-12-30: branch-coverage tests for preseq/multiqc/config flags/untested rules"
+. test/audit_2026_12_30_branch_coverage.sh
 
 echo "PASS"
