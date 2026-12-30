@@ -6996,9 +6996,13 @@ description = "Collect hybrid-selection metrics with Picard CollectHsMetrics (bw
 when = "config.run_targeted_sequencing && config.collecthsmetrics && config.target_panels_manifest == \"\" && config.aligner == \"bwamem3\""
 depends_on = ["samtools_faidx", "config_guard"]
 shell = """
-mkdir -p "${OXO_CFG_OUT_DIR}"/enrichment_metrics
+set -euo pipefail
+SCRATCH=$(mktemp -d "${TMPDIR:-/tmp}/picard_collecthsmetrics_bwamem3.{sample}.XXXXXX") || exit 1
+trap 'rm -rf "$SCRATCH"' EXIT
+mkdir -p "${OXO_CFG_OUT_DIR}"/enrichment_metrics || { echo "error: Picard CollectHsMetrics: could not create the output directory" >&2; exit 1; }
+rm -f "{output[0]}" || { echo "error: Picard CollectHsMetrics: could not clear the stale metrics for sample {sample}" >&2; exit 1; }
 bam="{input[0]}"
-[ ! -f "$bam" ] && bam="{input[1]}"
+if [ ! -f "$bam" ]; then bam="{input[1]}"; fi
 XMX=$(({effective_memory_mb} * 8 / 10))
 picard \\
     -Xmx${XMX}M \\
@@ -7008,8 +7012,9 @@ picard \\
     --BAIT_INTERVALS "{input[2]}" \\
     --TARGET_INTERVALS "{input[2]}" \\
     --INPUT "$bam" \\
-    --OUTPUT {sample}.CollectHsMetrics.coverage_metrics || { echo "error: Picard CollectHsMetrics failed for sample {sample}" >&2; exit 1; }
-mv {sample}.CollectHsMetrics.coverage_metrics "{output[0]}" || { echo "error: Picard CollectHsMetrics wrote no metrics for sample {sample}" >&2; exit 1; }
+    --OUTPUT "$SCRATCH/{sample}.CollectHsMetrics.coverage_metrics" || { echo "error: Picard CollectHsMetrics failed for sample {sample}" >&2; exit 1; }
+[ -s "$SCRATCH/{sample}.CollectHsMetrics.coverage_metrics" ] || { echo "error: Picard CollectHsMetrics wrote no metrics for sample {sample}" >&2; exit 1; }
+mv "$SCRATCH/{sample}.CollectHsMetrics.coverage_metrics" "{output[0]}" || { echo "error: Picard CollectHsMetrics wrote no metrics for sample {sample}" >&2; exit 1; }
 """
 
 [rules.resources]

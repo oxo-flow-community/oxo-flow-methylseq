@@ -67,6 +67,72 @@ open(dst, "w", encoding="utf-8").write("".join(parts))
 PY
 }
 
+# Picard -Xmx is derived from the engine's effective_memory_mb, which is
+# host-clamped. Derive the expected heap from the rendered shell instead of
+# assuming host RAM, and exercise deterministic low/high memory bounds.
+bc_assert_rendered_heap() {
+    local shell=$1 calls=$2 label=$3
+    python3 - "$shell" "$calls" "$label" <<'PY'
+import re
+import sys
+
+shell_name, calls_name, label = sys.argv[1:]
+shell = open(shell_name, encoding="utf-8").read()
+m = re.search(r'(?m)^XMX=\$\(\(\s*(\d+)\s*\*\s*8\s*/\s*10\s*\)\)\s*$', shell)
+assert m, f"{label}: rendered shell has no numeric effective-memory XMX formula"
+effective_mb = int(m.group(1))
+assert effective_mb > 0, (label, effective_mb)
+expected = effective_mb * 8 // 10
+lines = [line for line in open(calls_name, encoding="utf-8").read().splitlines()
+         if line.startswith("picard ")]
+assert len(lines) == 1, (label, lines)
+args = lines[0].split()[1:]
+assert args[0] == f"-Xmx{expected}M", (label, effective_mb, args[0], expected)
+PY
+}
+
+bc_rewrite_effective_memory_shell() {
+    local src=$1 dst=$2 effective_mb=$3
+    python3 - "$src" "$dst" "$effective_mb" <<'PY'
+import re
+import sys
+
+src, dst, effective_mb = sys.argv[1:]
+text = open(src, encoding="utf-8").read()
+new_text, count = re.subn(
+    r'(?m)^XMX=\$\(\(\s*\d+\s*\*\s*8\s*/\s*10\s*\)\)\s*$',
+    f'XMX=$(({effective_mb} * 8 / 10))',
+    text,
+    count=1,
+)
+assert count == 1, (src, count)
+open(dst, "w", encoding="utf-8").write(new_text)
+PY
+}
+
+bc_assert_picard_heap_bounds() {
+    local shell=$1 sb=$2 label=$3 numerator expected rewritten
+    for numerator in 4096 73728; do
+        expected=$((numerator * 8 / 10))
+        rewritten="$sb/heap-$numerator.sh"
+        bc_rewrite_effective_memory_shell "$shell" "$rewritten" "$numerator"
+        rm -f "$sb/calls.log"
+        bc_run_shell "$sb" "$rewritten" "$sb/heap-$numerator.log" STUB_TAG=77 \
+            || { sed -n '1,160p' "$sb/heap-$numerator.log" >&2; fail "$label heap bounds shell failed at ${numerator}MB"; }
+        python3 - "$sb/calls.log" "$expected" "$label" "$numerator" <<'PY'
+import sys
+calls_name, expected, label, numerator = sys.argv[1:]
+expected = int(expected)
+lines = [line for line in open(calls_name, encoding="utf-8").read().splitlines()
+         if line.startswith("picard ")]
+assert len(lines) == 1, (label, lines)
+args = lines[0].split()[1:]
+assert args[0] == f"-Xmx{expected}M", (label, numerator, args[0], expected)
+PY
+    done
+    bc_assert_scratch_clean "$sb" "$label heap bounds"
+}
+
 bc_write_preseq_stub() {
     make_stub "$1" <<'STUB'
 #!/usr/bin/env bash
@@ -250,6 +316,39 @@ bc_run_shell "$SB" "$TMPDIR_TEST/bc-preseq-alt-bwameth.sh" "$SB/rerun.log" STUB_
 awk -F '\t' '$1 == 901 && $2 == 400.25 { ok=1 } END { exit ok ? 0 : 1 }' \
     "$SB/results/bwameth/preseq/S1.lc_extrap.txt" \
     || fail "preseq_lcextrap_alt rerun did not replace the stale table"
+OUT="$SB/results/bwameth/preseq/S1.lc_extrap.txt"
+LOG="$SB/results/bwameth/preseq/log/S1.command.log"
+printf 'stale_lc\n' > "$OUT"
+printf 'stale_log\n' > "$LOG"
+if bc_run_shell "$SB" "$TMPDIR_TEST/bc-preseq-alt-bwameth.sh" "$SB/fail.log" STUB_FAIL=1; then
+    fail "preseq_lcextrap_alt accepted a failing preseq"
+fi
+grep -q 'preseq lc_extrap failed for sample S1' "$SB/fail.log" \
+    || fail "preseq_lcextrap_alt failure error lacks detail"
+[ ! -e "$OUT" ] && [ ! -e "$LOG" ] \
+    || fail "preseq_lcextrap_alt left stale or partial outputs after failure"
+bc_assert_scratch_clean "$SB" "preseq_lcextrap_alt failure"
+printf 'stale_lc\n' > "$OUT"
+printf 'stale_log\n' > "$LOG"
+if bc_run_shell "$SB" "$TMPDIR_TEST/bc-preseq-alt-bwameth.sh" "$SB/empty.log" STUB_EMPTY=1; then
+    fail "preseq_lcextrap_alt accepted an empty preseq table"
+fi
+grep -q 'preseq wrote no lc_extrap output for sample S1' "$SB/empty.log" \
+    || fail "preseq_lcextrap_alt empty-output error lacks detail"
+[ ! -e "$OUT" ] && [ ! -e "$LOG" ] \
+    || fail "preseq_lcextrap_alt published outputs after an empty preseq run"
+bc_assert_scratch_clean "$SB" "preseq_lcextrap_alt empty"
+bc_mutate_remove_stale_clear preseq_lcextrap_alt .phase3-bc-preseq-alt-bwameth.oxoflow \
+    .phase3-bc-mut-preseq-alt.oxoflow
+expanded_instance preseq_lcextrap_alt preseq_lcextrap_alt_cohort_S1 \
+    .phase3-bc-mut-preseq-alt.oxoflow "$TMPDIR_TEST/bc-mut-preseq-alt.sh"
+printf 'stale_lc\n' > "$OUT"
+printf 'stale_log\n' > "$LOG"
+if bc_run_shell "$SB" "$TMPDIR_TEST/bc-mut-preseq-alt.sh" "$SB/mut.log" STUB_FAIL=1; then
+    fail "preseq alt mutation unexpectedly succeeded"
+fi
+grep -qx 'stale_lc' "$OUT" && grep -qx 'stale_log' "$LOG" \
+    || fail "preseq alt mutation self-test did not expose the missing stale-output guard"
 
 make_variant .phase3-bc-preseq-b3.oxoflow run_preseq=true aligner=bwamem3
 expanded_instance preseq_lcextrap_bwamem3 preseq_lcextrap_bwamem3_cohort_S1 \
@@ -846,7 +945,7 @@ case " $* " in
     *" CreateSequenceDictionary "*)
         printf '@HD\tVN:1.6\n@SQ\tSN:chr1\tLN:1000\n' > "$out" ;;
     *" CollectHsMetrics "*)
-        printf 'BAIT_SET\tS1\nMEAN_TARGET_COVERAGE\t42.5\nTOTAL_READS\t123\n' > "$out" ;;
+        printf 'BAIT_SET\tS1\nMEAN_TARGET_COVERAGE\t42.5\nTOTAL_READS\t%s\n' "${STUB_TAG:-123}" > "$out" ;;
     *)
         echo "picard stub: unexpected command" >&2
         exit 1 ;;
@@ -871,13 +970,16 @@ printf 'stale\n' > "$OUT"
 rm -f "$SB/calls.log"
 bc_run_shell "$SB" "$TMPDIR_TEST/bc-picard-arg.sh" "$SB/run.log" \
     || { sed -n '1,160p' "$SB/run.log" >&2; fail "picard_addorreplacereadgroups shell failed"; }
+bc_assert_rendered_heap "$TMPDIR_TEST/bc-picard-arg.sh" "$SB/calls.log" \
+    "picard_addorreplacereadgroups"
 python3 - "$SB/calls.log" <<'PY'
 import sys
 lines = [line for line in open(sys.argv[1], encoding="utf-8").read().splitlines()
          if line.startswith("picard ")]
 assert len(lines) == 1, lines
 args = lines[0].split()[1:]
-assert args[0] == "-Xmx9830M" and args[1] == "AddOrReplaceReadGroups", args
+assert args[0].startswith("-Xmx") and args[0].endswith("M"), args
+assert args[1] == "AddOrReplaceReadGroups", args
 for flag, value in [("--RGID", "1"), ("--RGLB", "lib1"), ("--RGPL", "illumina"),
                     ("--RGPU", "unit1"), ("--RGSM", "sample1"),
                     ("--REFERENCE_SEQUENCE", "refs/FastaRef/reference.fa"),
@@ -915,6 +1017,8 @@ if bc_run_shell "$SB" "$TMPDIR_TEST/bc-mut-picard-arg.sh" "$SB/mut.log" STUB_FAI
 fi
 grep -qx 'stale' "$OUT" \
     || fail "picard_addorreplacereadgroups mutation self-test did not expose missing stale clear"
+bc_assert_picard_heap_bounds "$TMPDIR_TEST/bc-picard-arg.sh" "$SB" \
+    "picard_addorreplacereadgroups"
 
 make_variant .phase3-bc-picard-seqdict.oxoflow run_targeted_sequencing=true \
     collecthsmetrics=true target_regions_file=test/fixtures/refs/targets.bed
@@ -930,13 +1034,16 @@ printf 'stale\n' > "$OUT"
 rm -f "$SB/calls.log"
 bc_run_shell "$SB" "$TMPDIR_TEST/bc-picard-seqdict.sh" "$SB/run.log" \
     || { sed -n '1,160p' "$SB/run.log" >&2; fail "picard_createsequencedictionary shell failed"; }
+bc_assert_rendered_heap "$TMPDIR_TEST/bc-picard-seqdict.sh" "$SB/calls.log" \
+    "picard_createsequencedictionary"
 python3 - "$SB/calls.log" <<'PY'
 import sys
 lines = [line for line in open(sys.argv[1], encoding="utf-8").read().splitlines()
          if line.startswith("picard ")]
 assert len(lines) == 1, lines
 args = lines[0].split()[1:]
-assert args[0] == "-Xmx29491M" and args[1] == "CreateSequenceDictionary", args
+assert args[0].startswith("-Xmx") and args[0].endswith("M"), args
+assert args[1] == "CreateSequenceDictionary", args
 assert args[args.index("--REFERENCE") + 1] == "refs/FastaRef/reference.fa", args
 out = args[args.index("--OUTPUT") + 1]
 assert "/picard_createsequencedictionary." in out and out.endswith("/reference.dict"), out
@@ -971,8 +1078,10 @@ if bc_run_shell "$SB" "$TMPDIR_TEST/bc-mut-picard-seqdict.sh" "$SB/mut.log" STUB
 fi
 grep -qx 'stale' "$OUT" \
     || fail "picard_createsequencedictionary mutation self-test did not expose missing stale clear"
+bc_assert_picard_heap_bounds "$TMPDIR_TEST/bc-picard-seqdict.sh" "$SB" \
+    "picard_createsequencedictionary"
 
-echo "==> branch coverage: Picard CollectHsMetrics base and alt branches"
+echo "==> branch coverage: Picard CollectHsMetrics base, alt and bwamem3 branches"
 make_variant .phase3-bc-picard-hs.oxoflow run_targeted_sequencing=true \
     collecthsmetrics=true target_regions_file=test/fixtures/refs/targets.bed
 expanded_instance picard_collecthsmetrics picard_collecthsmetrics_cohort_S1 \
@@ -991,6 +1100,8 @@ printf 'stale\n' > "$OUT"
 rm -f "$SB/calls.log"
 bc_run_shell "$SB" "$TMPDIR_TEST/bc-picard-hs.sh" "$SB/run.log" \
     || { sed -n '1,160p' "$SB/run.log" >&2; fail "picard_collecthsmetrics shell failed"; }
+bc_assert_rendered_heap "$TMPDIR_TEST/bc-picard-hs.sh" "$SB/calls.log" \
+    "picard_collecthsmetrics"
 grep -q -- 'CollectHsMetrics --MINIMUM_MAPPING_QUALITY 20 --COVERAGE_CAP 1000 --NEAR_DISTANCE 500' \
     "$SB/calls.log" || fail "picard_collecthsmetrics lost the upstream metric parameters"
 grep -q -- '--REFERENCE_SEQUENCE refs/FastaRef/reference.fa --BAIT_INTERVALS results/enrichment_metrics/target_regions.intervallist --TARGET_INTERVALS results/enrichment_metrics/target_regions.intervallist' \
@@ -1005,6 +1116,8 @@ if bc_run_shell "$SB" "$TMPDIR_TEST/bc-picard-hs.sh" "$SB/fail.log" STUB_FAIL=1;
 fi
 [ ! -e "$OUT" ] || fail "picard_collecthsmetrics left stale metrics after failure"
 bc_assert_scratch_clean "$SB" "picard_collecthsmetrics"
+bc_assert_picard_heap_bounds "$TMPDIR_TEST/bc-picard-hs.sh" "$SB" \
+    "picard_collecthsmetrics"
 
 make_variant .phase3-bc-picard-hs-alt.oxoflow aligner=bwameth \
     run_targeted_sequencing=true collecthsmetrics=true \
@@ -1026,13 +1139,16 @@ printf 'stale\n' > "$OUT"
 rm -f "$SB/calls.log"
 bc_run_shell "$SB" "$TMPDIR_TEST/bc-picard-hs-alt.sh" "$SB/run.log" \
     || { sed -n '1,160p' "$SB/run.log" >&2; fail "picard_collecthsmetrics_alt shell failed"; }
+bc_assert_rendered_heap "$TMPDIR_TEST/bc-picard-hs-alt.sh" "$SB/calls.log" \
+    "picard_collecthsmetrics_alt"
 python3 - "$SB/calls.log" <<'PY'
 import sys
 lines = [line for line in open(sys.argv[1], encoding="utf-8").read().splitlines()
          if line.startswith("picard ")]
 assert len(lines) == 1, lines
 args = lines[0].split()[1:]
-assert args[0] == "-Xmx4915M" and args[1] == "CollectHsMetrics", args
+assert args[0].startswith("-Xmx") and args[0].endswith("M"), args
+assert args[1] == "CollectHsMetrics", args
 for flag, value in [("--MINIMUM_MAPPING_QUALITY", "20"), ("--COVERAGE_CAP", "1000"),
                     ("--NEAR_DISTANCE", "500"),
                     ("--REFERENCE_SEQUENCE", "refs/FastaRef/reference.fa"),
@@ -1080,6 +1196,92 @@ if bc_run_shell "$SB" "$TMPDIR_TEST/bc-mut-picard-hs-alt.sh" "$SB/mut.log" STUB_
 fi
 grep -qx 'stale' "$OUT" \
     || fail "picard_collecthsmetrics_alt mutation self-test did not expose missing stale clear"
+bc_assert_picard_heap_bounds "$TMPDIR_TEST/bc-picard-hs-alt.sh" "$SB" \
+    "picard_collecthsmetrics_alt"
+
+make_variant .phase3-bc-picard-hs-b3.oxoflow aligner=bwamem3 \
+    run_targeted_sequencing=true collecthsmetrics=true \
+    target_regions_file=test/fixtures/refs/targets.bed
+expanded_instance picard_collecthsmetrics_bwamem3 picard_collecthsmetrics_bwamem3_cohort_S1 \
+    .phase3-bc-picard-hs-b3.oxoflow "$TMPDIR_TEST/bc-picard-hs-b3.sh"
+SB="$TMPDIR_TEST/bc-picard-hs-b3-sb"
+mkdir -p "$SB/results/bwamem3/deduplicated" "$SB/results/bwamem3/alignments" \
+    "$SB/results/enrichment_metrics" "$SB/refs/FastaRef" "$SB/stubs" "$SB/tmp"
+printf 'BAM-DEDUP\n' > "$SB/results/bwamem3/deduplicated/S1.markdup.sorted.bam"
+printf 'BAM-ALIGN\n' > "$SB/results/bwamem3/alignments/S1.sorted.bam"
+printf 'chr1\t1\t100\t+\ttarget\n' > "$SB/results/enrichment_metrics/target_regions.intervallist"
+printf '>chr1\nACGT\n' > "$SB/refs/FastaRef/reference.fa"
+printf 'chr1\t4\t7\t8\t9\n' > "$SB/refs/FastaRef/reference.fa.fai"
+cp "$TMPDIR_TEST/bc-picard-stub" "$SB/stubs/picard"
+chmod +x "$SB/stubs/picard"
+OUT="$SB/results/enrichment_metrics/S1.CollectHsMetrics.coverage_metrics"
+printf 'stale\n' > "$OUT"
+rm -f "$SB/calls.log"
+bc_run_shell "$SB" "$TMPDIR_TEST/bc-picard-hs-b3.sh" "$SB/run.log" \
+    || { sed -n '1,160p' "$SB/run.log" >&2; fail "picard_collecthsmetrics_bwamem3 shell failed"; }
+bc_assert_rendered_heap "$TMPDIR_TEST/bc-picard-hs-b3.sh" "$SB/calls.log" \
+    "picard_collecthsmetrics_bwamem3"
+python3 - "$SB/calls.log" <<'PY'
+import sys
+lines = [line for line in open(sys.argv[1], encoding="utf-8").read().splitlines()
+         if line.startswith("picard ")]
+assert len(lines) == 1, lines
+args = lines[0].split()[1:]
+assert args[0].startswith("-Xmx") and args[0].endswith("M"), args
+assert args[1] == "CollectHsMetrics", args
+for flag, value in [("--MINIMUM_MAPPING_QUALITY", "20"), ("--COVERAGE_CAP", "1000"),
+                    ("--NEAR_DISTANCE", "500"),
+                    ("--REFERENCE_SEQUENCE", "refs/FastaRef/reference.fa"),
+                    ("--BAIT_INTERVALS", "results/enrichment_metrics/target_regions.intervallist"),
+                    ("--TARGET_INTERVALS", "results/enrichment_metrics/target_regions.intervallist"),
+                    ("--INPUT", "results/bwamem3/deduplicated/S1.markdup.sorted.bam")]:
+    assert args[args.index(flag) + 1] == value, (flag, args)
+out = args[args.index("--OUTPUT") + 1]
+assert "/picard_collecthsmetrics_bwamem3.S1." in out and out.endswith("/S1.CollectHsMetrics.coverage_metrics"), out
+PY
+grep -q '^MEAN_TARGET_COVERAGE	42.5$' "$OUT" && grep -q '^TOTAL_READS	123$' "$OUT" \
+    || fail "picard_collecthsmetrics_bwamem3 did not publish deterministic numeric metrics"
+printf 'stale\n' > "$OUT"
+bc_run_shell "$SB" "$TMPDIR_TEST/bc-picard-hs-b3.sh" "$SB/rerun.log" STUB_TAG=124 \
+    || { sed -n '1,160p' "$SB/rerun.log" >&2; fail "picard_collecthsmetrics_bwamem3 rerun failed"; }
+grep -q '^TOTAL_READS	124$' "$OUT" && ! grep -q stale "$OUT" \
+    || fail "picard_collecthsmetrics_bwamem3 rerun did not replace the stale metrics"
+rm -f "$SB/results/bwamem3/deduplicated/S1.markdup.sorted.bam" "$SB/calls.log"
+printf 'stale\n' > "$OUT"
+bc_run_shell "$SB" "$TMPDIR_TEST/bc-picard-hs-b3.sh" "$SB/fallback.log" STUB_TAG=125 \
+    || { sed -n '1,160p' "$SB/fallback.log" >&2; fail "picard_collecthsmetrics_bwamem3 fallback failed"; }
+grep -q -- '--INPUT results/bwamem3/alignments/S1.sorted.bam' "$SB/calls.log" \
+    || fail "picard_collecthsmetrics_bwamem3 did not fall back to the bwamem3 alignment BAM"
+grep -q '^TOTAL_READS	125$' "$OUT" \
+    || fail "picard_collecthsmetrics_bwamem3 fallback did not publish metrics"
+printf 'stale\n' > "$OUT"
+if bc_run_shell "$SB" "$TMPDIR_TEST/bc-picard-hs-b3.sh" "$SB/fail.log" STUB_FAIL=1; then
+    fail "picard_collecthsmetrics_bwamem3 accepted a failing Picard"
+fi
+grep -q 'Picard CollectHsMetrics failed for sample S1' "$SB/fail.log" \
+    || fail "picard_collecthsmetrics_bwamem3 failure lacks detail"
+[ ! -e "$OUT" ] || fail "picard_collecthsmetrics_bwamem3 left stale metrics after failure"
+printf 'stale\n' > "$OUT"
+if bc_run_shell "$SB" "$TMPDIR_TEST/bc-picard-hs-b3.sh" "$SB/empty.log" STUB_EMPTY=1; then
+    fail "picard_collecthsmetrics_bwamem3 accepted an empty metrics file"
+fi
+grep -q 'Picard CollectHsMetrics wrote no metrics for sample S1' "$SB/empty.log" \
+    || fail "picard_collecthsmetrics_bwamem3 empty-output error lacks detail"
+[ ! -e "$OUT" ] || fail "picard_collecthsmetrics_bwamem3 published an empty metrics file"
+bc_assert_scratch_clean "$SB" "picard_collecthsmetrics_bwamem3"
+
+bc_mutate_remove_stale_clear picard_collecthsmetrics_bwamem3 .phase3-bc-picard-hs-b3.oxoflow \
+    .phase3-bc-mut-picard-hs-b3.oxoflow
+expanded_instance picard_collecthsmetrics_bwamem3 picard_collecthsmetrics_bwamem3_cohort_S1 \
+    .phase3-bc-mut-picard-hs-b3.oxoflow "$TMPDIR_TEST/bc-mut-picard-hs-b3.sh"
+printf 'stale\n' > "$OUT"
+if bc_run_shell "$SB" "$TMPDIR_TEST/bc-mut-picard-hs-b3.sh" "$SB/mut.log" STUB_FAIL=1; then
+    fail "picard_collecthsmetrics_bwamem3 mutation unexpectedly succeeded"
+fi
+grep -qx 'stale' "$OUT" \
+    || fail "picard_collecthsmetrics_bwamem3 mutation self-test did not expose missing stale clear"
+bc_assert_picard_heap_bounds "$TMPDIR_TEST/bc-picard-hs-b3.sh" "$SB" \
+    "picard_collecthsmetrics_bwamem3"
 
 echo "==> branch coverage: rastair mbias/call/methylkit bwameth/bwamem branches"
 bc_write_rastair_stub() {
@@ -1434,8 +1636,9 @@ for block in re.split(r"(?=\[\[rules\]\])", text)[1:]:
 sample_rules = [
     "preseq_lcextrap", "preseq_lcextrap_alt", "preseq_lcextrap_bwamem3",
     "picard_addorreplacereadgroups", "picard_collecthsmetrics",
-    "picard_collecthsmetrics_alt", "rastair_mbias_bwameth",
-    "rastair_mbias_bwamem", "rastair_call_bwameth", "rastair_methylkit",
+    "picard_collecthsmetrics_alt", "picard_collecthsmetrics_bwamem3",
+    "rastair_mbias_bwameth", "rastair_mbias_bwamem", "rastair_call_bwameth",
+    "rastair_methylkit",
 ]
 single_rules = ["picard_createsequencedictionary", "multiqc_versions"]
 for name in sample_rules + single_rules:
@@ -1463,10 +1666,18 @@ for name in [
     assert "samtools index failed for sample {sample}" in shell, f"{name}: missing failure message"
 
 # option-assembly / scientific command pins retained in the hardened shells
-assert '--MINIMUM_MAPPING_QUALITY 20 --COVERAGE_CAP 1000 --NEAR_DISTANCE 500' in rules["picard_collecthsmetrics"]
-assert '--MINIMUM_MAPPING_QUALITY 20 --COVERAGE_CAP 1000 --NEAR_DISTANCE 500' in rules["picard_collecthsmetrics_alt"]
-assert '--TARGET_INTERVALS' in rules["picard_collecthsmetrics"]
-assert '--TARGET_INTERVALS' in rules["picard_collecthsmetrics_alt"]
+for name in [
+    "picard_addorreplacereadgroups", "picard_createsequencedictionary",
+    "picard_collecthsmetrics", "picard_collecthsmetrics_alt",
+    "picard_collecthsmetrics_bwamem3",
+]:
+    assert 'XMX=$(({effective_memory_mb} * 8 / 10))' in rules[name], f"{name}: missing effective-memory heap wiring"
+    assert '-Xmx${XMX}M' in rules[name], f"{name}: missing derived -Xmx flag"
+for name in ("picard_collecthsmetrics", "picard_collecthsmetrics_alt",
+             "picard_collecthsmetrics_bwamem3"):
+    assert '--MINIMUM_MAPPING_QUALITY 20 --COVERAGE_CAP 1000 --NEAR_DISTANCE 500' in rules[name], name
+    assert '--TARGET_INTERVALS' in rules[name], name
+assert 'if [ ! -f "$bam" ]; then bam="{input[1]}"; fi' in rules["picard_collecthsmetrics_bwamem3"]
 assert 'if [ "{meta.endedness}" = "SE" ]; then pe=""; fi' in rules["preseq_lcextrap"]
 assert 'if [ "{meta.endedness}" = "SE" ]; then pe=""; fi' in rules["preseq_lcextrap_alt"]
 assert 'if [ "{meta.endedness}" = "SE" ]; then pe=""; fi' in rules["preseq_lcextrap_bwamem3"]

@@ -1886,13 +1886,16 @@ make_variant .phase3-audit-target-bismark.oxoflow run_targeted_sequencing=true \
     target_regions_file=test/fixtures/refs/targets.bed collecthsmetrics=true
 make_variant .phase3-audit-target-bwameth.oxoflow aligner=bwameth all_contexts=true \
     run_targeted_sequencing=true target_regions_file=test/fixtures/refs/targets.bed
+make_variant .phase3-audit-target-bwamem3.oxoflow aligner=bwamem3 \
+    run_targeted_sequencing=true target_regions_file=test/fixtures/refs/targets.bed \
+    collecthsmetrics=true
 for variant in bismark bwameth bwamem bwamem3 bwamem3-picard umi-bwameth targeted-bismark \
                panels-bismark rastair-bwameth rastair-bwamem rastair2-bwameth rastair2-bwamem controls hisat; do
     "$OXO" debug ".phase3-w40-$variant.oxoflow" > "$TMPDIR_TEST/w40-$variant.debug" 2>&1 \
         || fail "debug failed for the W40 $variant branch variant"
 done
 for variant in comp se se-comp md-bwameth md-bwameth-all md-bwamem3 md-bwamem3-all \
-               target-bismark target-bwameth; do
+               target-bismark target-bwameth target-bwamem3; do
     "$OXO" debug ".phase3-audit-$variant.oxoflow" > "$TMPDIR_TEST/check-audit-$variant.debug" 2>&1 \
         || fail "debug failed for the audit $variant branch variant"
 done
@@ -1912,7 +1915,7 @@ SAMPLE = {
     "rastair2_mbias_bwamem3", "bismark_report", "bismark_report_se",
     "preseq_lcextrap", "preseq_lcextrap_alt", "preseq_lcextrap_bwamem3",
     "picard_addorreplacereadgroups", "picard_collecthsmetrics",
-    "picard_collecthsmetrics_alt",
+    "picard_collecthsmetrics_alt", "picard_collecthsmetrics_bwamem3",
     "rastair_mbias_bwameth", "rastair_mbias_bwamem", "rastair_call_bwameth",
     "rastair_methylkit",
     "qualimap_bamqc", "qualimap_bamqc_alt", "qualimap_bamqc_bwamem3",

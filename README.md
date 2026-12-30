@@ -598,19 +598,24 @@ covers the gated/optional branches that were absent from the earlier tests:
   `samtools_index_deduplicated`, `samtools_index_deduplicated_bwamem`,
   `samtools_index_deduplicated_bwamem3`; `picard_addorreplacereadgroups`,
   `picard_createsequencedictionary`, `picard_collecthsmetrics`,
-  `picard_collecthsmetrics_alt`; `rastair_mbias_bwameth`,
-  `rastair_mbias_bwamem`, `rastair_call_bwameth`, `rastair_methylkit`;
-  and `multiqc_versions`. The tests assert command/option assembly,
-  numeric/content output, failure and stale/rerun behavior, and scratch
-  cleanup. Static guards and mutation checks verify the fail-closed stale
+  `picard_collecthsmetrics_alt`, `picard_collecthsmetrics_bwamem3`;
+  `rastair_mbias_bwameth`, `rastair_mbias_bwamem`, `rastair_call_bwameth`,
+  `rastair_methylkit`; and `multiqc_versions`. The tests assert
+  command/option assembly, numeric/content output, failure and stale/rerun
+  behavior, and scratch cleanup. Picard heap assertions derive the expected
+  `-Xmx` from the rendered `effective_memory_mb` value and exercise
+  deterministic low/high effective-memory bounds, rather than assuming host
+  RAM. Static guards and mutation checks verify the fail-closed stale
   clearing in the hardened shells.
 - **Remaining gaps:** these are stub-executed branch tests, not live cluster
   runs; the stubs validate control flow, upstream command/options and
-  parsing but not real tool runtime. CI runs the suite on oxo-flow v0.36.1,
-  while this audit was additionally validated on oxo-flow 0.38.1 (where a
-  pre-existing G4 mutation self-test fails on the untouched base as well;
-  the branch-coverage section passes when run independently of that G4
-  section). No full-size reference or byte-identical upstream container
+  parsing but not real tool runtime. CI runs the suite on oxo-flow v0.36.1
+  on a 16G runner; this audit was additionally validated on oxo-flow 0.38.1
+  (where a pre-existing G4 mutation self-test fails on the untouched base as
+  well; the branch-coverage section passes when run independently of that G4
+  section). Earlier CI runs of this branch failed because its Picard tests
+  assumed host RAM; the heap wiring now derives from rendered effective
+  memory. No full-size reference or byte-identical upstream container
   comparison is claimed.
 
 ## Fidelity
