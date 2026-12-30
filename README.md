@@ -40,14 +40,18 @@ exclusions listed under
 
 **Supported runners and verification scope.** The workflow runs on the
 oxo-flow local CLI and Slurm; the CI acceptance suite is pinned to
-oxo-flow **v0.36.1**. The default paired-end Bismark path and the major
-optional branches were live-exercised on tiny bundled/synthetic fixtures with
-engine-managed conda environments (oxo-flow 0.35.0), and branch behavior is
-additionally covered by dry-run flips and deterministic boundary-stub tests
-(executed with numeric assertions and failure/rerun injection). No
-full-size reference or byte-identical comparison against upstream container
-runs is claimed. The Web runner has a symlink-staging boundary — see
-[Known limitations](#known-limitations).
+oxo-flow **v0.36.1**. The default paired-end Bismark path passes live cluster
+runs on tiny bundled/synthetic fixtures with engine-managed conda
+environments; branch behavior for gated and optional paths is covered by
+dry-run plan flips and deterministic boundary-stub tests executed with
+numeric assertions and failure/rerun injection. The 2026-12-30
+branch-coverage audit extended the executed
+stub matrix to the gated preseq rules, `skip_multiqc`, trimming/config flags,
+the `samtools_index*` family, Picard, RASTAir and `multiqc_versions` rules;
+these branch tests validate rendered shells and option assembly, not live
+cluster tool execution. No full-size reference or byte-identical comparison
+against upstream container runs is claimed. The Web runner has a
+symlink-staging boundary — see [Known limitations](#known-limitations).
 
 ## Installation
 
@@ -568,6 +572,47 @@ What it covers:
   negative gate assertions still reject it, and those rule shells are
   executed separately with deterministic stubs.
 
+### Branch-coverage verification (2026-12-30 audit)
+
+`test/audit_2026_12_30_branch_coverage.sh` is sourced by `test/run.sh` and
+covers the gated/optional branches that were absent from the earlier tests:
+
+- **Plan/gate matrices (dry-run):** `run_preseq=true` selects
+  `preseq_lcextrap` (Bismark/HISAT2), `preseq_lcextrap_alt` (bwameth/bwamem)
+  or `preseq_lcextrap_bwamem3` (bwamem3) and gates the other two off;
+  `run_preseq=false` gates all three off. `skip_multiqc=true` gates all four
+  aligner MultiQC rules off while keeping `multiqc_versions`;
+  `skip_multiqc=false` schedules the aligner's MultiQC rule.
+  `config_guard` preset incompatibilities are checked for both Bismark and
+  bwamem3 routes.
+- **Executed rendered shells with deterministic stubs:** preseq PE/SE and
+  bwamem3 deduplicated/fallback paths (numeric `lc_extrap` parsing, stderr
+  command logs, failure/empty-output injection, stale/rerun clearing); Trim
+  Galore option assembly for `pbat`, `single_cell`, `accel`, `em_seq`,
+  `zymo`, `rrbs`/`non_directional`, `skip_trimming_presets` and explicit
+  clipping; Bismark aligner options; Bismark extractor
+  `no_overlap`/`skip_trimming_presets`; MethylDackel
+  `merge_context`/`ignore_flags`; dupblaster
+  `dupblaster_sequencing_duplicates`; `bwameth_index` `use_mem2`;
+  `samtools_index`, `samtools_index_alignment`,
+  `samtools_index_deduplicated`, `samtools_index_deduplicated_bwamem`,
+  `samtools_index_deduplicated_bwamem3`; `picard_addorreplacereadgroups`,
+  `picard_createsequencedictionary`, `picard_collecthsmetrics`,
+  `picard_collecthsmetrics_alt`; `rastair_mbias_bwameth`,
+  `rastair_mbias_bwamem`, `rastair_call_bwameth`, `rastair_methylkit`;
+  and `multiqc_versions`. The tests assert command/option assembly,
+  numeric/content output, failure and stale/rerun behavior, and scratch
+  cleanup. Static guards and mutation checks verify the fail-closed stale
+  clearing in the hardened shells.
+- **Remaining gaps:** these are stub-executed branch tests, not live cluster
+  runs; the stubs validate control flow, upstream command/options and
+  parsing but not real tool runtime. CI runs the suite on oxo-flow v0.36.1,
+  while this audit was additionally validated on oxo-flow 0.38.1 (where a
+  pre-existing G4 mutation self-test fails on the untouched base as well;
+  the branch-coverage section passes when run independently of that G4
+  section). No full-size reference or byte-identical upstream container
+  comparison is claimed.
+
 ## Fidelity
 
 | Upstream process/rule | oxo-flow rule | Tool (version) | Notes |
@@ -614,7 +659,7 @@ What it covers:
 | RASTAIR2_SUMMARY | `rastair2_summary` | gawk 5.3.1, gzip 1.15 | upstream `methylation_summary.sh -f rastair2 -n rastair2`; General Statistics, CpG distribution and per-contig MultiQC custom content |
 | RASTAIR_METHYLKIT | `rastair_methylkit` | rastair 0.8.2 | `rastair_call_to_methylkit.sh \| gzip` |
 | QUALIMAP_BAMQC | `qualimap_bamqc` / `qualimap_bamqc_alt` | qualimap 2.3 | `-p non-strand-specific`, `--gff` with `bamqc_regions_file`, per-sample `_JAVA_OPTIONS` tmpdir, `--java-mem-size` = 0.8 x effective memory (36G -> 29491M, same as before); `--collect-overlap-pairs` only for paired-end samples |
-| PRESEQ_LCEXTRAP | `preseq_lcextrap` / `preseq_lcextrap_alt` | preseq 3.2.0 | `-verbose -bam`, `-pe` only for paired-end samples; the `*.command.log` is preseq's own stderr. Upstream 5.0.0 now runs preseq on the pre-deduplication Bismark BAM; the port still uses the final (deduplicated) BAM (documented deviation below) |
+| PRESEQ_LCEXTRAP | `preseq_lcextrap` / `preseq_lcextrap_alt` / `preseq_lcextrap_bwamem3` | preseq 3.2.0 | `-verbose -bam`, `-pe` only for paired-end samples (Bismark/HISAT2, bwameth/bwamem, and bwamem3 with deduplicated-BAM fallback); the `*.command.log` is preseq's own stderr. Upstream 5.0.0 now runs preseq on the pre-deduplication Bismark BAM; the port still uses the final (deduplicated) BAM (documented deviation below) |
 | PICARD_CREATESEQUENCEDICTIONARY | `picard_createsequencedictionary` | picard 3.4.0 | runs only when `collecthsmetrics` is requested, like upstream; targeted env |
 | PICARD_BEDTOINTERVALLIST | `picard_bedtointervallist` | picard 3.4.0 | output named `target_regions.intervallist` (fixed name; see deviations); targeted env |
 | WIDEN_TARGETS_CPG | `widen_targets_cpg` | bedtools 2.31.1, gawk 5.3.1 | vendored upstream `widen_targets_cpg.sh`: widens target edges that cut a CpG, reports skipped/clipped targets |

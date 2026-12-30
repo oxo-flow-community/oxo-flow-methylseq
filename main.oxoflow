@@ -3347,10 +3347,17 @@ depends_on = ["config_guard"]
 shell = """
 # samtools index writes the .bai next to the BAM — which IS the declared
 # output path (a cwd-based mv for it was wrong: live 'cannot stat')
-samtools \\
+set -euo pipefail
+rm -f "{output[0]}" || { echo "error: samtools index: could not clear the stale index for sample {sample}" >&2; exit 1; }
+if ! samtools \\
     index \\
     -@ {threads} \\
-    "{input[0]}"
+    "{input[0]}"; then
+    rm -f "{output[0]}"
+    echo "error: samtools index failed for sample {sample}" >&2
+    exit 1
+fi
+[ -s "{output[0]}" ] || { rm -f "{output[0]}"; echo "error: samtools index wrote no index for sample {sample}" >&2; exit 1; }
 """
 
 [rules.resources]
@@ -3371,10 +3378,17 @@ description = "Index the sorted bwameth/bwamem alignment BAM with samtools"
 when = "(config.aligner == \"bwameth\" || config.aligner == \"bwamem\") && !(config.with_umi && !config.skip_deduplication)"
 depends_on = ["config_guard"]
 shell = """
-samtools \\
+set -euo pipefail
+rm -f "{output[0]}" || { echo "error: samtools index: could not clear the stale index for sample {sample}" >&2; exit 1; }
+if ! samtools \\
     index \\
     -@ {threads} \\
-    "{input[0]}"
+    "{input[0]}"; then
+    rm -f "{output[0]}"
+    echo "error: samtools index failed for sample {sample}" >&2
+    exit 1
+fi
+[ -s "{output[0]}" ] || { rm -f "{output[0]}"; echo "error: samtools index wrote no index for sample {sample}" >&2; exit 1; }
 """
 
 [rules.resources]
@@ -3857,10 +3871,17 @@ description = "Index the deduplicated bwameth BAM with samtools"
 when = "config.aligner == \"bwameth\" && !config.skip_deduplication && !config.rrbs && !config.with_umi"
 depends_on = ["config_guard"]
 shell = """
-samtools \\
+set -euo pipefail
+rm -f "{output[0]}" || { echo "error: samtools index: could not clear the stale index for sample {sample}" >&2; exit 1; }
+if ! samtools \\
     index \\
     -@ {threads} \\
-    "{input[0]}"
+    "{input[0]}"; then
+    rm -f "{output[0]}"
+    echo "error: samtools index failed for sample {sample}" >&2
+    exit 1
+fi
+[ -s "{output[0]}" ] || { rm -f "{output[0]}"; echo "error: samtools index wrote no index for sample {sample}" >&2; exit 1; }
 """
 
 [rules.resources]
@@ -3886,6 +3907,11 @@ description = "Add read groups to the bwamem alignments with Picard AddOrReplace
 when = "config.aligner == \"bwamem\" && !config.skip_deduplication && !config.rrbs && !config.with_umi"
 depends_on = ["samtools_faidx", "config_guard"]
 shell = """
+set -euo pipefail
+SCRATCH=$(mktemp -d "${TMPDIR:-/tmp}/picard_addorreplacereadgroups.{sample}.XXXXXX") || exit 1
+trap 'rm -rf "$SCRATCH"' EXIT
+rm -f "{output[0]}" || { echo "error: Picard AddOrReplaceReadGroups: could not clear the stale BAM for sample {sample}" >&2; exit 1; }
+mkdir -p "$(dirname "{output[0]}")" || { echo "error: Picard AddOrReplaceReadGroups: could not create the output directory for sample {sample}" >&2; exit 1; }
 XMX=$(({effective_memory_mb} * 8 / 10))
 picard \\
     -Xmx${XMX}M \\
@@ -3893,8 +3919,9 @@ picard \\
     --RGID 1 --RGLB lib1 --RGPL illumina --RGPU unit1 --RGSM sample1 \\
     --REFERENCE_SEQUENCE refs/FastaRef/reference.fa \\
     --INPUT "{input[0]}" \\
-    --OUTPUT {sample}.bam || { echo "error: Picard AddOrReplaceReadGroups failed for sample {sample}" >&2; exit 1; }
-mv {sample}.bam "{output[0]}" || { echo "error: Picard AddOrReplaceReadGroups wrote no BAM for sample {sample}" >&2; exit 1; }
+    --OUTPUT "$SCRATCH/{sample}.bam" || { echo "error: Picard AddOrReplaceReadGroups failed for sample {sample}" >&2; exit 1; }
+[ -s "$SCRATCH/{sample}.bam" ] || { echo "error: Picard AddOrReplaceReadGroups wrote no BAM for sample {sample}" >&2; exit 1; }
+mv "$SCRATCH/{sample}.bam" "{output[0]}" || { echo "error: Picard AddOrReplaceReadGroups wrote no BAM for sample {sample}" >&2; exit 1; }
 """
 
 [rules.resources]
@@ -3956,10 +3983,17 @@ description = "Index the deduplicated bwamem BAM with samtools"
 when = "config.aligner == \"bwamem\" && !config.skip_deduplication && !config.rrbs && !config.with_umi"
 depends_on = ["config_guard"]
 shell = """
-samtools \\
+set -euo pipefail
+rm -f "{output[0]}" || { echo "error: samtools index: could not clear the stale index for sample {sample}" >&2; exit 1; }
+if ! samtools \\
     index \\
     -@ {threads} \\
-    "{input[0]}"
+    "{input[0]}"; then
+    rm -f "{output[0]}"
+    echo "error: samtools index failed for sample {sample}" >&2
+    exit 1
+fi
+[ -s "{output[0]}" ] || { rm -f "{output[0]}"; echo "error: samtools index wrote no index for sample {sample}" >&2; exit 1; }
 """
 
 [rules.resources]
@@ -4109,10 +4143,17 @@ description = "Index the deduplicated bwa-mem3 BAM with samtools"
 when = "config.aligner == \"bwamem3\" && !config.skip_deduplication && !config.rrbs && !config.with_umi && config.dedup_tool == \"picard\""
 depends_on = ["config_guard"]
 shell = """
-samtools \\
+set -euo pipefail
+rm -f "{output[0]}" || { echo "error: samtools index: could not clear the stale index for sample {sample}" >&2; exit 1; }
+if ! samtools \\
     index \\
     -@ {threads} \\
-    "{input[0]}"
+    "{input[0]}"; then
+    rm -f "{output[0]}"
+    echo "error: samtools index failed for sample {sample}" >&2
+    exit 1
+fi
+[ -s "{output[0]}" ] || { rm -f "{output[0]}"; echo "error: samtools index wrote no index for sample {sample}" >&2; exit 1; }
 """
 
 [rules.resources]
@@ -5020,15 +5061,20 @@ description = "Assess C->T conversion with rastair 0.8 mbias (TAPS, bwameth bran
 when = "(config.taps || config.illumina_5base) && config.aligner == \"bwameth\" && config.taps_caller == \"rastair\" && config.trim_OT == \"\" && config.trim_OB == \"\""
 depends_on = ["samtools_faidx", "config_guard"]
 shell = """
+set -euo pipefail
+SCRATCH=$(mktemp -d "${TMPDIR:-/tmp}/rastair_mbias_bwameth.{sample}.XXXXXX") || exit 1
+trap 'rm -rf "$SCRATCH"' EXIT
+rm -f "{output[0]}" || { echo "error: rastair mbias: could not clear the stale output for sample {sample}" >&2; exit 1; }
+mkdir -p "$(dirname "{output[0]}")" || { echo "error: rastair mbias: could not create the output directory for sample {sample}" >&2; exit 1; }
 rastair mbias \\
     --threads {threads} \\
     --fasta-file refs/FastaRef/reference.fa \\
-    "{input[0]}" > {sample}.rastair_mbias.txt || { echo "error: rastair mbias failed for sample {sample}" >&2; exit 1; }
+    "{input[0]}" > "$SCRATCH/{sample}.rastair_mbias.txt" || { echo "error: rastair mbias failed for sample {sample}" >&2; exit 1; }
 # Fail fast instead of propagating an empty file (rastair exits 0 with no
 # stdout when the BAM index yields no intervals — live-verified on a BAM
 # with only unplaced reads).
-[ -s {sample}.rastair_mbias.txt ] || { echo "error: rastair mbias produced no output for sample {sample}" >&2; exit 1; }
-mv {sample}.rastair_mbias.txt "{output[0]}" || { echo "error: could not publish the rastair mbias output for sample {sample}" >&2; exit 1; }
+[ -s "$SCRATCH/{sample}.rastair_mbias.txt" ] || { echo "error: rastair mbias produced no output for sample {sample}" >&2; exit 1; }
+mv "$SCRATCH/{sample}.rastair_mbias.txt" "{output[0]}" || { echo "error: could not publish the rastair mbias output for sample {sample}" >&2; exit 1; }
 """
 
 [rules.resources]
@@ -5053,15 +5099,20 @@ description = "Assess C->T conversion with rastair 0.8 mbias (TAPS, bwamem branc
 when = "config.aligner == \"bwamem\" && config.taps_caller == \"rastair\" && config.trim_OT == \"\" && config.trim_OB == \"\""
 depends_on = ["samtools_faidx", "config_guard"]
 shell = """
+set -euo pipefail
+SCRATCH=$(mktemp -d "${TMPDIR:-/tmp}/rastair_mbias_bwamem.{sample}.XXXXXX") || exit 1
+trap 'rm -rf "$SCRATCH"' EXIT
+rm -f "{output[0]}" || { echo "error: rastair mbias: could not clear the stale output for sample {sample}" >&2; exit 1; }
+mkdir -p "$(dirname "{output[0]}")" || { echo "error: rastair mbias: could not create the output directory for sample {sample}" >&2; exit 1; }
 rastair mbias \\
     --threads {threads} \\
     --fasta-file refs/FastaRef/reference.fa \\
-    "{input[0]}" > {sample}.rastair_mbias.txt || { echo "error: rastair mbias failed for sample {sample}" >&2; exit 1; }
+    "{input[0]}" > "$SCRATCH/{sample}.rastair_mbias.txt" || { echo "error: rastair mbias failed for sample {sample}" >&2; exit 1; }
 # Fail fast instead of propagating an empty file (rastair exits 0 with no
 # stdout when the BAM index yields no intervals — live-verified on a BAM
 # with only unplaced reads).
-[ -s {sample}.rastair_mbias.txt ] || { echo "error: rastair mbias produced no output for sample {sample}" >&2; exit 1; }
-mv {sample}.rastair_mbias.txt "{output[0]}" || { echo "error: could not publish the rastair mbias output for sample {sample}" >&2; exit 1; }
+[ -s "$SCRATCH/{sample}.rastair_mbias.txt" ] || { echo "error: rastair mbias produced no output for sample {sample}" >&2; exit 1; }
+mv "$SCRATCH/{sample}.rastair_mbias.txt" "{output[0]}" || { echo "error: could not publish the rastair mbias output for sample {sample}" >&2; exit 1; }
 """
 
 [rules.resources]
@@ -5153,16 +5204,23 @@ description = "Call C->T conversion rates with rastair 0.8 call (TAPS, bwameth b
 when = "(config.taps || config.illumina_5base) && config.aligner == \"bwameth\" && config.taps_caller == \"rastair\""
 depends_on = ["samtools_faidx", "config_guard"]
 shell = """
+set -euo pipefail
+SCRATCH=$(mktemp -d "${TMPDIR:-/tmp}/rastair_call_bwameth.{sample}.XXXXXX") || exit 1
+trap 'rm -rf "$SCRATCH"' EXIT
+rm -f "{output[0]}" || { echo "error: rastair call: could not clear the stale output for sample {sample}" >&2; exit 1; }
+mkdir -p "$(dirname "{output[0]}")" || { echo "error: rastair call: could not create the output directory for sample {sample}" >&2; exit 1; }
 if [ "{meta.endedness}" = "SE" ]; then
     echo "warning: rastair 0.8 (--taps_caller rastair) only calls properly paired reads, so single-end sample {sample} gets no methylation calls. Use --taps_caller rastair2 for single-end TAPS data." >&2
 fi
 trim_OT="${OXO_CFG_TRIM_OT}"; trim_OB="${OXO_CFG_TRIM_OB}"
 if [ -n "$trim_OT" ] || [ -n "$trim_OB" ]; then
-    [ -z "$trim_OT" ] && trim_OT="0,0,0,0"
-    [ -z "$trim_OB" ] && trim_OB="0,0,0,0"
+    if [ -z "$trim_OT" ]; then trim_OT="0,0,0,0"; fi
+    if [ -z "$trim_OB" ]; then trim_OB="0,0,0,0"; fi
+elif [ -f "{input[2]}" ]; then
+    trim_OT=$(awk 'NR == 1 { print; exit }' "{input[2]}") || trim_OT=""
+    trim_OB=$(awk 'NR == 2 { print; exit }' "{input[2]}") || trim_OB=""
 else
-    trim_OT=$(head -n 1 "{input[2]}")
-    trim_OB=$(head -n 2 "{input[2]}" | tail -n 1)
+    trim_OT=""; trim_OB=""
 fi
 if [ -z "$trim_OT" ] || [ -z "$trim_OB" ]; then
     echo "error: no rastair trims from the M-bias parser and no trim_OT/trim_OB given" >&2
@@ -5173,9 +5231,9 @@ rastair call \\
     --nOT "$trim_OT" \\
     --nOB "$trim_OB" \\
     --fasta-file refs/FastaRef/reference.fa \\
-    "{input[0]}" > {sample}.rastair_call.txt || { echo "error: rastair call failed for sample {sample}" >&2; exit 1; }
-[ -s {sample}.rastair_call.txt ] || { echo "error: rastair call produced no output for sample {sample}" >&2; exit 1; }
-mv {sample}.rastair_call.txt "{output[0]}" || { echo "error: could not publish the rastair call output for sample {sample}" >&2; exit 1; }
+    "{input[0]}" > "$SCRATCH/{sample}.rastair_call.txt" || { echo "error: rastair call failed for sample {sample}" >&2; exit 1; }
+[ -s "$SCRATCH/{sample}.rastair_call.txt" ] || { echo "error: rastair call produced no output for sample {sample}" >&2; exit 1; }
+mv "$SCRATCH/{sample}.rastair_call.txt" "{output[0]}" || { echo "error: could not publish the rastair call output for sample {sample}" >&2; exit 1; }
 """
 
 [rules.resources]
@@ -5311,14 +5369,22 @@ description = "Convert the rastair call table to MethylKit format"
 when = "config.taps_caller == \"rastair\" && ((config.aligner == \"bwameth\" && (config.taps || config.illumina_5base)) || config.aligner == \"bwamem\" || (config.aligner == \"bwamem3\" && (config.taps || config.illumina_5base)))"
 depends_on = ["config_guard"]
 shell = """
-set -o pipefail
-if ! cat "{input[0]}" | rastair_call_to_methylkit.sh | gzip -c > {sample}.rastair_methylkit.txt.gz; then
+set -euo pipefail
+SCRATCH=$(mktemp -d "${TMPDIR:-/tmp}/rastair_methylkit.{sample}.XXXXXX") || exit 1
+trap 'rm -rf "$SCRATCH"' EXIT
+rm -f "{output[0]}" || { echo "error: rastair methylkit: could not clear the stale table for sample {sample}" >&2; exit 1; }
+mkdir -p "$(dirname "{output[0]}")" || { echo "error: rastair methylkit: could not create the output directory for sample {sample}" >&2; exit 1; }
+if ! cat "{input[0]}" | rastair_call_to_methylkit.sh | gzip -c > "$SCRATCH/{sample}.rastair_methylkit.txt.gz"; then
     echo "error: rastair_call_to_methylkit.sh failed for sample {sample}" >&2
-    rm -f {sample}.rastair_methylkit.txt.gz
     exit 1
 fi
-[ -s {sample}.rastair_methylkit.txt.gz ] || { echo "error: rastair_call_to_methylkit.sh wrote no output for sample {sample}" >&2; exit 1; }
-mv {sample}.rastair_methylkit.txt.gz "{output[0]}" || { echo "error: could not publish the methylKit table for sample {sample}" >&2; exit 1; }
+[ -s "$SCRATCH/{sample}.rastair_methylkit.txt.gz" ] || { echo "error: rastair_call_to_methylkit.sh wrote no output for sample {sample}" >&2; exit 1; }
+if ! gzip -cd "$SCRATCH/{sample}.rastair_methylkit.txt.gz" > "$SCRATCH/decoded.txt"; then
+    echo "error: rastair_call_to_methylkit.sh wrote an invalid gzip table for sample {sample}" >&2
+    exit 1
+fi
+[ -s "$SCRATCH/decoded.txt" ] || { echo "error: rastair_call_to_methylkit.sh wrote an empty table for sample {sample}" >&2; exit 1; }
+mv "$SCRATCH/{sample}.rastair_methylkit.txt.gz" "{output[0]}" || { echo "error: could not publish the methylKit table for sample {sample}" >&2; exit 1; }
 """
 
 [rules.resources]
@@ -6244,17 +6310,23 @@ description = "Estimate library complexity with preseq lc_extrap (bismark branch
 when = "config.run_preseq && (config.aligner == \"bismark\" || config.aligner == \"bismark_hisat\")"
 depends_on = ["config_guard"]
 shell = """
+set -euo pipefail
+SCRATCH=$(mktemp -d "${TMPDIR:-/tmp}/preseq_lcextrap.{sample}.XXXXXX") || exit 1
+trap 'rm -rf "$SCRATCH"' EXIT
+rm -f "{output[0]}" "{output[1]}" || { echo "error: preseq lc_extrap: could not clear stale outputs for sample {sample}" >&2; exit 1; }
+mkdir -p "$(dirname "{output[0]}")" "$(dirname "{output[1]}")" || { echo "error: preseq lc_extrap: could not create output directories for sample {sample}" >&2; exit 1; }
 # -pe is paired-end only (upstream meta.single_end)
 pe="-pe"
-[ "{meta.endedness}" = "SE" ] && pe=""
+if [ "{meta.endedness}" = "SE" ]; then pe=""; fi
 preseq \\
     lc_extrap \\
     -verbose -bam \\
     $pe \\
-    -output {sample}.lc_extrap.txt \\
-    "{input[0]}" 2> {sample}.command.log || { echo "error: preseq lc_extrap failed for sample {sample}" >&2; exit 1; }
-mv {sample}.lc_extrap.txt "{output[0]}" || { echo "error: preseq wrote no lc_extrap output for sample {sample}" >&2; exit 1; }
-mv {sample}.command.log "{output[1]}" || { echo "error: preseq wrote no command log for sample {sample}" >&2; exit 1; }
+    -output "$SCRATCH/{sample}.lc_extrap.txt" \\
+    "{input[0]}" 2> "$SCRATCH/{sample}.command.log" || { echo "error: preseq lc_extrap failed for sample {sample}" >&2; exit 1; }
+[ -s "$SCRATCH/{sample}.lc_extrap.txt" ] || { echo "error: preseq wrote no lc_extrap output for sample {sample}" >&2; exit 1; }
+mv "$SCRATCH/{sample}.lc_extrap.txt" "{output[0]}" || { echo "error: preseq wrote no lc_extrap output for sample {sample}" >&2; exit 1; }
+mv "$SCRATCH/{sample}.command.log" "{output[1]}" || { echo "error: preseq wrote no command log for sample {sample}" >&2; exit 1; }
 """
 
 [rules.resources]
@@ -6277,17 +6349,23 @@ description = "Estimate library complexity with preseq lc_extrap (bwameth/bwamem
 when = "config.run_preseq && (config.aligner == \"bwameth\" || config.aligner == \"bwamem\")"
 depends_on = ["config_guard"]
 shell = """
+set -euo pipefail
+SCRATCH=$(mktemp -d "${TMPDIR:-/tmp}/preseq_lcextrap_alt.{sample}.XXXXXX") || exit 1
+trap 'rm -rf "$SCRATCH"' EXIT
+rm -f "{output[0]}" "{output[1]}" || { echo "error: preseq lc_extrap: could not clear stale outputs for sample {sample}" >&2; exit 1; }
+mkdir -p "$(dirname "{output[0]}")" "$(dirname "{output[1]}")" || { echo "error: preseq lc_extrap: could not create output directories for sample {sample}" >&2; exit 1; }
 # -pe is paired-end only (upstream meta.single_end)
 pe="-pe"
-[ "{meta.endedness}" = "SE" ] && pe=""
+if [ "{meta.endedness}" = "SE" ]; then pe=""; fi
 preseq \\
     lc_extrap \\
     -verbose -bam \\
     $pe \\
-    -output {sample}.lc_extrap.txt \\
-    "{input[0]}" 2> {sample}.command.log || { echo "error: preseq lc_extrap failed for sample {sample}" >&2; exit 1; }
-mv {sample}.lc_extrap.txt "{output[0]}" || { echo "error: preseq wrote no lc_extrap output for sample {sample}" >&2; exit 1; }
-mv {sample}.command.log "{output[1]}" || { echo "error: preseq wrote no command log for sample {sample}" >&2; exit 1; }
+    -output "$SCRATCH/{sample}.lc_extrap.txt" \\
+    "{input[0]}" 2> "$SCRATCH/{sample}.command.log" || { echo "error: preseq lc_extrap failed for sample {sample}" >&2; exit 1; }
+[ -s "$SCRATCH/{sample}.lc_extrap.txt" ] || { echo "error: preseq wrote no lc_extrap output for sample {sample}" >&2; exit 1; }
+mv "$SCRATCH/{sample}.lc_extrap.txt" "{output[0]}" || { echo "error: preseq wrote no lc_extrap output for sample {sample}" >&2; exit 1; }
+mv "$SCRATCH/{sample}.command.log" "{output[1]}" || { echo "error: preseq wrote no command log for sample {sample}" >&2; exit 1; }
 """
 
 [rules.resources]
@@ -6363,18 +6441,24 @@ description = "Estimate library complexity with preseq lc_extrap (bwamem3 branch
 when = "config.run_preseq && config.aligner == \"bwamem3\""
 depends_on = ["config_guard"]
 shell = """
+set -euo pipefail
+SCRATCH=$(mktemp -d "${TMPDIR:-/tmp}/preseq_lcextrap_bwamem3.{sample}.XXXXXX") || exit 1
+trap 'rm -rf "$SCRATCH"' EXIT
+rm -f "{output[0]}" "{output[1]}" || { echo "error: preseq lc_extrap: could not clear stale outputs for sample {sample}" >&2; exit 1; }
+mkdir -p "$(dirname "{output[0]}")" "$(dirname "{output[1]}")" || { echo "error: preseq lc_extrap: could not create output directories for sample {sample}" >&2; exit 1; }
 bam="{input[0]}"
-[ ! -f "$bam" ] && bam="{input[1]}"
+if [ ! -f "$bam" ]; then bam="{input[1]}"; fi
 pe="-pe"
-[ "{meta.endedness}" = "SE" ] && pe=""
+if [ "{meta.endedness}" = "SE" ]; then pe=""; fi
 preseq \\
     lc_extrap \\
     -verbose -bam \\
     $pe \\
-    -output {sample}.lc_extrap.txt \\
-    "$bam" 2> {sample}.command.log || { echo "error: preseq lc_extrap failed for sample {sample}" >&2; exit 1; }
-mv {sample}.lc_extrap.txt "{output[0]}" || { echo "error: preseq wrote no lc_extrap output for sample {sample}" >&2; exit 1; }
-mv {sample}.command.log "{output[1]}" || { echo "error: preseq wrote no command log for sample {sample}" >&2; exit 1; }
+    -output "$SCRATCH/{sample}.lc_extrap.txt" \\
+    "$bam" 2> "$SCRATCH/{sample}.command.log" || { echo "error: preseq lc_extrap failed for sample {sample}" >&2; exit 1; }
+[ -s "$SCRATCH/{sample}.lc_extrap.txt" ] || { echo "error: preseq wrote no lc_extrap output for sample {sample}" >&2; exit 1; }
+mv "$SCRATCH/{sample}.lc_extrap.txt" "{output[0]}" || { echo "error: preseq wrote no lc_extrap output for sample {sample}" >&2; exit 1; }
+mv "$SCRATCH/{sample}.command.log" "{output[1]}" || { echo "error: preseq wrote no command log for sample {sample}" >&2; exit 1; }
 """
 
 [rules.resources]
@@ -6402,13 +6486,19 @@ description = "Create the reference sequence dictionary with Picard CreateSequen
 when = "config.run_targeted_sequencing && config.collecthsmetrics"
 depends_on = ["samtools_faidx", "config_guard"]
 shell = """
-mkdir -p refs/RefDict
+set -euo pipefail
+SCRATCH=$(mktemp -d "${TMPDIR:-/tmp}/picard_createsequencedictionary.XXXXXX") || exit 1
+trap 'rm -rf "$SCRATCH"' EXIT
+mkdir -p refs/RefDict || { echo "error: Picard CreateSequenceDictionary: could not create refs/RefDict" >&2; exit 1; }
+rm -f "{output[0]}" || { echo "error: Picard CreateSequenceDictionary: could not clear the stale dictionary" >&2; exit 1; }
 XMX=$(({effective_memory_mb} * 8 / 10))
 picard \\
     -Xmx${XMX}M \\
     CreateSequenceDictionary \\
     --REFERENCE refs/FastaRef/reference.fa \\
-    --OUTPUT refs/RefDict/reference.dict
+    --OUTPUT "$SCRATCH/reference.dict" || { echo "error: Picard CreateSequenceDictionary failed" >&2; exit 1; }
+[ -s "$SCRATCH/reference.dict" ] || { echo "error: Picard CreateSequenceDictionary wrote no dictionary" >&2; exit 1; }
+mv "$SCRATCH/reference.dict" "{output[0]}" || { echo "error: Picard CreateSequenceDictionary wrote no dictionary" >&2; exit 1; }
 """
 
 [rules.resources]
@@ -6808,7 +6898,11 @@ description = "Collect hybrid-selection metrics with Picard CollectHsMetrics (bi
 when = "config.run_targeted_sequencing && config.collecthsmetrics && config.target_panels_manifest == \"\" && (config.aligner == \"bismark\" || config.aligner == \"bismark_hisat\")"
 depends_on = ["samtools_faidx", "config_guard"]
 shell = """
-mkdir -p "${OXO_CFG_OUT_DIR}"/enrichment_metrics
+set -euo pipefail
+SCRATCH=$(mktemp -d "${TMPDIR:-/tmp}/picard_collecthsmetrics.{sample}.XXXXXX") || exit 1
+trap 'rm -rf "$SCRATCH"' EXIT
+mkdir -p "${OXO_CFG_OUT_DIR}"/enrichment_metrics || { echo "error: Picard CollectHsMetrics: could not create the output directory" >&2; exit 1; }
+rm -f "{output[0]}" || { echo "error: Picard CollectHsMetrics: could not clear the stale metrics for sample {sample}" >&2; exit 1; }
 XMX=$(({effective_memory_mb} * 8 / 10))
 picard \\
     -Xmx${XMX}M \\
@@ -6818,8 +6912,9 @@ picard \\
     --BAIT_INTERVALS "${OXO_CFG_OUT_DIR}"/enrichment_metrics/target_regions.intervallist \\
     --TARGET_INTERVALS "${OXO_CFG_OUT_DIR}"/enrichment_metrics/target_regions.intervallist \\
     --INPUT "{input[0]}" \\
-    --OUTPUT {sample}.CollectHsMetrics.coverage_metrics || { echo "error: Picard CollectHsMetrics failed for sample {sample}" >&2; exit 1; }
-mv {sample}.CollectHsMetrics.coverage_metrics "{output[0]}" || { echo "error: Picard CollectHsMetrics wrote no metrics for sample {sample}" >&2; exit 1; }
+    --OUTPUT "$SCRATCH/{sample}.CollectHsMetrics.coverage_metrics" || { echo "error: Picard CollectHsMetrics failed for sample {sample}" >&2; exit 1; }
+[ -s "$SCRATCH/{sample}.CollectHsMetrics.coverage_metrics" ] || { echo "error: Picard CollectHsMetrics wrote no metrics for sample {sample}" >&2; exit 1; }
+mv "$SCRATCH/{sample}.CollectHsMetrics.coverage_metrics" "{output[0]}" || { echo "error: Picard CollectHsMetrics wrote no metrics for sample {sample}" >&2; exit 1; }
 """
 
 [rules.resources]
@@ -6851,9 +6946,13 @@ description = "Collect hybrid-selection metrics with Picard CollectHsMetrics (bw
 when = "config.run_targeted_sequencing && config.collecthsmetrics && config.target_panels_manifest == \"\" && (config.aligner == \"bwameth\" || config.aligner == \"bwamem\")"
 depends_on = ["samtools_faidx", "config_guard"]
 shell = """
-mkdir -p "${OXO_CFG_OUT_DIR}"/enrichment_metrics
+set -euo pipefail
+SCRATCH=$(mktemp -d "${TMPDIR:-/tmp}/picard_collecthsmetrics_alt.{sample}.XXXXXX") || exit 1
+trap 'rm -rf "$SCRATCH"' EXIT
+mkdir -p "${OXO_CFG_OUT_DIR}"/enrichment_metrics || { echo "error: Picard CollectHsMetrics: could not create the output directory" >&2; exit 1; }
+rm -f "{output[0]}" || { echo "error: Picard CollectHsMetrics: could not clear the stale metrics for sample {sample}" >&2; exit 1; }
 bam="{input[0]}"
-[ ! -f "$bam" ] && bam="{input[1]}"
+if [ ! -f "$bam" ]; then bam="{input[1]}"; fi
 XMX=$(({effective_memory_mb} * 8 / 10))
 picard \\
     -Xmx${XMX}M \\
@@ -6863,8 +6962,9 @@ picard \\
     --BAIT_INTERVALS "{input[2]}" \\
     --TARGET_INTERVALS "{input[2]}" \\
     --INPUT "$bam" \\
-    --OUTPUT {sample}.CollectHsMetrics.coverage_metrics || { echo "error: Picard CollectHsMetrics failed for sample {sample}" >&2; exit 1; }
-mv {sample}.CollectHsMetrics.coverage_metrics "{output[0]}" || { echo "error: Picard CollectHsMetrics wrote no metrics for sample {sample}" >&2; exit 1; }
+    --OUTPUT "$SCRATCH/{sample}.CollectHsMetrics.coverage_metrics" || { echo "error: Picard CollectHsMetrics failed for sample {sample}" >&2; exit 1; }
+[ -s "$SCRATCH/{sample}.CollectHsMetrics.coverage_metrics" ] || { echo "error: Picard CollectHsMetrics wrote no metrics for sample {sample}" >&2; exit 1; }
+mv "$SCRATCH/{sample}.CollectHsMetrics.coverage_metrics" "{output[0]}" || { echo "error: Picard CollectHsMetrics wrote no metrics for sample {sample}" >&2; exit 1; }
 """
 
 [rules.resources]
@@ -9487,8 +9587,12 @@ depends_on = ["config_guard"]
 output = ["{config.out_dir}/pipeline_info/nf_core_methylseq_software_mqc_versions.yml"]
 description = "Write the collated software versions file for MultiQC"
 shell = """
-mkdir -p "${OXO_CFG_OUT_DIR}"/pipeline_info
-cat > "${OXO_CFG_OUT_DIR}"/pipeline_info/nf_core_methylseq_software_mqc_versions.yml <<'VERSIONS_EOF'
+set -euo pipefail
+SCRATCH=$(mktemp -d "${TMPDIR:-/tmp}/multiqc_versions.XXXXXX") || exit 1
+trap 'rm -rf "$SCRATCH"' EXIT
+mkdir -p "${OXO_CFG_OUT_DIR}"/pipeline_info || { echo "error: multiqc_versions: could not create the output directory" >&2; exit 1; }
+rm -f "{output[0]}" || { echo "error: multiqc_versions: could not clear the stale versions file" >&2; exit 1; }
+cat > "$SCRATCH/versions.yml" <<'VERSIONS_EOF'
 FASTQC:
   fastqc: 0.12.1
 TRIMGALORE:
@@ -9611,6 +9715,8 @@ UNTAR:
 MULTIQC:
   multiqc: 1.35
 VERSIONS_EOF
+[ -s "$SCRATCH/versions.yml" ] || { echo "error: multiqc_versions wrote no versions file" >&2; exit 1; }
+mv "$SCRATCH/versions.yml" "{output[0]}" || { echo "error: multiqc_versions could not publish the versions file" >&2; exit 1; }
 """
 
 [rules.resources]
