@@ -811,17 +811,28 @@ awk -F '\t' '$1 == "S1" && $2 == "75.00" && $3 == 2 { ok = 1 } END { exit ok ? 0
     || fail "methylation_summary controls run lost the sample summary row"
 grep -q 'route=bismark call_files=1 controls=true' "$TMPDIR_TEST/a4-ctl.log" \
     || fail "methylation_summary controls run did not log controls=true"
+# Upstream 5.0.0 warns and continues without controls when a sample's control
+# calls/report are missing (main.nf log.warn), rather than failing the rule.
 mv "$SB/results/controls/methylation_calls/S1.controls.CX_report.txt.gz" "$SB/cx.off"
-if ( cd "$SB" && bash "$TMPDIR_TEST/a4-ctl.sh" ) > "$TMPDIR_TEST/a4-ctl-miss.log" 2>&1; then
-    fail "methylation_summary accepted a missing control CX report when control_fasta is configured"
-fi
-grep -q 'control_fasta is configured but sample S1 has no spike-in control calls/report' \
-    "$TMPDIR_TEST/a4-ctl-miss.log" || fail "methylation_summary missing-control error lacks detail"
+( cd "$SB" && bash "$TMPDIR_TEST/a4-ctl.sh" ) > "$TMPDIR_TEST/a4-ctl-miss.log" 2>&1 \
+    || { cat "$TMPDIR_TEST/a4-ctl-miss.log" >&2; fail "methylation_summary failed instead of warning on missing control CX report"; }
+grep -q 'warning: No spike-in control calls for sample S1' "$TMPDIR_TEST/a4-ctl-miss.log" \
+    || fail "methylation_summary missing-control warning lacks detail"
+grep -q 'route=bismark call_files=1 controls=false' "$TMPDIR_TEST/a4-ctl-miss.log" \
+    || fail "methylation_summary missing-control run did not continue without controls"
+[ ! -e "$SB/results/methylation_summary/S1/S1.bismark_controls_generalstats_mqc.tsv" ] \
+    || fail "methylation_summary left a stale controls table after control calls went missing"
+awk -F '\t' '$1 == "S1" && $2 == "75.00" { ok = 1 } END { exit ok ? 0 : 1 }' \
+    "$SB/results/methylation_summary/S1/S1.bismark_generalstats_mqc.tsv" \
+    || fail "methylation_summary missing-control run lost the sample summary row"
 mv "$SB/cx.off" "$SB/results/controls/methylation_calls/S1.controls.CX_report.txt.gz"
 rm -f "$SB/results/controls/alignments/S1.controls_align_report.txt"
-if ( cd "$SB" && bash "$TMPDIR_TEST/a4-ctl.sh" ) > "$TMPDIR_TEST/a4-ctl-miss2.log" 2>&1; then
-    fail "methylation_summary accepted a missing control alignment report"
-fi
+( cd "$SB" && bash "$TMPDIR_TEST/a4-ctl.sh" ) > "$TMPDIR_TEST/a4-ctl-miss2.log" 2>&1 \
+    || { cat "$TMPDIR_TEST/a4-ctl-miss2.log" >&2; fail "methylation_summary failed instead of warning on missing control alignment report"; }
+grep -q 'warning: No spike-in control calls for sample S1' "$TMPDIR_TEST/a4-ctl-miss2.log" \
+    || fail "methylation_summary missing-control-report warning lacks detail"
+grep -q 'route=bismark call_files=1 controls=false' "$TMPDIR_TEST/a4-ctl-miss2.log" \
+    || fail "methylation_summary missing-control-report run did not continue without controls"
 printf 'Bismark report for: controls.fa\nSequence pairs analysed in total:\t100\nNumber of paired-end alignments with a unique best hit:\t80\n' \
     > "$SB/results/controls/alignments/S1.controls_align_report.txt"
 make_stub "$SB/stubs/cp" <<'STUB'

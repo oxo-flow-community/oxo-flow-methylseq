@@ -765,7 +765,7 @@ grep -q -- '--ml ${OXO_CFG_RASTAIR2_ML_THRESHOLD}' "$TMPDIR_TEST/r2ml.shell" \
     || fail "rastair2_ml_threshold does not select --ml from the config envvar"
 make_variant .phase2-r2all.oxoflow aligner=bwamem3 taps=true taps_caller=rastair2 accept_rastair2_license=true rastair2_all_sites=true
 expanded_to rastair2_call .phase2-r2all.oxoflow "$TMPDIR_TEST/r2all.shell"
-grep -q '\[ "${OXO_CFG_RASTAIR2_ALL_SITES}" = "true" \] && cpgs=""' "$TMPDIR_TEST/r2all.shell" \
+grep -q 'if \[ "${OXO_CFG_RASTAIR2_ALL_SITES}" = "true" \]; then cpgs=""; fi' "$TMPDIR_TEST/r2all.shell" \
     && grep -qFx "export OXO_CFG_RASTAIR2_ALL_SITES='true'" "$TMPDIR_TEST/r2all.shell" \
     || fail "rastair2_all_sites does not drop --cpgs-only from the config envvar"
 # trim_OT/trim_OB replace the M-bias estimate for both callers
@@ -959,12 +959,20 @@ grep -q -- '--CX' "$TMPDIR_TEST/controls.shell" \
     || fail "the control extractor/caller does not request --CX"
 grep -q -- '--upto' "$TMPDIR_TEST/controls.shell" \
     || fail "the control alignment has no control_reads --upto slice"
-grep -q 'aligned uniquely to the controls, too few' "$TMPDIR_TEST/controls.shell" \
+grep -q 'aligned uniquely to the controls' "$TMPDIR_TEST/controls.shell" \
+    && grep -q 'too few for reliable control figures' "$TMPDIR_TEST/controls.shell" \
     || fail "the control alignment has no low-read warning"
-# control_fasta is a plain-Bismark feature only
-guard_run controltaps 'control_fasta is not available in Bismark' aligner=bismark taps=true control_fasta=test/fixtures/refs/controls.fa
-guard_run controlnome 'control_fasta is not available with nomeseq' nomeseq=true control_fasta=test/fixtures/refs/controls.fa
-guard_run controlbwa 'control_fasta (Bismark spike-in control alignment)' aligner=bwameth control_fasta=test/fixtures/refs/controls.fa
+# control_fasta outside plain Bismark is a warning, matching upstream 5.0.0
+control_warn_run() {
+    local name=$1 expected=$2
+    shift 2
+    rm -rf .oxo-flow
+    "$OXO" run main.oxoflow --samples first:1 -t config_guard "$@" > "$TMPDIR_TEST/control-warn-$name.log" 2>&1         || fail "config_guard rejected (instead of warning for): $name"
+    grep -q "$expected" "$TMPDIR_TEST/control-warn-$name.log"         || { cat "$TMPDIR_TEST/control-warn-$name.log" >&2; fail "config_guard warning for $name lacks: $expected"; }
+}
+control_warn_run taps 'not supported in Bismark' aligner=bismark taps=true control_fasta=test/fixtures/refs/controls.fa
+control_warn_run nome 'mix the cytosine contexts with --nomeseq' nomeseq=true control_fasta=test/fixtures/refs/controls.fa
+control_warn_run bwa 'only applies with --aligner bismark or bismark_hisat' aligner=bwameth control_fasta=test/fixtures/refs/controls.fa
 
 echo "==> Phase 3: UMI / fgumi"
 "$OXO" dry-run main.oxoflow --samples first:1 with_umi=true umi_read_structure='8M+T 8M+T' \
@@ -1151,7 +1159,7 @@ grep -qFx "export OXO_CFG_OUT_DIR='$OUT_ABS'" "$TMPDIR_TEST/abs-mqc.shell" \
 grep -q 'case "$src" in' "$TMPDIR_TEST/abs-mqc.shell" \
     || fail "MultiQC staging has no absolute input-path case"
 # absolute cleanup must be relative-deletion based (engine safety guard)
-grep -qF '(cd "${OXO_CFG_OUT_DIR}/multiqc/${OXO_CFG_ALIGNER}" && rm -rf multiqc_data)' "$TMPDIR_TEST/abs-mqc.shell" \
+grep -qF '(cd "$(dirname "'"$OUT_ABS"'/multiqc/bismark/multiqc_report.html")" && rm -rf multiqc_data)' "$TMPDIR_TEST/abs-mqc.shell" \
     || fail "MultiQC does not clean its absolute data dir with a relative deletion"
 if grep -qF 'rm -rf '"$OUT_ABS" "$TMPDIR_TEST/abs-mqc.shell"; then
     fail "an absolute recursive deletion is still present"
@@ -1635,10 +1643,10 @@ control_check_run() {
     grep -q "$expected" "$TMPDIR_TEST/control-$name.log" \
         || { cat "$TMPDIR_TEST/control-$name.log" >&2; fail "control_fasta_check rejection for $name lacks: $expected"; }
 }
-control_check_run dup 'name dup appears more than once' "$TMPDIR_TEST/control-dup.fa"
-control_check_run bad 'may only hold letters, digits' "$TMPDIR_TEST/control-bad.fa"
-control_check_run empty 'record empty has no sequence' "$TMPDIR_TEST/control-emptyrec.fa"
-control_check_run none 'the FASTA holds no sequences' "$TMPDIR_TEST/control-none.fa"
+control_check_run dup 'names these sequences more than once: dup' "$TMPDIR_TEST/control-dup.fa"
+control_check_run bad "may only hold letters, digits and ._:|+@~-, got: 'bad!name'" "$TMPDIR_TEST/control-bad.fa"
+control_check_run empty 'these records have no sequence: empty' "$TMPDIR_TEST/control-emptyrec.fa"
+control_check_run none 'holds no sequences' "$TMPDIR_TEST/control-none.fa"
 rm -rf .oxo-flow
 rm -f refs/control_fasta.checked
 "$OXO" run main.oxoflow --samples first:1 -t control_fasta_check \
@@ -1867,6 +1875,7 @@ make_variant .phase3-w40-panels-bismark.oxoflow run_targeted_sequencing=true \
 make_variant .phase3-w40-rastair-bwameth.oxoflow aligner=bwameth taps=true \
     run_targeted_sequencing=true target_regions_file=test/fixtures/refs/targets.bed collecthsmetrics=true
 make_variant .phase3-w40-rastair-bwamem.oxoflow aligner=bwamem taps=true
+make_variant .phase3-w40-rastair-bwamem3.oxoflow aligner=bwamem3 taps=true
 make_variant .phase3-w40-rastair2-bwameth.oxoflow aligner=bwameth taps=true taps_caller=rastair2 \
     accept_rastair2_license=true run_targeted_sequencing=true target_regions_file=test/fixtures/refs/targets.bed \
     run_methylation_summary=true
@@ -1896,7 +1905,7 @@ make_variant .phase3-audit-target-bwamem3.oxoflow aligner=bwamem3 \
     run_targeted_sequencing=true target_regions_file=test/fixtures/refs/targets.bed \
     collecthsmetrics=true
 for variant in bismark bwameth bwamem bwamem3 bwamem3-picard umi-bwameth targeted-bismark \
-               panels-bismark rastair-bwameth rastair-bwamem rastair2-bwameth rastair2-bwamem controls hisat; do
+               panels-bismark rastair-bwameth rastair-bwamem rastair-bwamem3 rastair2-bwameth rastair2-bwamem controls hisat; do
     "$OXO" debug ".phase3-w40-$variant.oxoflow" > "$TMPDIR_TEST/w40-$variant.debug" 2>&1 \
         || fail "debug failed for the W40 $variant branch variant"
 done
@@ -1923,7 +1932,9 @@ SAMPLE = {
     "preseq_lcextrap", "preseq_lcextrap_alt", "preseq_lcextrap_bwamem3",
     "picard_addorreplacereadgroups", "picard_collecthsmetrics",
     "picard_collecthsmetrics_alt", "picard_collecthsmetrics_bwamem3",
-    "rastair_mbias_bwameth", "rastair_mbias_bwamem", "rastair_call_bwameth",
+    "rastair_mbias_bwameth", "rastair_mbias_bwamem", "rastair_mbias_bwamem3",
+    "rastair_mbiasparser", "rastair_call_bwameth", "rastair_call_bwamem",
+    "rastair_call_bwamem3", "rastair2_call", "bcftools_stats",
     "rastair_methylkit",
     "qualimap_bamqc", "qualimap_bamqc_alt", "qualimap_bamqc_bwamem3",
     "bedtools_intersect", "bedtools_intersect_bwameth", "bedtools_intersect_bwameth_chg",
@@ -2081,7 +2092,7 @@ check("|| true" not in ms and "2>/dev/null || cp" not in ms,
       "methylation_summary still masks missing/copy failures")
 for probe in ("no $call_desc file for sample", "could not copy $call_desc",
               "no MethylDackel bedGraph for sample", "no rastair 0.8 call file for sample",
-              "control_fasta is configured but sample", "wrote no sample methylation tables"):
+              "No spike-in control calls for sample", "wrote no sample methylation tables"):
     check(probe in ms, f"methylation_summary lost its fail-closed guard: {probe}")
 
 # Sweep: no masked shell failures anywhere in the rule shells, and every
@@ -2152,5 +2163,8 @@ echo "==> audit 2026-12-31: P1/P2 scientific audit fixes"
 
 echo "==> audit 2026-12-31 P2 (deferred findings): samtools routing, MethylDackel contexts, control extractor opts"
 . test/audit_2026_12_31_p2.sh
+
+echo "==> audit 2026-12-31 P3: dupblaster predicate, control semantics, MultiQC config/versions, rastair hardening, meth_cutoff"
+. test/audit_2026_12_31_p3.sh
 
 echo "PASS"

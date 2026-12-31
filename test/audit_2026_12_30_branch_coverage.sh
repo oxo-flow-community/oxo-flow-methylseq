@@ -444,11 +444,11 @@ for bc_case in bismark bwamem3; do
         "$SB/run.log" \
         || { sed -n '1,160p' "$SB/run.log" >&2; fail "config_guard rejected dupblaster_sequencing_duplicates on $bc_case"; }
     if [ "$bc_case" = bismark ]; then
-        grep -q '^warning: dupblaster_sequencing_duplicates only applies when dupblaster marks duplicates' \
+        grep -q '^warning: --dupblaster_sequencing_duplicates only applies when dupblaster marks duplicates' \
             "$SB/run.log" \
             || fail "config_guard did not warn about dupblaster_sequencing_duplicates on bismark"
     else
-        if grep -q '^warning: dupblaster_sequencing_duplicates only applies' "$SB/run.log"; then
+        if grep -q '^warning: --dupblaster_sequencing_duplicates only applies' "$SB/run.log"; then
             fail "config_guard warned about dupblaster_sequencing_duplicates on bwamem3"
         fi
     fi

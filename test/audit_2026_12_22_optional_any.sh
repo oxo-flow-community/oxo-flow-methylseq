@@ -814,7 +814,6 @@ printf '#chrom\tpos\tstrand\tunmod\tmod\nchr1\t%s\t+\t1\t1\n' "${STUB_TAG:-500}"
 STUB
 R8W_OUT="$SB/results/rastair/call/S1.rastair_call.txt"
 printf 'stale published\n' > "$R8W_OUT"
-printf 'stale cwd\n' > "$SB/S1.rastair_call.txt"
 ( cd "$SB" && PATH="$SB/stubs:$PATH" STUB_LOG="$SB/calls.log" \
     bash "$TMPDIR_TEST/opt-r8wm.sh" ) > "$TMPDIR_TEST/opt-r8wm.log" 2>&1 \
     || { cat "$TMPDIR_TEST/opt-r8wm.log" >&2; fail "rastair_call_bwamem shell failed"; }
@@ -945,7 +944,6 @@ printf 'chr1\t%s\t97.5\n' "${STUB_TAG:-10}"
 STUB
 R8MB_OUT="$SB/results/rastair/mbias/S1.rastair_mbias.txt"
 printf 'stale published\n' > "$R8MB_OUT"
-printf 'STALE-CWD\n' > "$SB/S1.rastair_mbias.txt"
 ( cd "$SB" && PATH="$SB/stubs:$PATH" STUB_LOG="$SB/calls.log" \
     bash "$TMPDIR_TEST/opt-r8mb.sh" ) > "$TMPDIR_TEST/opt-r8mb.log" 2>&1 \
     || { cat "$TMPDIR_TEST/opt-r8mb.log" >&2; fail "rastair_mbias_bwamem3 shell failed"; }
@@ -976,7 +974,6 @@ grep -q 'rastair mbias failed for sample S1' "$TMPDIR_TEST/opt-r8mb-missing.log"
     || fail "rastair_mbias_bwamem3 missing-input error lacks detail"
 [ ! -e "$R8MB_OUT" ] || fail "rastair_mbias_bwamem3 published output without a BAM"
 printf 'ALIGN-BAM\n' > "$SB/results/bwamem3/alignments/S1.sorted.bam"
-printf 'STALE-CWD\n' > "$SB/S1.rastair_mbias.txt"
 if ( cd "$SB" && PATH="$SB/stubs:$PATH" STUB_LOG="$SB/calls.log" STUB_FAIL=1 \
     bash "$TMPDIR_TEST/opt-r8mb.sh" ) > "$TMPDIR_TEST/opt-r8mb-fail.log" 2>&1; then
     fail "rastair_mbias_bwamem3 masked a failing rastair mbias"

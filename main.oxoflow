@@ -292,8 +292,9 @@ nomeseq = false
 # gated rules because oxo-flow validates every declared output).
 comprehensive = false
 # Minimum read coverage (in fold coverage) required to report a methylation
-# call in Bismark's methylation extractor (upstream --meth_cutoff; empty =
-# no flag).
+# call in Bismark's methylation extractor (upstream --meth_cutoff; empty or
+# 0 = no flag, like upstream's Groovy truthiness; signed integers are
+# validated as upstream's integer schema).
 meth_cutoff = ""
 # Ignore read-2 methylation where it overlaps read 1, so overlapping calls
 # are not scored twice (upstream --no_overlap, default true; paired-end only).
@@ -596,17 +597,38 @@ fi
 if [ "${OXO_CFG_DEDUP_TOOL}" = "dupblaster" ] && [ "${OXO_CFG_ALIGNER}" != "bwamem3" ]; then
     fail "dedup_tool = dupblaster needs aligner = bwamem3. aligner = ${OXO_CFG_ALIGNER} marks duplicates with deduplicate_bismark or Picard MarkDuplicates."
 fi
-if [ -n "${OXO_CFG_DEDUP_TOOL}" ] && { [ "${OXO_CFG_ALIGNER}" = "bismark" ] || [ "${OXO_CFG_ALIGNER}" = "bismark_hisat" ]; }; then
-    warn "dedup_tool only applies to duplicate marking without UMIs on the bwa routes (aligner = bwamem3, bwameth or bwamem); Bismark marks duplicates with deduplicate_bismark. It is ignored."
+# Upstream ignored_options warnings: same conditions, reasons and messages.
+if [ "${OXO_CFG_WITH_UMI}" = "true" ] && [ "${OXO_CFG_SKIP_DEDUPLICATION}" = "true" ]; then
+    warn "--skip_deduplication with --with_umi: no duplicates are marked. The UMIs are kept in the RX tag with bwamem3 and in the read names with the Bismark aligners, and dropped with bwameth and bwamem."
+fi
+dedup_warn=false
+if [ -n "${OXO_CFG_DEDUP_TOOL}" ] \
+    && ! { [ "${OXO_CFG_DEDUP_TOOL}" = "dupblaster" ] && [ "${OXO_CFG_ALIGNER}" != "bwamem3" ]; }; then
+    if [ "${OXO_CFG_WITH_UMI}" = "true" ] || [ "${OXO_CFG_SKIP_DEDUPLICATION}" = "true" ] \
+        || { [ "${OXO_CFG_RRBS}" = "true" ] && [ "${OXO_CFG_WITH_UMI}" != "true" ]; } \
+        || [ "${OXO_CFG_ALIGNER}" = "bismark" ] || [ "${OXO_CFG_ALIGNER}" = "bismark_hisat" ]; then
+        dedup_warn=true
+    fi
+fi
+if [ "$dedup_warn" = true ]; then
+    dedup_reason="fgumi marks duplicates with --with_umi"
+    if [ "${OXO_CFG_SKIP_DEDUPLICATION}" = "true" ]; then
+        dedup_reason="--skip_deduplication marks no duplicates"
+    elif [ "${OXO_CFG_RRBS}" = "true" ] && [ "${OXO_CFG_WITH_UMI}" != "true" ]; then
+        dedup_reason="--rrbs without --with_umi marks no duplicates"
+    elif [ "${OXO_CFG_ALIGNER}" = "bismark" ] || [ "${OXO_CFG_ALIGNER}" = "bismark_hisat" ]; then
+        dedup_reason="Bismark marks duplicates with deduplicate_bismark"
+    fi
+    warn "--dedup_tool only applies to duplicate marking without UMIs on the bwa routes (--aligner bwamem3, bwameth or bwamem); ${dedup_reason}, so it is ignored."
 fi
 dupblaster_dedup=false
-if [ "${OXO_CFG_ALIGNER}" = "bwamem3" ] && [ "${OXO_CFG_SKIP_DEDUPLICATION}" != "true" ] && [ "${OXO_CFG_RRBS}" != "true" ]; then
+if [ "${OXO_CFG_ALIGNER}" = "bwamem3" ] && [ "${OXO_CFG_SKIP_DEDUPLICATION}" != "true" ] && [ "${OXO_CFG_RRBS}" != "true" ] && [ "${OXO_CFG_WITH_UMI}" != "true" ]; then
     if [ -z "${OXO_CFG_DEDUP_TOOL}" ] || [ "${OXO_CFG_DEDUP_TOOL}" = "dupblaster" ]; then
         dupblaster_dedup=true
     fi
 fi
 if [ "${OXO_CFG_DUPBLASTER_SEQUENCING_DUPLICATES}" = "true" ] && [ "$dupblaster_dedup" != true ]; then
-    warn "dupblaster_sequencing_duplicates only applies when dupblaster marks duplicates (aligner = bwamem3 without dedup_tool = picard, --skip_deduplication or --rrbs); it is ignored."
+    warn "--dupblaster_sequencing_duplicates only applies when dupblaster marks duplicates (--aligner bwamem3 without --dedup_tool picard, --with_umi, --rrbs or --skip_deduplication); it is ignored."
 fi
 
 # ------------------------------------------------------------------- trims
@@ -742,29 +764,54 @@ if [ "${OXO_CFG_RUN_METHYLSIEVE}" = "true" ] && [ "${OXO_CFG_TAPS_CALLER}" = "ra
 fi
 # The general methylation summary is skipped upstream for rastair 2 (it has
 # RASTAIR2_SUMMARY) and for Bismark NOMe --CX coverage (mixed contexts).
+# Upstream warns for the option combinations that are ignored.
 if [ "${OXO_CFG_RUN_METHYLATION_SUMMARY}" = "true" ] && [ "$taps_route" = true ] && [ "${OXO_CFG_TAPS_CALLER}" = "rastair2" ]; then
     warn "run_methylation_summary is skipped on the rastair 2 route: rastair2_summary already produces the MultiQC summary, like upstream."
 fi
-if [ "${OXO_CFG_RUN_METHYLATION_SUMMARY}" = "true" ] && { [ "${OXO_CFG_ALIGNER}" = "bismark" ] || [ "${OXO_CFG_ALIGNER}" = "bismark_hisat" ]; } && [ "${OXO_CFG_NOMESEQ}" = "true" ]; then
-    warn "run_methylation_summary is skipped for --nomeseq: the Bismark --CX coverage files mix contexts, like upstream."
+if { [ "${OXO_CFG_RUN_METHYLATION_SUMMARY}" = "true" ] || [ -n "${OXO_CFG_CONTROL_CONTIGS}" ] || [ -n "${OXO_CFG_CONTROL_FASTA}" ]; } \
+    && { [ "${OXO_CFG_ALIGNER}" = "bismark" ] || [ "${OXO_CFG_ALIGNER}" = "bismark_hisat" ]; } \
+    && [ "${OXO_CFG_NOMESEQ}" = "true" ]; then
+    warn "Bismark coverage files mix the cytosine contexts with --nomeseq, so --run_methylation_summary, --control_contigs and --control_fasta are ignored."
 fi
-# Spike-in control alignment is a plain Bismark feature only.
+# Spike-in control alignment is a plain Bismark feature only. Upstream warns
+# and ignores it on incompatible aligner/mode combinations; only the file
+# checks (upstream nf-schema exists + pattern) fail before any work runs.
 if [ -n "${OXO_CFG_CONTROL_FASTA}" ]; then
     if [ "${OXO_CFG_ALIGNER}" != "bismark" ] && [ "${OXO_CFG_ALIGNER}" != "bismark_hisat" ]; then
-        fail "control_fasta (Bismark spike-in control alignment) needs aligner = bismark or bismark_hisat, not ${OXO_CFG_ALIGNER}."
+        warn "--control_fasta currently only applies with --aligner bismark or bismark_hisat; it is ignored for --aligner ${OXO_CFG_ALIGNER}."
     fi
     if [ "$bismark_5base" = true ]; then
-        fail "control_fasta is not available in Bismark's 5-Base/TAPS mode (upstream excludes it), because the control alignment uses the bisulfite aligner."
-    fi
-    if [ "${OXO_CFG_NOMESEQ}" = "true" ]; then
-        fail "control_fasta is not available with nomeseq (upstream excludes it): the --CX coverage mixes contexts and the control summary would be misleading."
+        warn "--control_fasta is not supported in Bismark's 5-Base/TAPS mode (--illumina_5base or --taps with --aligner bismark): bwa-mem3 aligns genome reads to the separate controls, which inflates their methylation; it is ignored. Put the controls in the reference and use --control_contigs instead."
     fi
     if [ ! -f "${OXO_CFG_CONTROL_FASTA}" ]; then
         fail "control_fasta '${OXO_CFG_CONTROL_FASTA}' does not exist."
     fi
+    # Upstream nf-schema pattern allows only these suffixes; the port keeps
+    # its documented space-in-path support (README deviation 32).
+    control_fasta_base=$(basename "${OXO_CFG_CONTROL_FASTA}")
+    case "$control_fasta_base" in
+        *.fa|*.fasta|*.fa.gz|*.fasta.gz) ;;
+        *) fail "control_fasta '${OXO_CFG_CONTROL_FASTA}' must be a FASTA file named *.fa, *.fasta, *.fa.gz or *.fasta.gz (upstream nf-schema pattern; spaces in the path are allowed in this port)." ;;
+    esac
 fi
+control_reads_valid=true
 if ! printf '%s\n' "${OXO_CFG_CONTROL_READS}" | grep -Eq '^[0-9]+$'; then
     fail "control_reads must be a whole number (0 aligns every read), got '${OXO_CFG_CONTROL_READS}'"
+    control_reads_valid=false
+fi
+if [ "$control_reads_valid" = true ] && [ -z "${OXO_CFG_CONTROL_FASTA}" ] \
+    && ! printf '%s\n' "${OXO_CFG_CONTROL_READS}" | grep -Eq '^0*2000000$'; then
+    warn "--control_reads only applies with --control_fasta; it is ignored."
+fi
+# Upstream nf-schema types meth_cutoff as a nullable integer (no minimum):
+# reject non-integers and values outside the signed 32-bit Java/Groovy
+# Integer range, and let 0/empty mean "no --cutoff flag" downstream.
+if [ -n "${OXO_CFG_METH_CUTOFF}" ]; then
+    if ! printf '%s\n' "${OXO_CFG_METH_CUTOFF}" | grep -Eq '^[+-]?[0-9]+$'; then
+        fail "meth_cutoff must be empty (no flag) or a whole number (e.g. 0, 5 or -1), got '${OXO_CFG_METH_CUTOFF}'"
+    elif ! awk -v v="${OXO_CFG_METH_CUTOFF}" 'BEGIN { exit !(v >= -2147483648 && v <= 2147483647) }'; then
+        fail "meth_cutoff '${OXO_CFG_METH_CUTOFF}' is outside the signed 32-bit integer range accepted upstream"
+    fi
 fi
 if [ -n "${OXO_CFG_CONTROL_CONTIGS}" ]; then
     if printf '%s\n' "${OXO_CFG_CONTROL_CONTIGS}" | grep -Eq '(^,|,,|,$)'; then
@@ -851,6 +898,11 @@ fi
 if [ "${OXO_CFG_METHYL_KIT}" = "true" ] && [ "${OXO_CFG_RUN_TARGETED_SEQUENCING}" = "true" ] && { [ "${OXO_CFG_ALIGNER}" = "bwameth" ] || [ "${OXO_CFG_ALIGNER}" = "bwamem3" ]; } && [ "$taps_route" != true ]; then
     fail "methyl_kit can't be combined with run_targeted_sequencing for aligner = ${OXO_CFG_ALIGNER}: the targeted analysis reads MethylDackel bedGraphs, which --methyl_kit replaces."
 fi
+if { [ "${OXO_CFG_RUN_METHYLATION_SUMMARY}" = "true" ] || [ -n "${OXO_CFG_CONTROL_CONTIGS}" ]; } \
+    && [ "$taps_route" != true ] && [ "${OXO_CFG_ALIGNER}" != "bismark" ] && [ "${OXO_CFG_ALIGNER}" != "bismark_hisat" ] \
+    && [ "${OXO_CFG_METHYL_KIT}" = "true" ]; then
+    warn "MethylDackel writes methylKit files instead of bedGraphs with --methyl_kit, so --run_methylation_summary and --control_contigs are ignored."
+fi
 if [ "${OXO_CFG_COLLECTHSMETRICS}" = "true" ] && [ "${OXO_CFG_RUN_TARGETED_SEQUENCING}" != "true" ]; then
     warn "collecthsmetrics only applies with run_targeted_sequencing; it is ignored."
 fi
@@ -910,6 +962,7 @@ OXO_CFG_ILLUMINA_5BASE = "{config.illumina_5base}"
 OXO_CFG_KNOWN_SPLICES = "{config.known_splices}"
 OXO_CFG_LOCAL_ALIGNMENT = "{config.local_alignment}"
 OXO_CFG_MAXINS = "{config.maxins}"
+OXO_CFG_METH_CUTOFF = "{config.meth_cutoff}"
 OXO_CFG_METHURATOR_MINIMUM_COVERAGE = "{config.methurator_minimum_coverage}"
 OXO_CFG_METHURATOR_T_MAX = "{config.methurator_t_max}"
 OXO_CFG_METHYL_KIT = "{config.methyl_kit}"
@@ -4288,7 +4341,7 @@ rm -f "$prefix".bedGraph.gz "$prefix".bismark.cov.gz "$prefix"_splitting_report.
       CpG_*_"$prefix".txt.gz CHG_*_"$prefix".txt.gz CHH_*_"$prefix".txt.gz
 args=""
 if [ "${OXO_CFG_COMPREHENSIVE}" = "true" ]; then args="$args --comprehensive"; fi
-if [ -n "${OXO_CFG_METH_CUTOFF}" ]; then args="$args --cutoff ${OXO_CFG_METH_CUTOFF}"; fi
+if [ -n "${OXO_CFG_METH_CUTOFF}" ] && ! printf '%s\n' "${OXO_CFG_METH_CUTOFF}" | grep -Eq '^[+-]?0+$'; then args="$args --cutoff ${OXO_CFG_METH_CUTOFF}"; fi
 if [ "${OXO_CFG_NOMESEQ}" = "true" ]; then args="$args --CX"; fi
 if [ "${OXO_CFG_IGNORE_R1}" -gt 0 ]; then args="$args --ignore ${OXO_CFG_IGNORE_R1}"; fi
 if [ "${OXO_CFG_IGNORE_3PRIME_R1}" -gt 0 ]; then args="$args --ignore_3prime ${OXO_CFG_IGNORE_3PRIME_R1}"; fi
@@ -4419,7 +4472,7 @@ rm -f "$prefix".bedGraph.gz "$prefix".bismark.cov.gz "$prefix"_splitting_report.
       CpG_*_"$prefix".txt.gz CHG_*_"$prefix".txt.gz CHH_*_"$prefix".txt.gz
 args=""
 if [ "${OXO_CFG_COMPREHENSIVE}" = "true" ]; then args="$args --comprehensive"; fi
-if [ -n "${OXO_CFG_METH_CUTOFF}" ]; then args="$args --cutoff ${OXO_CFG_METH_CUTOFF}"; fi
+if [ -n "${OXO_CFG_METH_CUTOFF}" ] && ! printf '%s\n' "${OXO_CFG_METH_CUTOFF}" | grep -Eq '^[+-]?0+$'; then args="$args --cutoff ${OXO_CFG_METH_CUTOFF}"; fi
 if [ "${OXO_CFG_NOMESEQ}" = "true" ]; then args="$args --CX"; fi
 if [ "${OXO_CFG_IGNORE_R1}" -gt 0 ]; then args="$args --ignore ${OXO_CFG_IGNORE_R1}"; fi
 if [ "${OXO_CFG_IGNORE_3PRIME_R1}" -gt 0 ]; then args="$args --ignore_3prime ${OXO_CFG_IGNORE_3PRIME_R1}"; fi
@@ -4554,7 +4607,7 @@ rm -f "$prefix".bedGraph.gz "$prefix".bismark.cov.gz "$prefix"_splitting_report.
       CpG_*_"$prefix".txt.gz CHG_*_"$prefix".txt.gz CHH_*_"$prefix".txt.gz
 args=""
 if [ "${OXO_CFG_COMPREHENSIVE}" = "true" ]; then args="$args --comprehensive"; fi
-if [ -n "${OXO_CFG_METH_CUTOFF}" ]; then args="$args --cutoff ${OXO_CFG_METH_CUTOFF}"; fi
+if [ -n "${OXO_CFG_METH_CUTOFF}" ] && ! printf '%s\n' "${OXO_CFG_METH_CUTOFF}" | grep -Eq '^[+-]?0+$'; then args="$args --cutoff ${OXO_CFG_METH_CUTOFF}"; fi
 if [ "${OXO_CFG_NOMESEQ}" = "true" ]; then args="$args --CX"; fi
 if [ "${OXO_CFG_IGNORE_R1}" -gt 0 ]; then args="$args --ignore ${OXO_CFG_IGNORE_R1}"; fi
 if [ "${OXO_CFG_IGNORE_3PRIME_R1}" -gt 0 ]; then args="$args --ignore_3prime ${OXO_CFG_IGNORE_3PRIME_R1}"; fi
@@ -4639,7 +4692,7 @@ rm -f "$prefix".bedGraph.gz "$prefix".bismark.cov.gz "$prefix"_splitting_report.
       CpG_*_"$prefix".txt.gz CHG_*_"$prefix".txt.gz CHH_*_"$prefix".txt.gz
 args=""
 if [ "${OXO_CFG_COMPREHENSIVE}" = "true" ]; then args="$args --comprehensive"; fi
-if [ -n "${OXO_CFG_METH_CUTOFF}" ]; then args="$args --cutoff ${OXO_CFG_METH_CUTOFF}"; fi
+if [ -n "${OXO_CFG_METH_CUTOFF}" ] && ! printf '%s\n' "${OXO_CFG_METH_CUTOFF}" | grep -Eq '^[+-]?0+$'; then args="$args --cutoff ${OXO_CFG_METH_CUTOFF}"; fi
 if [ "${OXO_CFG_NOMESEQ}" = "true" ]; then args="$args --CX"; fi
 if [ "${OXO_CFG_IGNORE_R1}" -gt 0 ]; then args="$args --ignore ${OXO_CFG_IGNORE_R1}"; fi
 if [ "${OXO_CFG_IGNORE_3PRIME_R1}" -gt 0 ]; then args="$args --ignore_3prime ${OXO_CFG_IGNORE_3PRIME_R1}"; fi
@@ -5547,14 +5600,26 @@ description = "Assess C->T conversion with rastair 0.8 mbias (TAPS, bwamem3 bran
 when = "config.aligner == \"bwamem3\" && (config.taps || config.illumina_5base) && config.taps_caller == \"rastair\" && config.trim_OT == \"\" && config.trim_OB == \"\""
 depends_on = ["samtools_faidx", "config_guard"]
 shell = """
+set -euo pipefail
+SCRATCH=$(mktemp -d "${TMPDIR:-/tmp}/rastair_mbias_bwamem3.{sample}.XXXXXX") || exit 1
+trap 'rm -rf "$SCRATCH"' EXIT
+rm -f "{output[0]}" || { echo "error: rastair mbias: could not clear the stale output for sample {sample}" >&2; exit 1; }
+mkdir -p "$(dirname "{output[0]}")" || { echo "error: rastair mbias: could not create the output directory for sample {sample}" >&2; exit 1; }
 bam="{input[0]}"
-[ ! -f "$bam" ] && bam="{input[2]}"
+if [ ! -f "$bam" ]; then bam="{input[2]}"; fi
+if [ ! -f "$bam" ]; then
+    echo "error: rastair mbias failed for sample {sample}: no bwamem3 BAM found ({input[0]} or {input[2]})" >&2
+    exit 1
+fi
 rastair mbias \\
     --threads {threads} \\
     --fasta-file refs/FastaRef/reference.fa \\
-    "$bam" > {sample}.rastair_mbias.txt || { echo "error: rastair mbias failed for sample {sample}" >&2; exit 1; }
-[ -s {sample}.rastair_mbias.txt ] || { echo "error: rastair mbias produced no output for sample {sample}" >&2; exit 1; }
-mv {sample}.rastair_mbias.txt "{output[0]}" || { echo "error: could not publish the rastair mbias output for sample {sample}" >&2; exit 1; }
+    "$bam" > "$SCRATCH/{sample}.rastair_mbias.txt" || { echo "error: rastair mbias failed for sample {sample}" >&2; exit 1; }
+# Fail fast instead of propagating an empty file (rastair exits 0 with no
+# stdout when the BAM index yields no intervals — live-verified on a BAM
+# with only unplaced reads).
+[ -s "$SCRATCH/{sample}.rastair_mbias.txt" ] || { echo "error: rastair mbias produced no output for sample {sample}" >&2; exit 1; }
+mv "$SCRATCH/{sample}.rastair_mbias.txt" "{output[0]}" || { echo "error: could not publish the rastair mbias output for sample {sample}" >&2; exit 1; }
 """
 
 [rules.resources]
@@ -5579,12 +5644,32 @@ description = "Parse the rastair mbias output to trim values with plot_mbias.R /
 when = "config.taps_caller == \"rastair\" && config.trim_OT == \"\" && config.trim_OB == \"\" && ((config.aligner == \"bwameth\" && (config.taps || config.illumina_5base)) || config.aligner == \"bwamem\" || (config.aligner == \"bwamem3\" && (config.taps || config.illumina_5base)))"
 depends_on = ["config_guard"]
 shell = """
-plot_mbias.R --pdf -o {sample}.rastair_mbias_processed.pdf "{input[0]}" > {sample}.rastair_mbias_processed.txt || { echo "error: plot_mbias.R failed for sample {sample}" >&2; exit 1; }
+set -euo pipefail
+root=$PWD
+SCRATCH=$(mktemp -d "${TMPDIR:-/tmp}/rastair_mbiasparser.{sample}.XXXXXX") || exit 1
+trap 'rm -rf "$SCRATCH"' EXIT
+rm -f "{output[0]}" "{output[1]}" || { echo "error: rastair mbiasparser: could not clear the stale outputs for sample {sample}" >&2; exit 1; }
+mkdir -p "$(dirname "{output[0]}")" "$(dirname "{output[1]}")" || { echo "error: rastair mbiasparser: could not create the output directory for sample {sample}" >&2; exit 1; }
+mbias_in="{input[0]}"
+case "$mbias_in" in /*) ;; *) mbias_in="$root/$mbias_in" ;; esac
+if [ ! -s "$mbias_in" ]; then
+    echo "error: rastair mbiasparser: no M-bias table for sample {sample} ($mbias_in)" >&2
+    exit 1
+fi
+if ! ( cd "$SCRATCH" && plot_mbias.R --pdf -o "{sample}.rastair_mbias_processed.pdf" "$mbias_in" > "{sample}.rastair_mbias_processed.txt" ); then
+    echo "error: plot_mbias.R failed for sample {sample}" >&2
+    exit 1
+fi
 # Fail fast on an empty rastair mbias input (plot_mbias.R writes nothing).
-[ -s {sample}.rastair_mbias_processed.txt ] || { echo "error: plot_mbias.R produced no output for sample {sample}" >&2; exit 1; }
-parse_mbias.R {sample}.rastair_mbias_processed.txt {sample}.rastair_mbias_processed.csv || { echo "error: parse_mbias.R failed for sample {sample}" >&2; exit 1; }
-mv {sample}.rastair_mbias_processed.pdf "{output[0]}" || { echo "error: plot_mbias.R wrote no PDF for sample {sample}" >&2; exit 1; }
-mv {sample}.rastair_mbias_processed.csv "{output[1]}" || { echo "error: parse_mbias.R wrote no CSV for sample {sample}" >&2; exit 1; }
+[ -s "$SCRATCH/{sample}.rastair_mbias_processed.txt" ] || { echo "error: plot_mbias.R produced no output for sample {sample}" >&2; exit 1; }
+[ -s "$SCRATCH/{sample}.rastair_mbias_processed.pdf" ] || { echo "error: plot_mbias.R wrote no PDF for sample {sample}" >&2; exit 1; }
+if ! ( cd "$SCRATCH" && parse_mbias.R "{sample}.rastair_mbias_processed.txt" "{sample}.rastair_mbias_processed.csv" ); then
+    echo "error: parse_mbias.R failed for sample {sample}" >&2
+    exit 1
+fi
+[ -s "$SCRATCH/{sample}.rastair_mbias_processed.csv" ] || { echo "error: parse_mbias.R wrote no CSV for sample {sample}" >&2; exit 1; }
+mv "$SCRATCH/{sample}.rastair_mbias_processed.pdf" "{output[0]}" || { echo "error: could not publish the M-bias PDF for sample {sample}" >&2; exit 1; }
+mv "$SCRATCH/{sample}.rastair_mbias_processed.csv" "{output[1]}" || { echo "error: could not publish the M-bias CSV for sample {sample}" >&2; exit 1; }
 """
 
 [rules.resources]
@@ -5669,19 +5754,30 @@ description = "Call C->T conversion rates with rastair 0.8 call (TAPS, bwamem br
 when = "config.aligner == \"bwamem\" && config.taps_caller == \"rastair\""
 depends_on = ["samtools_faidx", "config_guard"]
 shell = """
+set -euo pipefail
+SCRATCH=$(mktemp -d "${TMPDIR:-/tmp}/rastair_call_bwamem.{sample}.XXXXXX") || exit 1
+trap 'rm -rf "$SCRATCH"' EXIT
+rm -f "{output[0]}" || { echo "error: rastair call: could not clear the stale output for sample {sample}" >&2; exit 1; }
+mkdir -p "$(dirname "{output[0]}")" || { echo "error: rastair call: could not create the output directory for sample {sample}" >&2; exit 1; }
 if [ "{meta.endedness}" = "SE" ]; then
     echo "warning: rastair 0.8 (--taps_caller rastair) only calls properly paired reads, so single-end sample {sample} gets no methylation calls. Use --taps_caller rastair2 for single-end TAPS data." >&2
 fi
 trim_OT="${OXO_CFG_TRIM_OT}"; trim_OB="${OXO_CFG_TRIM_OB}"
 if [ -n "$trim_OT" ] || [ -n "$trim_OB" ]; then
-    [ -z "$trim_OT" ] && trim_OT="0,0,0,0"
-    [ -z "$trim_OB" ] && trim_OB="0,0,0,0"
+    if [ -z "$trim_OT" ]; then trim_OT="0,0,0,0"; fi
+    if [ -z "$trim_OB" ]; then trim_OB="0,0,0,0"; fi
+elif [ -f "{input[2]}" ]; then
+    trim_OT=$(awk 'NR == 1 { print; exit }' "{input[2]}") || trim_OT=""
+    trim_OB=$(awk 'NR == 2 { print; exit }' "{input[2]}") || trim_OB=""
 else
-    trim_OT=$(head -n 1 "{input[2]}")
-    trim_OB=$(head -n 2 "{input[2]}" | tail -n 1)
+    trim_OT=""; trim_OB=""
 fi
 if [ -z "$trim_OT" ] || [ -z "$trim_OB" ]; then
     echo "error: no rastair trims from the M-bias parser and no trim_OT/trim_OB given" >&2
+    exit 1
+fi
+if [ ! -f "{input[0]}" ]; then
+    echo "error: rastair call failed for sample {sample}: no input BAM ({input[0]})" >&2
     exit 1
 fi
 rastair call \\
@@ -5689,9 +5785,9 @@ rastair call \\
     --nOT "$trim_OT" \\
     --nOB "$trim_OB" \\
     --fasta-file refs/FastaRef/reference.fa \\
-    "{input[0]}" > {sample}.rastair_call.txt || { echo "error: rastair call failed for sample {sample}" >&2; exit 1; }
-[ -s {sample}.rastair_call.txt ] || { echo "error: rastair call produced no output for sample {sample}" >&2; exit 1; }
-mv {sample}.rastair_call.txt "{output[0]}" || { echo "error: could not publish the rastair call output for sample {sample}" >&2; exit 1; }
+    "{input[0]}" > "$SCRATCH/{sample}.rastair_call.txt" || { echo "error: rastair call failed for sample {sample}" >&2; exit 1; }
+[ -s "$SCRATCH/{sample}.rastair_call.txt" ] || { echo "error: rastair call produced no output for sample {sample}" >&2; exit 1; }
+mv "$SCRATCH/{sample}.rastair_call.txt" "{output[0]}" || { echo "error: could not publish the rastair call output for sample {sample}" >&2; exit 1; }
 """
 
 [rules.resources]
@@ -5725,18 +5821,29 @@ description = "Call C->T conversion rates with rastair 0.8 call (TAPS, bwamem3 b
 when = "config.aligner == \"bwamem3\" && (config.taps || config.illumina_5base) && config.taps_caller == \"rastair\""
 depends_on = ["samtools_faidx", "config_guard"]
 shell = """
+set -euo pipefail
+SCRATCH=$(mktemp -d "${TMPDIR:-/tmp}/rastair_call_bwamem3.{sample}.XXXXXX") || exit 1
+trap 'rm -rf "$SCRATCH"' EXIT
+rm -f "{output[0]}" || { echo "error: rastair call: could not clear the stale output for sample {sample}" >&2; exit 1; }
+mkdir -p "$(dirname "{output[0]}")" || { echo "error: rastair call: could not create the output directory for sample {sample}" >&2; exit 1; }
 if [ "{meta.endedness}" = "SE" ]; then
     echo "warning: rastair 0.8 (--taps_caller rastair) only calls properly paired reads, so single-end sample {sample} gets no methylation calls. Use --taps_caller rastair2 for single-end TAPS data." >&2
 fi
 bam="{input[0]}"
-[ ! -f "$bam" ] && bam="{input[2]}"
+if [ ! -f "$bam" ]; then bam="{input[2]}"; fi
+if [ ! -f "$bam" ]; then
+    echo "error: rastair call failed for sample {sample}: no bwamem3 BAM found ({input[0]} or {input[2]})" >&2
+    exit 1
+fi
 trim_OT="${OXO_CFG_TRIM_OT}"; trim_OB="${OXO_CFG_TRIM_OB}"
 if [ -n "$trim_OT" ] || [ -n "$trim_OB" ]; then
-    [ -z "$trim_OT" ] && trim_OT="0,0,0,0"
-    [ -z "$trim_OB" ] && trim_OB="0,0,0,0"
+    if [ -z "$trim_OT" ]; then trim_OT="0,0,0,0"; fi
+    if [ -z "$trim_OB" ]; then trim_OB="0,0,0,0"; fi
+elif [ -f "{input[4]}" ]; then
+    trim_OT=$(awk 'NR == 1 { print; exit }' "{input[4]}") || trim_OT=""
+    trim_OB=$(awk 'NR == 2 { print; exit }' "{input[4]}") || trim_OB=""
 else
-    trim_OT=$(head -n 1 "{input[4]}")
-    trim_OB=$(head -n 2 "{input[4]}" | tail -n 1)
+    trim_OT=""; trim_OB=""
 fi
 if [ -z "$trim_OT" ] || [ -z "$trim_OB" ]; then
     echo "error: no rastair trims from the M-bias parser and no trim_OT/trim_OB given" >&2
@@ -5747,9 +5854,9 @@ rastair call \\
     --nOT "$trim_OT" \\
     --nOB "$trim_OB" \\
     --fasta-file refs/FastaRef/reference.fa \\
-    "$bam" > {sample}.rastair_call.txt || { echo "error: rastair call failed for sample {sample}" >&2; exit 1; }
-[ -s {sample}.rastair_call.txt ] || { echo "error: rastair call produced no output for sample {sample}" >&2; exit 1; }
-mv {sample}.rastair_call.txt "{output[0]}" || { echo "error: could not publish the rastair call output for sample {sample}" >&2; exit 1; }
+    "$bam" > "$SCRATCH/{sample}.rastair_call.txt" || { echo "error: rastair call failed for sample {sample}" >&2; exit 1; }
+[ -s "$SCRATCH/{sample}.rastair_call.txt" ] || { echo "error: rastair call produced no output for sample {sample}" >&2; exit 1; }
+mv "$SCRATCH/{sample}.rastair_call.txt" "{output[0]}" || { echo "error: could not publish the rastair call output for sample {sample}" >&2; exit 1; }
 """
 
 [rules.resources]
@@ -5829,6 +5936,8 @@ when = "(config.taps || config.illumina_5base) && config.aligner == \"bwameth\" 
 depends_on = ["samtools_faidx", "config_guard"]
 shell = """
 set -euo pipefail
+rm -f "{output[0]}" "{output[1]}" || { echo "error: rastair2 mbias: could not clear the stale outputs for sample {sample}" >&2; exit 1; }
+mkdir -p "$(dirname "{output[0]}")" "$(dirname "{output[1]}")" || { echo "error: rastair2 mbias: could not create the output directory for sample {sample}" >&2; exit 1; }
 prefix={sample}
 if [ -n "${OXO_CFG_RASTAIR2_MBIAS_REGION}" ]; then
     region="${OXO_CFG_RASTAIR2_MBIAS_REGION}"
@@ -5869,16 +5978,28 @@ if [ "$reads_with_cpgs" -gt 0 ]; then
         --threads {threads} \\
         --bed "$SCRATCH/per_read.bed.gz" \\
         --output-prefix . )
-    mv "$SCRATCH/qc_report.html" "$SCRATCH/$prefix.mbias.html"
+    if [ ! -s "$SCRATCH/qc_report.html" ]; then
+        echo "error: rastair2 mbias wrote no M-bias HTML for sample {sample}" >&2
+        exit 1
+    fi
+    mv "$SCRATCH/qc_report.html" "$SCRATCH/$prefix.mbias.html" || { echo "error: rastair2 mbias: could not stage the M-bias HTML for sample {sample}" >&2; exit 1; }
 else
     echo "<html><body><p>$prefix: no reads with CpGs in range, so no M-bias estimate.</p></body></html>" > "$SCRATCH/$prefix.mbias.html"
+fi
+if [ ! -s "$SCRATCH/$prefix.mbias.html" ]; then
+    echo "error: rastair2 mbias wrote no M-bias HTML for sample {sample}" >&2
+    exit 1
 fi
 rm -f "$SCRATCH/per_read.bed.gz" "$SCRATCH/per_read.bed.gz.tbi"
 # Choose the cutoffs for the longest contig, as upstream does in Nextflow;
 # write an empty file when there is no estimate so the call runs untrimmed.
-bin/select_mbias_cutoffs.sh "$prefix" "{input[3]}" "$SCRATCH/$prefix.cutoffs.txt" "$SCRATCH"/*_cutoffs.txt
-mv "$SCRATCH/$prefix.mbias.html" "{output[0]}"
-mv "$SCRATCH/$prefix.cutoffs.txt" "{output[1]}"
+if ! bin/select_mbias_cutoffs.sh "$prefix" "{input[3]}" "$SCRATCH/$prefix.cutoffs.txt" "$SCRATCH"/*_cutoffs.txt; then
+    echo "error: could not select the rastair2 M-bias cutoffs for sample {sample}" >&2
+    exit 1
+fi
+[ -f "$SCRATCH/$prefix.cutoffs.txt" ] || { echo "error: rastair2 mbias wrote no cutoffs file for sample {sample}" >&2; exit 1; }
+mv "$SCRATCH/$prefix.mbias.html" "{output[0]}" || { echo "error: rastair2 mbias: could not publish the M-bias HTML for sample {sample}" >&2; exit 1; }
+mv "$SCRATCH/$prefix.cutoffs.txt" "{output[1]}" || { echo "error: rastair2 mbias: could not publish the cutoffs for sample {sample}" >&2; exit 1; }
 """
 
 [rules.resources]
@@ -5915,6 +6036,8 @@ when = "config.aligner == \"bwamem\" && config.taps_caller == \"rastair2\" && co
 depends_on = ["samtools_faidx", "config_guard"]
 shell = """
 set -euo pipefail
+rm -f "{output[0]}" "{output[1]}" || { echo "error: rastair2 mbias: could not clear the stale outputs for sample {sample}" >&2; exit 1; }
+mkdir -p "$(dirname "{output[0]}")" "$(dirname "{output[1]}")" || { echo "error: rastair2 mbias: could not create the output directory for sample {sample}" >&2; exit 1; }
 prefix={sample}
 if [ -n "${OXO_CFG_RASTAIR2_MBIAS_REGION}" ]; then
     region="${OXO_CFG_RASTAIR2_MBIAS_REGION}"
@@ -5955,16 +6078,28 @@ if [ "$reads_with_cpgs" -gt 0 ]; then
         --threads {threads} \\
         --bed "$SCRATCH/per_read.bed.gz" \\
         --output-prefix . )
-    mv "$SCRATCH/qc_report.html" "$SCRATCH/$prefix.mbias.html"
+    if [ ! -s "$SCRATCH/qc_report.html" ]; then
+        echo "error: rastair2 mbias wrote no M-bias HTML for sample {sample}" >&2
+        exit 1
+    fi
+    mv "$SCRATCH/qc_report.html" "$SCRATCH/$prefix.mbias.html" || { echo "error: rastair2 mbias: could not stage the M-bias HTML for sample {sample}" >&2; exit 1; }
 else
     echo "<html><body><p>$prefix: no reads with CpGs in range, so no M-bias estimate.</p></body></html>" > "$SCRATCH/$prefix.mbias.html"
+fi
+if [ ! -s "$SCRATCH/$prefix.mbias.html" ]; then
+    echo "error: rastair2 mbias wrote no M-bias HTML for sample {sample}" >&2
+    exit 1
 fi
 rm -f "$SCRATCH/per_read.bed.gz" "$SCRATCH/per_read.bed.gz.tbi"
 # Choose the cutoffs for the longest contig, as upstream does in Nextflow;
 # write an empty file when there is no estimate so the call runs untrimmed.
-bin/select_mbias_cutoffs.sh "$prefix" "{input[3]}" "$SCRATCH/$prefix.cutoffs.txt" "$SCRATCH"/*_cutoffs.txt
-mv "$SCRATCH/$prefix.mbias.html" "{output[0]}"
-mv "$SCRATCH/$prefix.cutoffs.txt" "{output[1]}"
+if ! bin/select_mbias_cutoffs.sh "$prefix" "{input[3]}" "$SCRATCH/$prefix.cutoffs.txt" "$SCRATCH"/*_cutoffs.txt; then
+    echo "error: could not select the rastair2 M-bias cutoffs for sample {sample}" >&2
+    exit 1
+fi
+[ -f "$SCRATCH/$prefix.cutoffs.txt" ] || { echo "error: rastair2 mbias wrote no cutoffs file for sample {sample}" >&2; exit 1; }
+mv "$SCRATCH/$prefix.mbias.html" "{output[0]}" || { echo "error: rastair2 mbias: could not publish the M-bias HTML for sample {sample}" >&2; exit 1; }
+mv "$SCRATCH/$prefix.cutoffs.txt" "{output[1]}" || { echo "error: rastair2 mbias: could not publish the cutoffs for sample {sample}" >&2; exit 1; }
 """
 
 [rules.resources]
@@ -6004,6 +6139,8 @@ when = "config.aligner == \"bwamem3\" && (config.taps || config.illumina_5base) 
 depends_on = ["samtools_faidx", "config_guard"]
 shell = """
 set -euo pipefail
+rm -f "{output[0]}" "{output[1]}" || { echo "error: rastair2 mbias: could not clear the stale outputs for sample {sample}" >&2; exit 1; }
+mkdir -p "$(dirname "{output[0]}")" "$(dirname "{output[1]}")" || { echo "error: rastair2 mbias: could not create the output directory for sample {sample}" >&2; exit 1; }
 bam="{input[0]}"
 if [ ! -f "$bam" ]; then
     bam="{input[2]}"
@@ -6048,14 +6185,26 @@ if [ "$reads_with_cpgs" -gt 0 ]; then
         --threads {threads} \\
         --bed "$SCRATCH/per_read.bed.gz" \\
         --output-prefix . )
-    mv "$SCRATCH/qc_report.html" "$SCRATCH/$prefix.mbias.html"
+    if [ ! -s "$SCRATCH/qc_report.html" ]; then
+        echo "error: rastair2 mbias wrote no M-bias HTML for sample {sample}" >&2
+        exit 1
+    fi
+    mv "$SCRATCH/qc_report.html" "$SCRATCH/$prefix.mbias.html" || { echo "error: rastair2 mbias: could not stage the M-bias HTML for sample {sample}" >&2; exit 1; }
 else
     echo "<html><body><p>$prefix: no reads with CpGs in range, so no M-bias estimate.</p></body></html>" > "$SCRATCH/$prefix.mbias.html"
 fi
+if [ ! -s "$SCRATCH/$prefix.mbias.html" ]; then
+    echo "error: rastair2 mbias wrote no M-bias HTML for sample {sample}" >&2
+    exit 1
+fi
 rm -f "$SCRATCH/per_read.bed.gz" "$SCRATCH/per_read.bed.gz.tbi"
-bin/select_mbias_cutoffs.sh "$prefix" "{input[5]}" "$SCRATCH/$prefix.cutoffs.txt" "$SCRATCH"/*_cutoffs.txt
-mv "$SCRATCH/$prefix.mbias.html" "{output[0]}"
-mv "$SCRATCH/$prefix.cutoffs.txt" "{output[1]}"
+if ! bin/select_mbias_cutoffs.sh "$prefix" "{input[5]}" "$SCRATCH/$prefix.cutoffs.txt" "$SCRATCH"/*_cutoffs.txt; then
+    echo "error: could not select the rastair2 M-bias cutoffs for sample {sample}" >&2
+    exit 1
+fi
+[ -f "$SCRATCH/$prefix.cutoffs.txt" ] || { echo "error: rastair2 mbias wrote no cutoffs file for sample {sample}" >&2; exit 1; }
+mv "$SCRATCH/$prefix.mbias.html" "{output[0]}" || { echo "error: rastair2 mbias: could not publish the M-bias HTML for sample {sample}" >&2; exit 1; }
+mv "$SCRATCH/$prefix.cutoffs.txt" "{output[1]}" || { echo "error: rastair2 mbias: could not publish the cutoffs for sample {sample}" >&2; exit 1; }
 """
 
 [rules.resources]
@@ -6108,6 +6257,11 @@ description = "Call methylation and SNVs with rastair 2 (TAPS/5-Base)"
 when = "config.taps_caller == \"rastair2\" && ((config.aligner == \"bwameth\" && (config.taps || config.illumina_5base)) || config.aligner == \"bwamem\" || (config.aligner == \"bwamem3\" && (config.taps || config.illumina_5base)))"
 depends_on = ["samtools_faidx", "config_guard"]
 shell = """
+set -euo pipefail
+SCRATCH=$(mktemp -d "${TMPDIR:-/tmp}/rastair2_call.{sample}.XXXXXX") || exit 1
+trap 'rm -rf "$SCRATCH"' EXIT
+rm -f "{output[0]}" "{output[1]}" "{output[2]}" "{output[3]}" || { echo "error: rastair2 call: could not clear the stale outputs for sample {sample}" >&2; exit 1; }
+mkdir -p "$(dirname "{output[0]}")" || { echo "error: rastair2 call: could not create the output directory for sample {sample}" >&2; exit 1; }
 case "${OXO_CFG_ALIGNER}" in
     bwameth) bam="{input[0]}"; bai="{input[1]}" ;;
     bwamem)  bam="{input[2]}"; bai="{input[3]}" ;;
@@ -6127,8 +6281,8 @@ fi
 trim=""
 trim_OT="${OXO_CFG_TRIM_OT}"; trim_OB="${OXO_CFG_TRIM_OB}"
 if [ -n "$trim_OT" ] || [ -n "$trim_OB" ]; then
-    [ -z "$trim_OT" ] && trim_OT="0,0,0,0"
-    [ -z "$trim_OB" ] && trim_OB="0,0,0,0"
+    if [ -z "$trim_OT" ]; then trim_OT="0,0,0,0"; fi
+    if [ -z "$trim_OB" ]; then trim_OB="0,0,0,0"; fi
     trim="--nOT $trim_OT --nOB $trim_OB"
 elif [ -f "{input[8]}" ] && [ "$(grep -c . "{input[8]}")" -eq 2 ]; then
     trim="--nOT $(sed -n 1p "{input[8]}") --nOB $(sed -n 2p "{input[8]}")"
@@ -6136,13 +6290,13 @@ elif [ -f "{input[8]}" ]; then
     echo "warning: {input[8]} does not have M-bias cutoffs for both strands (OT and OB): calling without trims" >&2
 fi
 unpaired=""
-[ "{meta.endedness}" = "SE" ] && unpaired="--unpaired"
+if [ "{meta.endedness}" = "SE" ]; then unpaired="--unpaired"; fi
 guess=""
 if [ "${OXO_CFG_NON_DIRECTIONAL}" = "true" ] || [ "${OXO_CFG_PBAT}" = "true" ] || [ "${OXO_CFG_ZYMO}" = "true" ] || [ "${OXO_CFG_SINGLE_CELL}" = "true" ]; then
     guess="--guess-read-orientation"
 fi
 cpgs="--cpgs-only"
-[ "${OXO_CFG_RASTAIR2_ALL_SITES}" = "true" ] && cpgs=""
+if [ "${OXO_CFG_RASTAIR2_ALL_SITES}" = "true" ]; then cpgs=""; fi
 ml=""
 if [ "${OXO_CFG_RASTAIR2_NO_ML}" = "true" ]; then
     ml="--no-ml"
@@ -6157,14 +6311,17 @@ rastair call \\
     $trim \\
     --threads {threads} \\
     --fasta-file refs/FastaRef/reference.fa \\
-    --vcf {sample}.vcf.gz \\
-    --bed {sample}.bed.gz \\
+    --vcf "$SCRATCH/{sample}.vcf.gz" \\
+    --bed "$SCRATCH/{sample}.bed.gz" \\
     "$bam" || { echo "error: rastair call failed for sample {sample}" >&2; exit 1; }
-tabix -p vcf {sample}.vcf.gz || { echo "error: tabix failed for sample {sample}" >&2; exit 1; }
-mv {sample}.vcf.gz "{output[0]}" || { echo "error: rastair2 call wrote no VCF for sample {sample}" >&2; exit 1; }
-mv {sample}.vcf.gz.tbi "{output[1]}" || { echo "error: rastair2 call wrote no VCF index for sample {sample}" >&2; exit 1; }
-mv {sample}.bed.gz "{output[2]}" || { echo "error: rastair2 call wrote no BED for sample {sample}" >&2; exit 1; }
-mv {sample}.bed.gz.tbi "{output[3]}" || { echo "error: rastair2 call wrote no BED index for sample {sample}" >&2; exit 1; }
+tabix -p vcf "$SCRATCH/{sample}.vcf.gz" || { echo "error: tabix failed for sample {sample}" >&2; exit 1; }
+for ext in vcf.gz vcf.gz.tbi bed.gz bed.gz.tbi; do
+    [ -s "$SCRATCH/{sample}.$ext" ] || { echo "error: rastair2 call wrote no $ext for sample {sample}" >&2; exit 1; }
+done
+mv "$SCRATCH/{sample}.vcf.gz" "{output[0]}" || { echo "error: rastair2 call: could not publish the VCF for sample {sample}" >&2; exit 1; }
+mv "$SCRATCH/{sample}.vcf.gz.tbi" "{output[1]}" || { echo "error: rastair2 call: could not publish the VCF index for sample {sample}" >&2; exit 1; }
+mv "$SCRATCH/{sample}.bed.gz" "{output[2]}" || { echo "error: rastair2 call: could not publish the BED for sample {sample}" >&2; exit 1; }
+mv "$SCRATCH/{sample}.bed.gz.tbi" "{output[3]}" || { echo "error: rastair2 call: could not publish the BED index for sample {sample}" >&2; exit 1; }
 """
 
 [rules.resources]
@@ -6201,14 +6358,14 @@ description = "Summarise the rastair 2 VCF with bcftools stats"
 when = "config.taps_caller == \"rastair2\" && ((config.aligner == \"bwameth\" && (config.taps || config.illumina_5base)) || config.aligner == \"bwamem\" || (config.aligner == \"bwamem3\" && (config.taps || config.illumina_5base)))"
 depends_on = ["config_guard"]
 shell = """
-rm -f {sample}.bcftools_stats.txt
-if ! bcftools stats "{input[0]}" > {sample}.bcftools_stats.txt; then
-    echo "error: bcftools stats failed for sample {sample}" >&2
-    rm -f {sample}.bcftools_stats.txt
-    exit 1
-fi
-[ -s {sample}.bcftools_stats.txt ] || { echo "error: bcftools stats wrote no output for sample {sample}" >&2; exit 1; }
-mv {sample}.bcftools_stats.txt "{output[0]}" || { echo "error: could not publish the bcftools stats for sample {sample}" >&2; exit 1; }
+set -euo pipefail
+SCRATCH=$(mktemp -d "${TMPDIR:-/tmp}/bcftools_stats.{sample}.XXXXXX") || exit 1
+trap 'rm -rf "$SCRATCH"' EXIT
+rm -f "{output[0]}" || { echo "error: bcftools stats: could not clear the stale output for sample {sample}" >&2; exit 1; }
+mkdir -p "$(dirname "{output[0]}")" || { echo "error: bcftools stats: could not create the output directory for sample {sample}" >&2; exit 1; }
+bcftools stats "{input[0]}" > "$SCRATCH/{sample}.bcftools_stats.txt" || { echo "error: bcftools stats failed for sample {sample}" >&2; exit 1; }
+[ -s "$SCRATCH/{sample}.bcftools_stats.txt" ] || { echo "error: bcftools stats wrote no output for sample {sample}" >&2; exit 1; }
+mv "$SCRATCH/{sample}.bcftools_stats.txt" "{output[0]}" || { echo "error: could not publish the bcftools stats for sample {sample}" >&2; exit 1; }
 """
 
 [rules.resources]
@@ -7955,42 +8112,99 @@ when = "config.control_fasta != \"\" && (config.aligner == \"bismark\" || config
 depends_on = ["config_guard"]
 shell = """
 set -euo pipefail
+rm -f "{output[0]}" || { echo "error: control_fasta_check: could not clear the stale marker" >&2; exit 1; }
 fasta="${OXO_CFG_CONTROL_FASTA}"
-if gzip -cd -- "$fasta" > /dev/null 2>&1; then
-    read_fasta() { gzip -cd -- "$fasta"; }
-else
-    read_fasta() { cat -- "$fasta"; }
-fi
+# Upstream GUNZIP strips the .gz suffix; checkControlFasta reports that name.
+fasta_name=$(basename "$fasta")
+case "$fasta" in
+    *.gz) read_fasta() { gzip -cd -- "$fasta"; }; fasta_name=${fasta_name%.gz} ;;
+    *)    read_fasta() { cat -- "$fasta"; } ;;
+esac
 bytes=$(read_fasta | wc -c | tr -d ' ')
 if [ "$bytes" -gt 10000000 ]; then
-    echo "warning: --control_fasta $fasta is $((bytes / 1000000)) MB: it is meant for small spike-in sequences such as lambda and pUC19. Its names and sequences are not checked beyond this rule." >&2
-fi
-read_fasta | awk '
-    function fail(msg) { print "error: --control_fasta: " msg > "/dev/stderr"; failed = 1 }
-    BEGIN { id = ""; bases = 0; n = 0 }
-    {
-        sub(/\r$/, "")
-        if ($0 ~ /^>/) {
-            if (id != "" && bases == 0) fail("record " id " has no sequence")
-            header = substr($0, 2)
-            split(header, parts, /[ \t]+/)
-            id = parts[1]
-            n++
-            if (id == "") fail("a record has an empty name")
-            else if (id !~ /^[A-Za-z0-9._:|+@~-]+$/) fail("sequence name " id " may only hold letters, digits and ._:|+@~-")
-            if (seen[id]++) fail("name " id " appears more than once")
-            bases = 0
-            next
+    # Upstream skips the name/sequence checks above 10 MB.
+    echo "warning: --control_fasta $fasta_name is $(( (bytes + 500000) / 1000000 )) MB: it is meant for small spike-in sequences such as lambda and pUC19. Its names and sequences are not checked." >&2
+else
+    read_fasta | awk -v fasta_name="$fasta_name" '
+        function trimmed(s) {
+            gsub(/^[ \t\r\f]+/, "", s)
+            gsub(/[ \t\r\f]+$/, "", s)
+            return s
         }
-        gsub(/[ \t\r]/, "", $0)
-        bases += length($0)
-    }
-    END {
-        if (n == 0) fail("the FASTA holds no sequences")
-        else if (id != "" && bases == 0) fail("record " id " has no sequence")
-        if (failed) exit 1
-    }
-'
+        BEGIN { n = 0; bases = 0 }
+        {
+            sub(/\r$/, "")
+            if (substr($0, 1, 1) == ">") {
+                if (n > 0 && bases == 0) empty[n] = 1
+                line = $0
+                rest = substr(line, 2)
+                tmp = rest
+                sub(/^[ \t\f]+/, "", tmp)
+                id = ""
+                if (tmp != "") {
+                    split(tmp, parts, /[ \t\f]+/)
+                    id = parts[1]
+                }
+                # Bismark names a sequence by the whole header when a space
+                # directly follows ">" (upstream keeps the leading ">").
+                if (length(line) > 1 && substr(line, 2, 1) ~ /[ \t\f]/) id = line
+                n++
+                ids[n] = id
+                bases = 0
+                next
+            }
+            bases += length(trimmed($0))
+        }
+        END {
+            if (n > 0 && bases == 0) empty[n] = 1
+            if (n == 0) {
+                printf "error: --control_fasta %s holds no sequences.\\n", fasta_name > "/dev/stderr"
+                exit 1
+            }
+            msg = ""
+            first = 1
+            for (i = 1; i <= n; i++) {
+                if (empty[i]) {
+                    if (!first) msg = msg ", "
+                    msg = msg ids[i]
+                    first = 0
+                }
+            }
+            if (!first) {
+                printf "error: --control_fasta: these records have no sequence: %s\\n", msg > "/dev/stderr"
+                exit 1
+            }
+            msg = ""
+            first = 1
+            for (i = 1; i <= n; i++) {
+                if (ids[i] !~ /^[A-Za-z0-9._:|+@~-]+$/) {
+                    if (!first) msg = msg ", "
+                    msg = msg sprintf("%c%s%c", 39, ids[i], 39)
+                    first = 0
+                }
+            }
+            if (!first) {
+                printf "error: --control_fasta: sequence names may only hold letters, digits and ._:|+@~-, got: %s\\n", msg > "/dev/stderr"
+                exit 1
+            }
+            for (i = 1; i <= n; i++) count[ids[i]]++
+            msg = ""
+            first = 1
+            for (i = 1; i <= n; i++) {
+                if (count[ids[i]] > 1 && !seen[ids[i]]) {
+                    if (!first) msg = msg ", "
+                    msg = msg ids[i]
+                    first = 0
+                    seen[ids[i]] = 1
+                }
+            }
+            if (!first) {
+                printf "error: --control_fasta names these sequences more than once: %s\\n", msg > "/dev/stderr"
+                exit 1
+            }
+        }
+    '
+fi
 mkdir -p refs
 printf 'checked\n' > "{output[0]}"
 """
@@ -8155,16 +8369,47 @@ if [ -z "$bam" ] || [ ! -f "$bam" ]; then
 fi
 bam_name=$(basename "$bam")
 # ------------------------------------------------- controlReadsWarning
-awk -F '\t' -v control_reads="${OXO_CFG_CONTROL_READS}" '
-    $1 == "Sequences analysed in total:" { analysed += $2; pairs = 0 }
-    $1 == "Sequence pairs analysed in total:" { analysed += $2; pairs = 1 }
-    $1 == "Number of alignments with a unique best hit from the different alignments:" { unique += $2 }
-    $1 == "Number of paired-end alignments with a unique best hit:" { unique += $2 }
+# Upstream fastq_controls_bismark controlReadsWarning: parse the Bismark
+# alignment report(s), warn when fewer than 100 uniquely aligned reads were
+# seen, and distinguish a subsampled run (--control_reads) with its advice.
+awk -v control_reads="${OXO_CFG_CONTROL_READS}" '
+    {
+        pos = index($0, "\\t")
+        if (pos == 0) next
+        key = substr($0, 1, pos - 1)
+        val = substr($0, pos + 1)
+        sub(/^[ \\t\\r]+/, "", val)
+        sub(/[ \\t\\r]+$/, "", val)
+        if (val !~ /^[0-9]+$/) next
+        n = val + 0
+        if (key == "Sequences analysed in total:" || key == "Sequence pairs analysed in total:") {
+            analysed += n
+            have_analysed = 1
+            if (key == "Sequence pairs analysed in total:") pairs = 1
+        } else if (key == "Number of alignments with a unique best hit from the different alignments:" || key == "Number of paired-end alignments with a unique best hit:") {
+            unique += n
+            have_unique = 1
+        }
+    }
     END {
-        if (analysed > 0 && unique < 100) {
-            unit = pairs ? "read pairs" : "reads"
-            first = (control_reads != "0" && analysed >= control_reads) ? "the first " : "the "
-            printf "--control_fasta: %s of %s%d %s of sample {sample} aligned uniquely to the controls, too few for reliable control figures.\\n", (unique == 0 ? "none" : "only " unique), first, analysed, unit > "/dev/stderr"
+        if (!have_analysed || !have_unique) exit 0
+        if (analysed == 0 || unique >= 100) exit 0
+        subsampled = (control_reads + 0 > 0 && analysed >= control_reads + 0)
+        first = subsampled ? "the first " : "the "
+        unit = pairs ? "read pairs" : "reads"
+        head = sprintf("--control_fasta: %s of %s%d %s of sample {sample} aligned uniquely to the controls", (unique == 0 ? "none" : "only " unique), first, analysed, unit)
+        if (unique == 0) {
+            if (subsampled) {
+                print "warning: " head ". Either the library has none of these controls, or its FASTQ is not in sequencer order (e.g. regenerated from a sorted BAM, as some SRA runs are); --control_reads 0 aligns every read." > "/dev/stderr"
+            } else {
+                print "warning: " head "; the library may have none of these controls." > "/dev/stderr"
+            }
+        } else {
+            if (subsampled) {
+                print "warning: " head ", too few for reliable control figures. Raise --control_reads, or use --control_reads 0 if the FASTQ is not in sequencer order (e.g. regenerated from a sorted BAM)." > "/dev/stderr"
+            } else {
+                print "warning: " head ", too few for reliable control figures." > "/dev/stderr"
+            }
         }
     }
 ' "$report"
@@ -8175,7 +8420,7 @@ awk -F '\t' -v control_reads="${OXO_CFG_CONTROL_READS}" '
 # R2 ignore options exactly like the meta.single_end gating there.
 ext_args=()
 if [ "${OXO_CFG_COMPREHENSIVE}" = "true" ]; then ext_args+=(--comprehensive); fi
-if [ -n "${OXO_CFG_METH_CUTOFF}" ]; then ext_args+=(--cutoff "${OXO_CFG_METH_CUTOFF}"); fi
+if [ -n "${OXO_CFG_METH_CUTOFF}" ] && ! printf '%s\n' "${OXO_CFG_METH_CUTOFF}" | grep -Eq '^[+-]?0+$'; then ext_args+=(--cutoff "${OXO_CFG_METH_CUTOFF}"); fi
 if [ "${OXO_CFG_NOMESEQ}" = "true" ]; then ext_args+=(--CX); fi
 if [ "${OXO_CFG_IGNORE_R1}" -gt 0 ]; then ext_args+=(--ignore "${OXO_CFG_IGNORE_R1}"); fi
 if [ "${OXO_CFG_IGNORE_3PRIME_R1}" -gt 0 ]; then ext_args+=(--ignore_3prime "${OXO_CFG_IGNORE_3PRIME_R1}"); fi
@@ -8318,7 +8563,7 @@ input = [
 optional = "any"
 output = ["{config.out_dir}/methylation_summary/{sample}/"]
 description = "Summarise the methylation calls for MultiQC (General Statistics, beta distribution, per-contig tables)"
-when = "(config.run_methylation_summary || config.control_contigs != \"\" || config.control_fasta != \"\") && !(config.taps_caller == \"rastair2\" && (config.taps || config.illumina_5base || config.aligner == \"bwamem\") && !(config.aligner == \"bismark\" && (config.taps || config.illumina_5base))) && !((config.aligner == \"bismark\" || config.aligner == \"bismark_hisat\") && config.nomeseq)"
+when = "(config.run_methylation_summary || config.control_contigs != \"\" || (config.control_fasta != \"\" && (config.aligner == \"bismark\" || config.aligner == \"bismark_hisat\") && !config.nomeseq && !(config.aligner == \"bismark\" && (config.taps || config.illumina_5base)))) && !(config.taps_caller == \"rastair2\" && (config.taps || config.illumina_5base || config.aligner == \"bwamem\") && !(config.aligner == \"bismark\" && (config.taps || config.illumina_5base))) && !((config.aligner == \"bismark\" || config.aligner == \"bismark_hisat\") && config.nomeseq)"
 depends_on = ["config_guard", "control_contigs_check", "filter_cov_targets", "bedtools_intersect_bwameth", "bedtools_intersect_bwameth_chg", "bedtools_intersect_bwameth_chh", "bedtools_intersect_rastair", "bedtools_intersect_rastair2"]
 shell = """
 set -euo pipefail
@@ -8398,16 +8643,27 @@ else
 fi
 # --------------------------------------------------------------- controls
 controls_included=false
-if [ "${OXO_CFG_CONTROL_FASTA}" != "" ]; then
+# Upstream gates the controls on the effective control_fasta flag (plain
+# bismark/bismark_hisat, no nomeseq, no Bismark 5-Base/TAPS mode). When the
+# control calls/report are missing for a sample, warn and summarise the
+# sample without controls (upstream main.nf log.warn) instead of failing.
+control_fasta_active=false
+if [ -n "${OXO_CFG_CONTROL_FASTA}" ] \
+    && { [ "${OXO_CFG_ALIGNER}" = "bismark" ] || [ "${OXO_CFG_ALIGNER}" = "bismark_hisat" ]; } \
+    && [ "${OXO_CFG_NOMESEQ}" != "true" ] \
+    && ! { [ "${OXO_CFG_ALIGNER}" = "bismark" ] && { [ "${OXO_CFG_TAPS}" = "true" ] || [ "${OXO_CFG_ILLUMINA_5BASE}" = "true" ]; }; }; then
+    control_fasta_active=true
+fi
+if [ "$control_fasta_active" = true ]; then
     if [ ! -f "{input[7]}" ] || [ ! -f "{input[6]}" ]; then
-        echo "error: methylation_summary: control_fasta is configured but sample {sample} has no spike-in control calls/report ({input[7]} / {input[6]})" >&2
-        exit 1
+        echo "warning: No spike-in control calls for sample {sample}: its methylation summary has no controls." >&2
+    else
+        cp "{input[7]}" "$SCRATCH/calls/" || { echo "error: methylation_summary: could not copy the control CX report for sample {sample}" >&2; exit 1; }
+        # The vendored script recognises a Bismark alignment report named
+        # controls.*_report.txt; stage the per-sample report under that name.
+        cp "{input[6]}" "$SCRATCH/calls/controls.{sample}_report.txt" || { echo "error: methylation_summary: could not copy the control alignment report for sample {sample}" >&2; exit 1; }
+        controls_included=true
     fi
-    cp "{input[7]}" "$SCRATCH/calls/" || { echo "error: methylation_summary: could not copy the control CX report for sample {sample}" >&2; exit 1; }
-    # The vendored script recognises a Bismark alignment report named
-    # controls.*_report.txt; stage the per-sample report under that name.
-    cp "{input[6]}" "$SCRATCH/calls/controls.{sample}_report.txt" || { echo "error: methylation_summary: could not copy the control alignment report for sample {sample}" >&2; exit 1; }
-    controls_included=true
 fi
 if [ -z "$(find "$SCRATCH/calls" -type f -print -quit)" ]; then
     echo "error: no methylation calls found to summarise for sample {sample}" >&2
@@ -8539,6 +8795,7 @@ OXO_CFG_ALL_CONTEXTS = "{config.all_contexts}"
 OXO_CFG_CONTROL_CONTIGS = "{config.control_contigs}"
 OXO_CFG_CONTROL_FASTA = "{config.control_fasta}"
 OXO_CFG_ILLUMINA_5BASE = "{config.illumina_5base}"
+OXO_CFG_NOMESEQ = "{config.nomeseq}"
 OXO_CFG_OUT_DIR = "{config.out_dir}"
 OXO_CFG_RUN_TARGETED_SEQUENCING = "{config.run_targeted_sequencing}"
 OXO_CFG_SINGLE_END_MODE = "{config.single_end_mode}"
@@ -10128,7 +10385,15 @@ FASTQC:
   fastqc: 0.12.1
 TRIMGALORE:
   trimgalore: 2.7.0
+GUNZIP:
+  gunzip: 1.13
+CAT_FASTQ:
+  cat: 9.5
 BISMARK_GENOMEPREPARATION:
+  bismark: 3.6.0
+BISMARK_GENOMEPREPARATION_BOWTIE:
+  bismark: 3.6.0
+BISMARK_GENOMEPREPARATION_HISAT:
   bismark: 3.6.0
 BISMARK_ALIGN:
   bismark: 3.6.0
@@ -10137,7 +10402,17 @@ BISMARK_DEDUPLICATE:
   bismark: 3.6.0
 SAMTOOLS_SORT:
   samtools: 1.25
+SAMTOOLS_SORT_PRESEQ:
+  samtools: 1.25
 SAMTOOLS_INDEX:
+  samtools: 1.25
+SAMTOOLS_INDEX_ALIGNMENTS:
+  samtools: 1.25
+SAMTOOLS_INDEX_DEDUPLICATED:
+  samtools: 1.25
+SAMTOOLS_COLLATE:
+  samtools: 1.25
+SELECT_REGION_PAIRS:
   samtools: 1.25
 BISMARK_METHYLATIONEXTRACTOR:
   bismark: 3.6.0
@@ -10153,9 +10428,9 @@ BWAMETH_ALIGN:
   bwameth: 0.2.10
   samtools: 1.25
 BWA_INDEX:
-  bwa: 0.7.19
+  bwa: 0.7.19-r1273
 BWA_MEM:
-  bwa: 0.7.19
+  bwa: 0.7.19-r1273
   samtools: 1.22.1
 BWAMEM3_INDEX:
   bwamem3: 0.18.0
@@ -10214,6 +10489,8 @@ METHURATOR_PLOT:
   methurator: 2.2.0
 METHYLSIEVE:
   methylsieve: 0.3.0
+METHYLSIEVE_REGIONS:
+  methylsieve: 0.3.0
 METHYLSIEVE_SUMMARY:
   gawk: 5.3.1
 FGUMI_EXTRACT:
@@ -10228,11 +10505,16 @@ FGUMI_ZIPPER:
   fgumi: 0.9.0
 FGUMI_SORT:
   fgumi: 0.9.0
+FGUMI_SORT_TEMPLATE:
+  fgumi: 0.9.0
+FGUMI_SORT_COORDINATE:
+  fgumi: 0.9.0
 FGUMI_DEDUP:
   fgumi: 0.9.0
 METHYLATION_SUMMARY:
   gawk: 5.3.1
-  gzip: 1.15
+METHYLATION_SUMMARY_TARGETS:
+  gawk: 5.3.1
 SAMTOOLS_DICT:
   samtools: 1.25
 QUALIMAP_BAMQC:
@@ -10241,8 +10523,22 @@ PRESEQ_LCEXTRAP:
   preseq: 3.2.0
 BEDTOOLS_INTERSECT:
   bedtools: 2.31.1
+WIDEN_TARGETS_CPG:
+  bedtools: 2.31.1
+FILTER_BEDGRAPH_TARGETS:
+  bedtools: 2.31.1
+FILTER_COV_TARGETS:
+  bedtools: 2.31.1
+MERGE_TARGETS:
+  bedtools: 2.31.1
 UNTAR:
   tar: 1.34
+UNTAR_BISMARK:
+  untar: 1.34
+UNTAR_BWAMETH:
+  untar: 1.34
+UNTAR_BWAMEM:
+  untar: 1.34
 MULTIQC:
   multiqc: 1.35
 VERSIONS_EOF
@@ -10428,7 +10724,14 @@ if [ "${OXO_CFG_ALIGNER}" = "bismark" ] || [ "${OXO_CFG_ALIGNER}" = "bismark_his
 fi
 # General methylation summary tables (per sample, written by
 # methylation_summary with their own custom-content headers)
-if { [ "${OXO_CFG_RUN_METHYLATION_SUMMARY}" = "true" ] || [ "${OXO_CFG_CONTROL_CONTIGS}" != "" ] || [ "${OXO_CFG_CONTROL_FASTA}" != "" ]; }; then
+summary_active=false
+if [ "${OXO_CFG_RUN_METHYLATION_SUMMARY}" = "true" ] || [ "${OXO_CFG_CONTROL_CONTIGS}" != "" ]; then summary_active=true; fi
+if [ "${OXO_CFG_CONTROL_FASTA}" != "" ] && { [ "${OXO_CFG_ALIGNER}" = "bismark" ] || [ "${OXO_CFG_ALIGNER}" = "bismark_hisat" ]; } && [ "${OXO_CFG_NOMESEQ}" != "true" ]; then
+    if [ "${OXO_CFG_ALIGNER}" != "bismark" ] || { [ "${OXO_CFG_TAPS}" != "true" ] && [ "${OXO_CFG_ILLUMINA_5BASE}" != "true" ]; }; then
+        summary_active=true
+    fi
+fi
+if [ "$summary_active" = true ]; then
     for s in $(echo "${OXO_CFG_SAMPLES_LIST}" | tr ',' ' '); do
         if [ -d "${OXO_CFG_OUT_DIR}/methylation_summary/$s" ]; then ln -sf "$out_dir_abs/methylation_summary/$s" "$WORK/methylation_summary_$s" || { echo "error: multiqc: could not stage an optional input into the staging directory" >&2; exit 1; }; fi
     done
@@ -10500,11 +10803,11 @@ multiqc \\
     ${cfg[@]+"${cfg[@]}"} \\
     ${panels_config[@]+"${panels_config[@]}"} \\
     "$WORK"/ || { echo "error: multiqc failed" >&2; exit 1; }
-mkdir -p "${OXO_CFG_OUT_DIR}/multiqc/${OXO_CFG_ALIGNER}" || { echo "error: multiqc: could not create the output directory" >&2; exit 1; }
+mkdir -p "$(dirname "{output[0]}")" || { echo "error: multiqc: could not create the output directory" >&2; exit 1; }
 # Relative deletion: absolute out_dir values would otherwise trigger the
 # engine's dangerous-recursive-deletion guard.
-(cd "${OXO_CFG_OUT_DIR}/multiqc/${OXO_CFG_ALIGNER}" && rm -rf multiqc_data) || { echo "error: multiqc: could not clear the stale multiqc_data directory" >&2; exit 1; }
-rm -f "${OXO_CFG_OUT_DIR}/multiqc/${OXO_CFG_ALIGNER}/multiqc_report.html" || { echo "error: multiqc: could not remove the stale report" >&2; exit 1; }
+(cd "$(dirname "{output[0]}")" && rm -rf multiqc_data) || { echo "error: multiqc: could not clear the stale multiqc_data directory" >&2; exit 1; }
+rm -f "$(dirname "{output[0]}")/multiqc_report.html" || { echo "error: multiqc: could not remove the stale report" >&2; exit 1; }
 mv "$SCRATCH/multiqc_report.html" "{output[0]}" || { echo "error: multiqc wrote no HTML report" >&2; exit 1; }
 mv "$SCRATCH/multiqc_data" "{output[1]}" || { echo "error: multiqc wrote no multiqc_data directory" >&2; exit 1; }
 """
@@ -10527,6 +10830,7 @@ OXO_CFG_CONTROL_CONTIGS = "{config.control_contigs}"
 OXO_CFG_CONTROL_FASTA = "{config.control_fasta}"
 OXO_CFG_ILLUMINA_5BASE = "{config.illumina_5base}"
 OXO_CFG_MULTIQC_TITLE = "{config.multiqc_title}"
+OXO_CFG_NOMESEQ = "{config.nomeseq}"
 OXO_CFG_OUT_DIR = "{config.out_dir}"
 OXO_CFG_RUN_METHURATOR = "{config.run_methurator}"
 OXO_CFG_RUN_METHYLATION_SUMMARY = "{config.run_methylation_summary}"
@@ -10700,7 +11004,14 @@ if [ "${OXO_CFG_ALIGNER}" = "bismark" ] || [ "${OXO_CFG_ALIGNER}" = "bismark_his
 fi
 # General methylation summary tables (per sample, written by
 # methylation_summary with their own custom-content headers)
-if { [ "${OXO_CFG_RUN_METHYLATION_SUMMARY}" = "true" ] || [ "${OXO_CFG_CONTROL_CONTIGS}" != "" ] || [ "${OXO_CFG_CONTROL_FASTA}" != "" ]; }; then
+summary_active=false
+if [ "${OXO_CFG_RUN_METHYLATION_SUMMARY}" = "true" ] || [ "${OXO_CFG_CONTROL_CONTIGS}" != "" ]; then summary_active=true; fi
+if [ "${OXO_CFG_CONTROL_FASTA}" != "" ] && { [ "${OXO_CFG_ALIGNER}" = "bismark" ] || [ "${OXO_CFG_ALIGNER}" = "bismark_hisat" ]; } && [ "${OXO_CFG_NOMESEQ}" != "true" ]; then
+    if [ "${OXO_CFG_ALIGNER}" != "bismark" ] || { [ "${OXO_CFG_TAPS}" != "true" ] && [ "${OXO_CFG_ILLUMINA_5BASE}" != "true" ]; }; then
+        summary_active=true
+    fi
+fi
+if [ "$summary_active" = true ]; then
     for s in $(echo "${OXO_CFG_SAMPLES_LIST}" | tr ',' ' '); do
         if [ -d "${OXO_CFG_OUT_DIR}/methylation_summary/$s" ]; then ln -sf "$out_dir_abs/methylation_summary/$s" "$WORK/methylation_summary_$s" || { echo "error: multiqc: could not stage an optional input into the staging directory" >&2; exit 1; }; fi
     done
@@ -10772,11 +11083,11 @@ multiqc \\
     ${cfg[@]+"${cfg[@]}"} \\
     ${panels_config[@]+"${panels_config[@]}"} \\
     "$WORK"/ || { echo "error: multiqc failed" >&2; exit 1; }
-mkdir -p "${OXO_CFG_OUT_DIR}/multiqc/${OXO_CFG_ALIGNER}" || { echo "error: multiqc: could not create the output directory" >&2; exit 1; }
+mkdir -p "$(dirname "{output[0]}")" || { echo "error: multiqc: could not create the output directory" >&2; exit 1; }
 # Relative deletion: absolute out_dir values would otherwise trigger the
 # engine's dangerous-recursive-deletion guard.
-(cd "${OXO_CFG_OUT_DIR}/multiqc/${OXO_CFG_ALIGNER}" && rm -rf multiqc_data) || { echo "error: multiqc: could not clear the stale multiqc_data directory" >&2; exit 1; }
-rm -f "${OXO_CFG_OUT_DIR}/multiqc/${OXO_CFG_ALIGNER}/multiqc_report.html" || { echo "error: multiqc: could not remove the stale report" >&2; exit 1; }
+(cd "$(dirname "{output[0]}")" && rm -rf multiqc_data) || { echo "error: multiqc: could not clear the stale multiqc_data directory" >&2; exit 1; }
+rm -f "$(dirname "{output[0]}")/multiqc_report.html" || { echo "error: multiqc: could not remove the stale report" >&2; exit 1; }
 mv "$SCRATCH/multiqc_report.html" "{output[0]}" || { echo "error: multiqc wrote no HTML report" >&2; exit 1; }
 mv "$SCRATCH/multiqc_data" "{output[1]}" || { echo "error: multiqc wrote no multiqc_data directory" >&2; exit 1; }
 """
@@ -10799,6 +11110,7 @@ OXO_CFG_CONTROL_CONTIGS = "{config.control_contigs}"
 OXO_CFG_CONTROL_FASTA = "{config.control_fasta}"
 OXO_CFG_ILLUMINA_5BASE = "{config.illumina_5base}"
 OXO_CFG_MULTIQC_TITLE = "{config.multiqc_title}"
+OXO_CFG_NOMESEQ = "{config.nomeseq}"
 OXO_CFG_OUT_DIR = "{config.out_dir}"
 OXO_CFG_RRBS = "{config.rrbs}"
 OXO_CFG_RUN_METHURATOR = "{config.run_methurator}"
@@ -10974,7 +11286,14 @@ if [ "${OXO_CFG_ALIGNER}" = "bismark" ] || [ "${OXO_CFG_ALIGNER}" = "bismark_his
 fi
 # General methylation summary tables (per sample, written by
 # methylation_summary with their own custom-content headers)
-if { [ "${OXO_CFG_RUN_METHYLATION_SUMMARY}" = "true" ] || [ "${OXO_CFG_CONTROL_CONTIGS}" != "" ] || [ "${OXO_CFG_CONTROL_FASTA}" != "" ]; }; then
+summary_active=false
+if [ "${OXO_CFG_RUN_METHYLATION_SUMMARY}" = "true" ] || [ "${OXO_CFG_CONTROL_CONTIGS}" != "" ]; then summary_active=true; fi
+if [ "${OXO_CFG_CONTROL_FASTA}" != "" ] && { [ "${OXO_CFG_ALIGNER}" = "bismark" ] || [ "${OXO_CFG_ALIGNER}" = "bismark_hisat" ]; } && [ "${OXO_CFG_NOMESEQ}" != "true" ]; then
+    if [ "${OXO_CFG_ALIGNER}" != "bismark" ] || { [ "${OXO_CFG_TAPS}" != "true" ] && [ "${OXO_CFG_ILLUMINA_5BASE}" != "true" ]; }; then
+        summary_active=true
+    fi
+fi
+if [ "$summary_active" = true ]; then
     for s in $(echo "${OXO_CFG_SAMPLES_LIST}" | tr ',' ' '); do
         if [ -d "${OXO_CFG_OUT_DIR}/methylation_summary/$s" ]; then ln -sf "$out_dir_abs/methylation_summary/$s" "$WORK/methylation_summary_$s" || { echo "error: multiqc: could not stage an optional input into the staging directory" >&2; exit 1; }; fi
     done
@@ -11046,11 +11365,11 @@ multiqc \\
     ${cfg[@]+"${cfg[@]}"} \\
     ${panels_config[@]+"${panels_config[@]}"} \\
     "$WORK"/ || { echo "error: multiqc failed" >&2; exit 1; }
-mkdir -p "${OXO_CFG_OUT_DIR}/multiqc/${OXO_CFG_ALIGNER}" || { echo "error: multiqc: could not create the output directory" >&2; exit 1; }
+mkdir -p "$(dirname "{output[0]}")" || { echo "error: multiqc: could not create the output directory" >&2; exit 1; }
 # Relative deletion: absolute out_dir values would otherwise trigger the
 # engine's dangerous-recursive-deletion guard.
-(cd "${OXO_CFG_OUT_DIR}/multiqc/${OXO_CFG_ALIGNER}" && rm -rf multiqc_data) || { echo "error: multiqc: could not clear the stale multiqc_data directory" >&2; exit 1; }
-rm -f "${OXO_CFG_OUT_DIR}/multiqc/${OXO_CFG_ALIGNER}/multiqc_report.html" || { echo "error: multiqc: could not remove the stale report" >&2; exit 1; }
+(cd "$(dirname "{output[0]}")" && rm -rf multiqc_data) || { echo "error: multiqc: could not clear the stale multiqc_data directory" >&2; exit 1; }
+rm -f "$(dirname "{output[0]}")/multiqc_report.html" || { echo "error: multiqc: could not remove the stale report" >&2; exit 1; }
 mv "$SCRATCH/multiqc_report.html" "{output[0]}" || { echo "error: multiqc wrote no HTML report" >&2; exit 1; }
 mv "$SCRATCH/multiqc_data" "{output[1]}" || { echo "error: multiqc wrote no multiqc_data directory" >&2; exit 1; }
 """
@@ -11073,6 +11392,7 @@ OXO_CFG_CONTROL_CONTIGS = "{config.control_contigs}"
 OXO_CFG_CONTROL_FASTA = "{config.control_fasta}"
 OXO_CFG_ILLUMINA_5BASE = "{config.illumina_5base}"
 OXO_CFG_MULTIQC_TITLE = "{config.multiqc_title}"
+OXO_CFG_NOMESEQ = "{config.nomeseq}"
 OXO_CFG_OUT_DIR = "{config.out_dir}"
 OXO_CFG_RUN_METHURATOR = "{config.run_methurator}"
 OXO_CFG_RUN_METHYLATION_SUMMARY = "{config.run_methylation_summary}"
@@ -11254,7 +11574,14 @@ if [ "${OXO_CFG_ALIGNER}" = "bismark" ] || [ "${OXO_CFG_ALIGNER}" = "bismark_his
 fi
 # General methylation summary tables (per sample, written by
 # methylation_summary with their own custom-content headers)
-if { [ "${OXO_CFG_RUN_METHYLATION_SUMMARY}" = "true" ] || [ "${OXO_CFG_CONTROL_CONTIGS}" != "" ] || [ "${OXO_CFG_CONTROL_FASTA}" != "" ]; }; then
+summary_active=false
+if [ "${OXO_CFG_RUN_METHYLATION_SUMMARY}" = "true" ] || [ "${OXO_CFG_CONTROL_CONTIGS}" != "" ]; then summary_active=true; fi
+if [ "${OXO_CFG_CONTROL_FASTA}" != "" ] && { [ "${OXO_CFG_ALIGNER}" = "bismark" ] || [ "${OXO_CFG_ALIGNER}" = "bismark_hisat" ]; } && [ "${OXO_CFG_NOMESEQ}" != "true" ]; then
+    if [ "${OXO_CFG_ALIGNER}" != "bismark" ] || { [ "${OXO_CFG_TAPS}" != "true" ] && [ "${OXO_CFG_ILLUMINA_5BASE}" != "true" ]; }; then
+        summary_active=true
+    fi
+fi
+if [ "$summary_active" = true ]; then
     for s in $(echo "${OXO_CFG_SAMPLES_LIST}" | tr ',' ' '); do
         if [ -d "${OXO_CFG_OUT_DIR}/methylation_summary/$s" ]; then ln -sf "$out_dir_abs/methylation_summary/$s" "$WORK/methylation_summary_$s" || { echo "error: multiqc: could not stage an optional input into the staging directory" >&2; exit 1; }; fi
     done
@@ -11324,11 +11651,11 @@ multiqc \\
     ${cfg[@]+"${cfg[@]}"} \\
     ${panels_config[@]+"${panels_config[@]}"} \\
     "$WORK"/ || { echo "error: multiqc failed" >&2; exit 1; }
-mkdir -p "${OXO_CFG_OUT_DIR}/multiqc/${OXO_CFG_ALIGNER}" || { echo "error: multiqc: could not create the output directory" >&2; exit 1; }
+mkdir -p "$(dirname "{output[0]}")" || { echo "error: multiqc: could not create the output directory" >&2; exit 1; }
 # Relative deletion: absolute out_dir values would otherwise trigger the
 # engine's dangerous-recursive-deletion guard.
-(cd "${OXO_CFG_OUT_DIR}/multiqc/${OXO_CFG_ALIGNER}" && rm -rf multiqc_data) || { echo "error: multiqc: could not clear the stale multiqc_data directory" >&2; exit 1; }
-rm -f "${OXO_CFG_OUT_DIR}/multiqc/${OXO_CFG_ALIGNER}/multiqc_report.html" || { echo "error: multiqc: could not remove the stale report" >&2; exit 1; }
+(cd "$(dirname "{output[0]}")" && rm -rf multiqc_data) || { echo "error: multiqc: could not clear the stale multiqc_data directory" >&2; exit 1; }
+rm -f "$(dirname "{output[0]}")/multiqc_report.html" || { echo "error: multiqc: could not remove the stale report" >&2; exit 1; }
 mv "$SCRATCH/multiqc_report.html" "{output[0]}" || { echo "error: multiqc wrote no HTML report" >&2; exit 1; }
 mv "$SCRATCH/multiqc_data" "{output[1]}" || { echo "error: multiqc wrote no multiqc_data directory" >&2; exit 1; }
 """
@@ -11349,6 +11676,7 @@ OXO_CFG_CONTROL_FASTA = "{config.control_fasta}"
 OXO_CFG_DEDUP_TOOL = "{config.dedup_tool}"
 OXO_CFG_ILLUMINA_5BASE = "{config.illumina_5base}"
 OXO_CFG_MULTIQC_TITLE = "{config.multiqc_title}"
+OXO_CFG_NOMESEQ = "{config.nomeseq}"
 OXO_CFG_OUT_DIR = "{config.out_dir}"
 OXO_CFG_RRBS = "{config.rrbs}"
 OXO_CFG_RUN_METHURATOR = "{config.run_methurator}"

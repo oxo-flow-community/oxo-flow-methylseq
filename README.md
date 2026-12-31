@@ -403,7 +403,7 @@ values. Scope notes:
 | `trim_OT` | (empty) | string; explicit `r1_start,r1_end,r2_start,r2_end` TAPS trim; empty = M-bias estimate; skips M-bias |
 | `trim_OB` | (empty) | string; explicit `r1_start,r1_end,r2_start,r2_end` TAPS trim; if only one is set the other is treated as `0,0,0,0` |
 | `dedup_tool` | (empty) | `""` (auto: dupblaster for `bwamem3`, Picard otherwise), `dupblaster` (only with `bwamem3`), or `picard` |
-| `dupblaster_sequencing_duplicates` | false | bool; also mark optical/sequencing duplicates in dupblaster (default marks library duplicates only) |
+| `dupblaster_sequencing_duplicates` | false | bool; also mark optical/sequencing duplicates in dupblaster (default marks library duplicates only); warns and is ignored unless dupblaster marks duplicates (i.e. `aligner = bwamem3` and not `dedup_tool = picard`, `with_umi`, `rrbs`, or `skip_deduplication`) |
 | `combined_index` | "auto" | `auto` (default; build with `--combined_genome`, use combined set when present, otherwise fall back per strand), `true` (require combined set), `false` (per-strand) |
 | `minins` | (empty) | int (bp); minimum insert size for paired-end Bismark alignments; empty = no flag |
 | `maxins` | (empty) | int (bp); maximum insert size for paired-end Bismark alignments; empty = no flag (`em_seq` forces 1000) |
@@ -411,7 +411,7 @@ values. Scope notes:
 | `cytosine_report` | false | bool; run Bismark `coverage2cytosine --cytosine_report` after extraction |
 | `nomeseq` | false | bool; Bismark NOMe-seq mode (`--CX` extraction + `coverage2cytosine --nome-seq`) |
 | `comprehensive` | false | bool; merged `CpG_context`/`CHG_context`/`CHH_context` call files instead of per-strand split files |
-| `meth_cutoff` | (empty) | int; minimum Bismark methylation-extractor coverage (`--meth_cutoff`); empty = no flag |
+| `meth_cutoff` | (empty) | signed 32-bit int (string); minimum Bismark methylation-extractor coverage (`--cutoff`); empty or any zero spelling (`0`, `-0`, `00`, `+0`) = no flag, matching upstream Groovy truthiness; non-integers and values outside signed 32-bit range fail in `config_guard` |
 | `no_overlap` | true | bool; ignore read-2 methylation overlapping read 1 (paired-end; default true) |
 | `ignore_r1` | 0 | int (bases); Bismark `--ignore_r1` 5' R1 ignore |
 | `ignore_r2` | (empty) | int (bases) or empty; empty = auto (0 when Trim Galore handles the R2 end, else 2) |
@@ -424,7 +424,7 @@ values. Scope notes:
 | `merge_context` | false | bool; MethylDackel `--mergeContext` |
 | `min_depth` | 0 | int; MethylDackel `--minDepth` (0 = tool default) |
 | `ignore_flags` | false | bool; MethylDackel `--ignoreFlags` |
-| `methyl_kit` | false | bool; emit MethylDackel `*.methylKit` tables instead of bedGraph (`all_contexts` adds the CHG and CHH tables) |
+| `methyl_kit` | false | bool; emit MethylDackel `*.methylKit` tables instead of bedGraph (`all_contexts` adds the CHG and CHH tables); warns that `run_methylation_summary`/`control_contigs` are ignored on non-TAPS bwa routes (upstream message) |
 
 ### Library presets, trimming, skipping and MultiQC
 
@@ -472,8 +472,8 @@ values. Scope notes:
 | `run_methylsieve` | false | bool; run methylsieve conversion/M-bias metrics (rastair/TAPS routes only) |
 | `run_methylation_summary` | false | bool; run the general methylation summary (also implied by `control_contigs`/`control_fasta`) |
 | `control_contigs` | (empty) | string; comma-separated control contig names present in the reference FASTA |
-| `control_fasta` | (empty) | path; optional (optionally gzipped) control/spike-in FASTA aligned on plain bismark/bismark_hisat routes (not NOMe or 5-Base/TAPS) |
-| `control_reads` | 2000000 | int (reads); first N reads per sample aligned to the control FASTA (0 = all; default 2000000) |
+| `control_fasta` | (empty) | path; optional (optionally gzipped) control/spike-in FASTA aligned only on plain `bismark`/`bismark_hisat` routes (not `nomeseq`, not Bismark 5-Base/TAPS); incompatible aligner/mode combinations warn and ignore it like upstream (extension must be `.fa`, `.fasta`, `.fa.gz` or `.fasta.gz`; spaces in the path are allowed in this port); >10 MB warns and skips name/sequence validation |
+| `control_reads` | 2000000 | whole-number int (reads); first N reads per sample aligned to the control FASTA (0 = all; default 2000000); non-default values without `control_fasta` warn and are ignored, non-integers fail |
 | `with_umi` | false | bool; UMI-aware duplicate marking (fgumi on bwa routes, `deduplicate_bismark --barcode` on Bismark) |
 | `umi_read_structure` | (empty) | string; inline UMI structures (one per FASTQ, two for PE, e.g. `8M+T 8M+T`); empty = UMI in last colon-separated read-name field |
 | `umi_dedup_strategy` | "adjacency" | `adjacency` (default) or `identity`; passed to fgumi dedup |
@@ -687,9 +687,9 @@ covers the gated/optional branches that were absent from the earlier tests:
 | BISMARK_DEDUPLICATE (UMI) | `bismark_deduplicate` / `_se` | bismark 3.6.0 | `--barcode --umi_mismatches 0\|1` with `with_umi` (`identity` vs `adjacency`) |
 | MULTI-PANEL TARGETED | `widen_targets_cpg_panels` / `filter_bedgraph_panels` / `filter_cov_panels` / `picard_collecthsmetrics_panels` / `target_panels_multiqc_config` | bedtools 2.31.1, picard 3.4.0 | explicit `target_panels_manifest`; per-panel widened BEDs, filtered `*.targeted.*`, HsMetrics and generated MultiQC sections; declared directory/TSV aggregates (deviation 30) |
 | UNMAPPED | `bismark_unmapped` / `bismark_unmapped_se` | coreutils 9.5 | publishes `*.fq.gz_unmapped_reads_1.fq.gz` / `_2` (SE `*_unmapped_reads.fq.gz`) in `results/bismark/alignments/unmapped/<sample>/` (deviation 34) |
-| MULTIQC | `multiqc` / `multiqc_bwameth` / `multiqc_bwamem` / `multiqc_bwamem3` | multiqc 1.35 | one rule per aligner branch; feeds the 5.0.0 inputs: Trim Galore JSON reports, raw + trimmed FastQC zips (plus standalone zips with `skip_trimming`), bismark/samtools/picard/qualimap/preseq files, rastair 2 bcftools stats + summaries, the dupblaster/fgumi custom-content tables, methylsieve/general-summary/riker/methurator content, the Bismark alignment-mode table and the per-panel HsMetrics sections; the `multiqc_config_trimgalore_fastqc.yml` split gives separate "FastQC (raw)" and "FastQC (trimmed)" sections |
+| MULTIQC | `multiqc` / `multiqc_bwameth` / `multiqc_bwamem` / `multiqc_bwamem3` | multiqc 1.35 | one rule per aligner branch; feeds the 5.0.0 inputs: Trim Galore JSON reports, raw + trimmed FastQC zips (plus standalone zips with `skip_trimming`), bismark/samtools/picard/qualimap/preseq files, rastair 2 bcftools stats + summaries, the dupblaster/fgumi custom-content tables, methylsieve/general-summary/riker/methurator content, the Bismark alignment-mode table and the per-panel HsMetrics sections; the `multiqc_config_trimgalore_fastqc.yml` split gives separate "FastQC (raw)" and "FastQC (trimmed)" sections and its module order (including `riker` and `bcftools`) matches upstream 5.0.0 |
 | SAMTOOLS_FAIDX | `samtools_faidx` | samtools 1.25, htslib 1.25, gzip 1.13 | stages the reference at `refs/FastaRef/reference.fa`; upstream gate (bwameth/bwamem/collecthsmetrics) reproduced |
-| softwareVersionsToYAML + collectFile | `multiqc_versions` | — | upstream extracts versions at runtime; port pins the module versions statically (updated to the 5.0.0 pins) |
+| softwareVersionsToYAML + collectFile | `multiqc_versions` | — | upstream extracts versions at runtime; the port pins every supported 5.0.0 module version statically with the upstream snapshot keys/values, including `GUNZIP` (`gunzip: 1.13`), `CAT_FASTQ` (`cat: 9.5`), `SAMTOOLS_COLLATE` and `SELECT_REGION_PAIRS` (`samtools: 1.25`), the alias-specific local bedtools/bismark/samtools/untar/fgumi/methylsieve/summary keys, and `METHYLATION_SUMMARY` with gawk only (upstream emits no gzip entry); unsupported Parabricks keys are omitted (deviation 40) |
 | CAT_FASTQ | `cat_fastq_r1` / `cat_fastq_r2` | coreutils 9.5 | ported via the engine's `input_groups` primitive: one instance per sample with >1 fastq pair, R1s and R2s concatenated into `results/fastq/<sample>_R{1,2}.fastq.gz`; single-pair samples pass through unchanged |
 
 Additional notes: single-end samples are supported via the engine's
@@ -817,16 +817,40 @@ limitation — never a silent claim of parity.
 31. **methurator error policy** — upstream sets `errorStrategy = ignore`;
     the port's rules fail loudly (a missing summary is not silently
     accepted).
-32. **Spike-in control implementation** — `control_bismark_genomepreparation`
-    + `control_bismark_calls` consolidate upstream's control subworkflow so
-    intermediate BAM/coverage stay out of the published tree;
-    `control_bismark_calls` runs the shared `BISMARK_METHYLATIONEXTRACTOR`
-    flags (`--comprehensive`, `--cutoff`, `--ignore`, `--ignore_3prime`,
-    paired-end overlap and R2 ignore options, `--report`, `--CX`) and
-    publishes the extractor splitting report under the canonical
-    `{sample}.controls_splitting_report.txt` name (upstream
-    `controls.*_splitting_report.txt`); `control_contigs` is checked against
-    the FASTA index whenever one is built (upstream otherwise warns).
+32. **Spike-in control semantics and implementation** —
+    `control_bismark_genomepreparation` + `control_bismark_calls` consolidate
+    upstream's control subworkflow so intermediate BAM/coverage stay out of
+    the published tree; `control_bismark_calls` runs the shared
+    `BISMARK_METHYLATIONEXTRACTOR` flags (`--comprehensive`, `--cutoff`,
+    `--ignore`, `--ignore_3prime`, paired-end overlap and R2 ignore options,
+    `--report`, `--CX`) and publishes the extractor splitting report under
+    the canonical `{sample}.controls_splitting_report.txt` name (upstream
+    `controls.*_splitting_report.txt`). Fail/warn semantics follow upstream
+    5.0.0: the effective `control_fasta` gate is plain
+    `bismark`/`bismark_hisat` without `nomeseq` and without Bismark
+    5-Base/TAPS (`main.nf`); `control_fasta` on another aligner or with
+    `nomeseq` warns and is ignored, and `nomeseq` warns once for
+    `run_methylation_summary`/`control_contigs`/`control_fasta`;
+    `control_reads` outside its default without `control_fasta` warns;
+    `methyl_kit` warns that `run_methylation_summary`/`control_contigs` are
+    ignored on non-TAPS bwa routes; only missing/malformed control FASTA
+    files fail before work. `control_fasta_check` implements upstream
+    `checkControlFasta` (no sequences, empty records, invalid or duplicate
+    names fail with the upstream wording and order; a >10 MB FASTA warns and
+    skips name/sequence validation; a `.gz` name is reported without `.gz`).
+    Deliberate departure from upstream `nf-schema`: the port accepts spaces
+    in the `control_fasta` path (its pattern `^\S+\.fa(sta)?(\.gz)?$`
+    would reject them), while still requiring one of the four suffixes; and
+    `control_reads` / `meth_cutoff` are validated as whole/32-bit integers in
+    `config_guard` rather than by nf-schema coercion. `control_bismark_calls`
+    emits upstream's `controlReadsWarning` four message variants (zero/few
+    unique reads, sub-sampled by `control_reads` or not, read/read-pair
+    unit). When a sample's control calls or alignment report are missing,
+    `methylation_summary` prints upstream's "No spike-in control calls for
+    sample ..." warning and summarises the sample without controls (upstream
+    `log.warn` + continue); copy failures still fail closed. `control_contigs`
+    is checked against the FASTA index whenever one is built (upstream
+    otherwise warns).
 33. **methylsieve file layout** — metrics are published under
     `results/methylsieve/<sample>/` and
     `results/methylsieve/regions/<sample>/`; the masked BAM is discarded;
@@ -878,6 +902,37 @@ limitation — never a silent claim of parity.
     declared oxo-flow output is published. Preseq consumes it exactly as
     upstream does; with `skip_deduplication` or `rrbs` (without UMI) the
     rule is skipped and preseq uses the final sorted alignment BAM.
+40. **Static software versions file uses upstream emitted keys** —
+    upstream's `softwareVersionsToYAML` uses Nextflow `task.process` aliases
+    (`BISMARK_GENOMEPREPARATION_BOWTIE`, `SAMTOOLS_INDEX_ALIGNMENTS`,
+    `SAMTOOLS_SORT_PRESEQ`, `UNTAR_BISMARK`, `FGUMI_SORT_TEMPLATE`,
+    `METHYLSIEVE_REGIONS`, `METHYLATION_SUMMARY_TARGETS`,
+    `WIDEN_TARGETS_CPG`, `FILTER_BEDGRAPH_TARGETS`, `FILTER_COV_TARGETS`,
+    `MERGE_TARGETS`, ...) and topic/old-style module versions (`GUNZIP`,
+    `CAT_FASTQ`, `SAMTOOLS_COLLATE`, `SELECT_REGION_PAIRS`).
+    `multiqc_versions` ships all supported upstream snapshot keys and values
+    statically (including `bwa: 0.7.19-r1273` and `METHYLATION_SUMMARY` with
+    gawk only; upstream emits no gzip entry there), plus consolidated keys
+    for ported branch names; the unsupported Parabricks GPU keys
+    (`PARABRICKS_FQ2BAM`, `PARABRICKS_FQ2BAMMETH`) are deliberately omitted.
+    The file is still static (not runtime-probed), so it reports the pinned
+    environment versions rather than probing binaries.
+41. **Hardened rastair 0.8/2 and bcftools rules** — all rastair 0.8 rules
+    (`rastair_mbias_bwameth`, `rastair_mbias_bwamem`,
+    `rastair_mbias_bwamem3`, `rastair_mbiasparser`, `rastair_call_bwameth`,
+    `rastair_call_bwamem`, `rastair_call_bwamem3`, `rastair_methylkit`), the
+    three `rastair2_mbias_*` rules, `rastair2_call`, `rastair2_summary` and
+    `bcftools_stats` run under `set -euo pipefail`; every rule except
+    `rastair2_summary` creates a private
+    `mktemp -d "${TMPDIR:-/tmp}/<rule>.<sample>.XXXXXX"` scratch with an
+    `EXIT` trap, clears its rule-scoped outputs before starting, writes tool
+    output into scratch and moves it into the declared path fail-closed;
+    `rastair2_summary` clears its directory output before publishing. A failing tool, missing input BAM/table, empty output,
+    missing PDF/HTML or zero-byte VCF/BED/stat table fails the rule. Trims
+    are read from `trim_OT`/`trim_OB` or the parser CSV exactly as before.
+    `rastair2_call` still accepts an empty cutoffs file (no M-bias estimate);
+    the rastair2 mbias rules still warn on zero CpG sites but fail when the
+    M-bias HTML is missing or `select_mbias_cutoffs.sh`/the parser fails.
 
 ## Source
 
