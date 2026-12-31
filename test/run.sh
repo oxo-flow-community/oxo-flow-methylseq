@@ -1909,7 +1909,7 @@ text = Path("main.oxoflow").read_text()
 
 SAMPLE = {
     "bismark_align", "bismark_align_se", "bwameth_align", "bwamem3_align_sorted",
-    "samtools_sort", "samtools_sort_alignment",
+    "samtools_sort", "samtools_sort_alignment", "samtools_sort_preseq",
     "picard_markduplicates", "picard_markduplicates_bwamem", "dupblaster", "mako",
     "picard_markduplicates_bwamem3", "rastair2_mbias_bwameth", "rastair2_mbias_bwamem",
     "rastair2_mbias_bwamem3", "bismark_report", "bismark_report_se",
@@ -2137,5 +2137,8 @@ echo "==> audit 2026-12-22: executed tests for plan-skipped optional-any branche
 
 echo "==> audit 2026-12-30: branch-coverage tests for preseq/multiqc/config flags/untested rules"
 . test/audit_2026_12_30_branch_coverage.sh
+
+echo "==> audit 2026-12-31: P1/P2 scientific audit fixes"
+. test/audit_2026_12_31_p1.sh
 
 echo "PASS"

@@ -493,7 +493,7 @@ for tc in pbat single_cell accel em_seq zymo rrbs_nd non_directional skip_preset
         explicit_clip_accel) flags=(accel=true clip_r1=3 clip_r2=4 three_prime_clip_r1=1 three_prime_clip_r2=2) ;;
     esac
     wf=".phase3-bc-tg-$tc.oxoflow"
-    make_variant "$wf" "${flags[@]}"
+    make_variant "$wf" ${flags[@]+"${flags[@]}"}
     expanded_instance trimgalore trimgalore_cohort_S1 "$wf" "$TMPDIR_TEST/bc-tg-$tc.sh"
     SB="$TMPDIR_TEST/bc-tg-$tc-sb"
     mkdir -p "$SB/test/fixtures/raw" "$SB/results/trimgalore/logs" \
@@ -583,7 +583,7 @@ for bc_case in default pbat single_cell zymo non_directional em_seq; do
         em_seq) flags=(em_seq=true) ;;
     esac
     wf=".phase3-bc-bismark-$bc_case.oxoflow"
-    make_variant "$wf" "${flags[@]}"
+    make_variant "$wf" ${flags[@]+"${flags[@]}"}
     expanded_instance bismark_align bismark_align_cohort_S1 "$wf" "$TMPDIR_TEST/bc-bismark-$bc_case.sh"
     SB="$TMPDIR_TEST/bc-bismark-$bc_case-sb"
     mkdir -p "$SB/results/trimgalore" "$SB/results/bismark/alignments/logs" \
@@ -658,7 +658,7 @@ for bc_case in default no_overlap_false accel accel_skip_presets; do
         accel_skip_presets) flags=(accel=true skip_trimming_presets=true) ;;
     esac
     wf=".phase3-bc-extractor-$bc_case.oxoflow"
-    make_variant "$wf" "${flags[@]}"
+    make_variant "$wf" ${flags[@]+"${flags[@]}"}
     expanded_instance bismark_methylationextractor bismark_methylationextractor_cohort_S1 \
         "$wf" "$TMPDIR_TEST/bc-extractor-$bc_case.sh"
     SB="$TMPDIR_TEST/bc-extractor-$bc_case-sb"
@@ -728,7 +728,7 @@ for bc_case in default flags; do
         flags=(aligner=bwameth)
     fi
     wf=".phase3-bc-methyldackel-$bc_case.oxoflow"
-    make_variant "$wf" "${flags[@]}"
+    make_variant "$wf" ${flags[@]+"${flags[@]}"}
     expanded_instance methyldackel_extract methyldackel_extract_cohort_S1 "$wf" \
         "$TMPDIR_TEST/bc-methyldackel-$bc_case.sh"
     SB="$TMPDIR_TEST/bc-methyldackel-$bc_case-sb"
@@ -773,7 +773,7 @@ for bc_case in off on; do
         flags=(aligner=bwamem3)
     fi
     wf=".phase3-bc-dupblaster-$bc_case.oxoflow"
-    make_variant "$wf" "${flags[@]}"
+    make_variant "$wf" ${flags[@]+"${flags[@]}"}
     expanded_instance dupblaster dupblaster_cohort_S1 "$wf" \
         "$TMPDIR_TEST/bc-dupblaster-$bc_case.sh"
     SB="$TMPDIR_TEST/bc-dupblaster-$bc_case-sb"
