@@ -594,7 +594,7 @@ STUB
         bash "$shell" ) > "$TMPDIR_TEST/opt-$rule-fail.log" 2>&1; then
         fail "$rule masked a failing multiqc"
     fi
-    grep -q 'error: multiqc failed' "$TMPDIR_TEST/opt-$rule-fail.log" \
+    grep -q '^error: multiqc failed' "$TMPDIR_TEST/opt-$rule-fail.log" \
         || fail "$rule failure error lacks detail"
     rm -rf "$out/multiqc/$aligner"
     if ( cd "$sb" && PATH="$sb/stubs:$PATH" STUB_LOG="$sb/calls.log" STUB_OMIT=1 \
@@ -711,7 +711,7 @@ if ( cd "$SB" && PATH="$SB/stubs:$PATH" STUB_LOG="$SB/calls.log" STUB_FAIL=1 \
     bash "$TMPDIR_TEST/opt-multiqc-bwamem.sh" ) > "$TMPDIR_TEST/opt-multiqc-bwamem-fail.log" 2>&1; then
     fail "multiqc_bwamem masked a failing multiqc"
 fi
-grep -q 'error: multiqc failed' "$TMPDIR_TEST/opt-multiqc-bwamem-fail.log" \
+grep -q '^error: multiqc failed' "$TMPDIR_TEST/opt-multiqc-bwamem-fail.log" \
     || fail "multiqc_bwamem failure error lacks detail"
 [ ! -e "$MQ_OUT/multiqc_report.html" ] && [ ! -e "$MQ_OUT/multiqc_data" ] \
     || fail "multiqc_bwamem published partial output after a failed multiqc"

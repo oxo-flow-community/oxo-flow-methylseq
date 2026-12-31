@@ -105,6 +105,14 @@ check("grep -q '^warning: No spike-in control calls for sample S1'" in fixes,
       "audit_fixes.sh control warning grep is not anchored")
 check("grep -q '^warning: rastair 0.8 (--taps_caller rastair) only calls properly paired reads, so single-end sample S3 gets no methylation calls'"
       in opt_any, "optional_any.sh rastair single-end warning grep is not anchored")
+for text, label in [
+    (opt_any, "optional_any.sh"),
+    (fixes, "audit_fixes.sh"),
+]:
+    check("grep -q '^error: multiqc failed'" in text,
+          f"{label} multiqc failure grep is not anchored to '^error: '")
+    check("grep -q 'error: multiqc failed'" not in text,
+          f"{label} still contains an unanchored multiqc failure grep")
 PY
 
 for spec in \
@@ -781,7 +789,7 @@ p3_assert_off "$TMPDIR_TEST/p4-plan-b3-plain-r2-panel-run.txt" targeted_methylat
     "plain bwamem3 targeted panel wrongly plans targeted_methylation_summary_rastair2"
 
 # ---------------------------------------------------------------------------
-echo "==> P4-4 rastair/rastair2 alignment fallback across bwamem/bwamem3 routes"
+echo "==> P4-4 rastair/rastair2 alignment fallback across bwameth/bwamem/bwamem3 routes"
 
 p4_bam_sb() {
     local sb=$1 aligner=$2 mode=$3
@@ -897,13 +905,22 @@ p4_run_r8_call_case() {
     p4_assert_scratch_clean "$sb" "P4-4 rastair call case $name"
 }
 
-# rastair 0.8 mbias: bwamem/bwamem3 default dedup vs skip_deduplication/rrbs.
+# rastair 0.8 mbias: bwameth/bwamem/bwamem3 default dedup vs skip_deduplication/rrbs.
+p4_make_variant .phase3-p4-r8-mb-bwameth-def.oxoflow aligner=bwameth taps=true
+p4_make_variant .phase3-p4-r8-mb-bwameth-skip.oxoflow aligner=bwameth taps=true skip_deduplication=true
+p4_make_variant .phase3-p4-r8-mb-bwameth-rrbs.oxoflow aligner=bwameth taps=true rrbs=true
 p4_make_variant .phase3-p4-r8-mb-bwamem-def.oxoflow aligner=bwamem
 p4_make_variant .phase3-p4-r8-mb-bwamem-skip.oxoflow aligner=bwamem skip_deduplication=true
 p4_make_variant .phase3-p4-r8-mb-bwamem-rrbs.oxoflow aligner=bwamem rrbs=true
 p4_make_variant .phase3-p4-r8-mb-bwamem3-def.oxoflow aligner=bwamem3 taps=true
 p4_make_variant .phase3-p4-r8-mb-bwamem3-skip.oxoflow aligner=bwamem3 taps=true skip_deduplication=true
 p4_make_variant .phase3-p4-r8-mb-bwamem3-rrbs.oxoflow aligner=bwamem3 taps=true rrbs=true
+p4_run_r8_mbias_case r8mb-bwa-def rastair_mbias_bwameth .phase3-p4-r8-mb-bwameth-def.oxoflow \
+    bwameth both results/bwameth/deduplicated/S1.markdup.sorted.bam results/bwameth/alignments/S1.sorted.bam
+p4_run_r8_mbias_case r8mb-bwa-skip rastair_mbias_bwameth .phase3-p4-r8-mb-bwameth-skip.oxoflow \
+    bwameth align results/bwameth/alignments/S1.sorted.bam results/bwameth/deduplicated/S1.markdup.sorted.bam
+p4_run_r8_mbias_case r8mb-bwa-rrbs rastair_mbias_bwameth .phase3-p4-r8-mb-bwameth-rrbs.oxoflow \
+    bwameth align results/bwameth/alignments/S1.sorted.bam results/bwameth/deduplicated/S1.markdup.sorted.bam
 p4_run_r8_mbias_case r8mb-bwm-def rastair_mbias_bwamem .phase3-p4-r8-mb-bwamem-def.oxoflow \
     bwamem both results/bwamem/deduplicated/S1.markdup.sorted.bam results/bwamem/alignments/S1.sorted.bam
 p4_run_r8_mbias_case r8mb-bwm-skip rastair_mbias_bwamem .phase3-p4-r8-mb-bwamem-skip.oxoflow \
@@ -918,12 +935,21 @@ p4_run_r8_mbias_case r8mb-b3-rrbs rastair_mbias_bwamem3 .phase3-p4-r8-mb-bwamem3
     bwamem3 align results/bwamem3/alignments/S1.sorted.bam results/bwamem3/deduplicated/S1.markdup.sorted.bam
 
 # rastair 0.8 call: same route matrix, numeric output + parsed trims.
+p4_make_variant .phase3-p4-r8-call-bwameth-def.oxoflow aligner=bwameth taps=true
+p4_make_variant .phase3-p4-r8-call-bwameth-skip.oxoflow aligner=bwameth taps=true skip_deduplication=true
+p4_make_variant .phase3-p4-r8-call-bwameth-rrbs.oxoflow aligner=bwameth taps=true rrbs=true
 p4_make_variant .phase3-p4-r8-call-bwamem-def.oxoflow aligner=bwamem
 p4_make_variant .phase3-p4-r8-call-bwamem-skip.oxoflow aligner=bwamem skip_deduplication=true
 p4_make_variant .phase3-p4-r8-call-bwamem-rrbs.oxoflow aligner=bwamem rrbs=true
 p4_make_variant .phase3-p4-r8-call-bwamem3-def.oxoflow aligner=bwamem3 taps=true
 p4_make_variant .phase3-p4-r8-call-bwamem3-skip.oxoflow aligner=bwamem3 taps=true skip_deduplication=true
 p4_make_variant .phase3-p4-r8-call-bwamem3-rrbs.oxoflow aligner=bwamem3 taps=true rrbs=true
+p4_run_r8_call_case r8call-bwa-def rastair_call_bwameth .phase3-p4-r8-call-bwameth-def.oxoflow \
+    bwameth both results/bwameth/deduplicated/S1.markdup.sorted.bam results/bwameth/alignments/S1.sorted.bam
+p4_run_r8_call_case r8call-bwa-skip rastair_call_bwameth .phase3-p4-r8-call-bwameth-skip.oxoflow \
+    bwameth align results/bwameth/alignments/S1.sorted.bam results/bwameth/deduplicated/S1.markdup.sorted.bam
+p4_run_r8_call_case r8call-bwa-rrbs rastair_call_bwameth .phase3-p4-r8-call-bwameth-rrbs.oxoflow \
+    bwameth align results/bwameth/alignments/S1.sorted.bam results/bwameth/deduplicated/S1.markdup.sorted.bam
 p4_run_r8_call_case r8call-bwm-def rastair_call_bwamem .phase3-p4-r8-call-bwamem-def.oxoflow \
     bwamem both results/bwamem/deduplicated/S1.markdup.sorted.bam results/bwamem/alignments/S1.sorted.bam
 p4_run_r8_call_case r8call-bwm-skip rastair_call_bwamem .phase3-p4-r8-call-bwamem-skip.oxoflow \
@@ -937,14 +963,20 @@ p4_run_r8_call_case r8call-b3-skip rastair_call_bwamem3 .phase3-p4-r8-call-bwame
 p4_run_r8_call_case r8call-b3-rrbs rastair_call_bwamem3 .phase3-p4-r8-call-bwamem3-rrbs.oxoflow \
     bwamem3 align results/bwamem3/alignments/S1.sorted.bam results/bwamem3/deduplicated/S1.markdup.sorted.bam
 
-# Dry-run route plan checks for the bwamem/bwamem3 matrices.
+# Dry-run route plan checks for the bwameth/bwamem/bwamem3 matrices.
 for plan_spec in \
+    ".phase3-p4-r8-mb-bwameth-def.oxoflow:rastair_mbias_bwameth:bwameth-default" \
+    ".phase3-p4-r8-mb-bwameth-skip.oxoflow:rastair_mbias_bwameth:bwameth-skip" \
+    ".phase3-p4-r8-mb-bwameth-rrbs.oxoflow:rastair_mbias_bwameth:bwameth-rrbs" \
     ".phase3-p4-r8-mb-bwamem-def.oxoflow:rastair_mbias_bwamem:bwamem-default" \
     ".phase3-p4-r8-mb-bwamem-skip.oxoflow:rastair_mbias_bwamem:bwamem-skip" \
     ".phase3-p4-r8-mb-bwamem-rrbs.oxoflow:rastair_mbias_bwamem:bwamem-rrbs" \
     ".phase3-p4-r8-mb-bwamem3-def.oxoflow:rastair_mbias_bwamem3:bwamem3-default" \
     ".phase3-p4-r8-mb-bwamem3-skip.oxoflow:rastair_mbias_bwamem3:bwamem3-skip" \
     ".phase3-p4-r8-mb-bwamem3-rrbs.oxoflow:rastair_mbias_bwamem3:bwamem3-rrbs" \
+    ".phase3-p4-r8-call-bwameth-def.oxoflow:rastair_call_bwameth:bwameth-call-default" \
+    ".phase3-p4-r8-call-bwameth-skip.oxoflow:rastair_call_bwameth:bwameth-call-skip" \
+    ".phase3-p4-r8-call-bwameth-rrbs.oxoflow:rastair_call_bwameth:bwameth-call-rrbs" \
     ".phase3-p4-r8-call-bwamem-def.oxoflow:rastair_call_bwamem:bwamem-call-default" \
     ".phase3-p4-r8-call-bwamem-skip.oxoflow:rastair_call_bwamem:bwamem-call-skip" \
     ".phase3-p4-r8-call-bwamem-rrbs.oxoflow:rastair_call_bwamem:bwamem-call-rrbs" \
@@ -959,6 +991,14 @@ for plan_spec in \
     p3_dryrun "$plan" "$wf"
     p3_assert_on "$plan" "$rule" "P4-4 $label does not plan $rule"
     case "$label" in
+        bwameth-skip|bwameth-rrbs|bwameth-call-skip|bwameth-call-rrbs)
+            p3_assert_on "$plan" bwa_stage_skipdedup "P4-4 $label does not plan bwa_stage_skipdedup"
+            p3_assert_off "$plan" picard_markduplicates "P4-4 $label wrongly plans Picard MarkDuplicates"
+            ;;
+        bwameth-default|bwameth-call-default)
+            p3_assert_on "$plan" picard_markduplicates "P4-4 $label does not plan Picard MarkDuplicates"
+            p3_assert_off "$plan" bwa_stage_skipdedup "P4-4 $label wrongly plans bwa_stage_skipdedup"
+            ;;
         bwamem-skip|bwamem-rrbs|bwamem-call-skip|bwamem-call-rrbs)
             p3_assert_on "$plan" bwa_stage_skipdedup "P4-4 $label does not plan bwa_stage_skipdedup"
             p3_assert_off "$plan" picard_markduplicates_bwamem "P4-4 $label wrongly plans Picard MarkDuplicates"
@@ -1205,7 +1245,7 @@ p4_r2_call_expect_missing r2call-miss-bwm .phase3-p4-r2call-bwamem-def.oxoflow b
 p4_r2_call_expect_missing r2call-miss-b3 .phase3-p4-r2call-bwamem3-def.oxoflow bwamem3 \
     'no final BAM/BAI for sample S1 on the rastair2 route'
 
-# rastair 0.8 missing-BAM errors for bwamem/bwamem3 mbias/call.
+# rastair 0.8 missing-BAM errors for bwameth/bwamem/bwamem3 mbias/call.
 p4_r8_expect_missing() {
     local name=$1 rule=$2 wf=$3 aligner=$4 kind=$5 expected=$6
     expanded_instance "$rule" "${rule}_cohort_S1" "$wf" "$TMPDIR_TEST/p4-$name.sh"
@@ -1233,10 +1273,14 @@ p4_r8_expect_missing() {
     fi
     p4_assert_scratch_clean "$sb" "P4-4 rastair $kind $name"
 }
+p4_r8_expect_missing r8mb-miss-bwa rastair_mbias_bwameth .phase3-p4-r8-mb-bwameth-skip.oxoflow \
+    bwameth mbias 'no bwameth BAM found'
 p4_r8_expect_missing r8mb-miss-bwm rastair_mbias_bwamem .phase3-p4-r8-mb-bwamem-skip.oxoflow \
     bwamem mbias 'no bwamem BAM found'
 p4_r8_expect_missing r8mb-miss-b3 rastair_mbias_bwamem3 .phase3-p4-r8-mb-bwamem3-skip.oxoflow \
     bwamem3 mbias 'no bwamem3 BAM found'
+p4_r8_expect_missing r8call-miss-bwa rastair_call_bwameth .phase3-p4-r8-call-bwameth-skip.oxoflow \
+    bwameth call 'no bwameth BAM found'
 p4_r8_expect_missing r8call-miss-bwm rastair_call_bwamem .phase3-p4-r8-call-bwamem-skip.oxoflow \
     bwamem call 'no bwamem BAM found'
 p4_r8_expect_missing r8call-miss-b3 rastair_call_bwamem3 .phase3-p4-r8-call-bwamem3-skip.oxoflow \
@@ -1305,12 +1349,18 @@ p4_fallback_mutation_case() {
     p4_assert_scratch_clean "$sb" "P4-4 mutation $name"
 }
 
+p4_fallback_mutation_case r8mb-bwa .phase3-p4-r8-mb-bwameth-skip.oxoflow \
+    'if [ ! -f "$bam" ]; then bam="{input[4]}"; fi' 'rastair_mbias_bwameth fallback' \
+    rastair_mbias_bwameth bwameth mbias 'no bwameth BAM found'
 p4_fallback_mutation_case r8mb-bwm .phase3-p4-r8-mb-bwamem-skip.oxoflow \
     'if [ ! -f "$bam" ]; then bam="{input[4]}"; fi' 'rastair_mbias_bwamem fallback' \
     rastair_mbias_bwamem bwamem mbias 'no bwamem BAM found'
 p4_fallback_mutation_case r8mb-b3 .phase3-p4-r8-mb-bwamem3-skip.oxoflow \
     'if [ ! -f "$bam" ]; then bam="{input[2]}"; fi' 'rastair_mbias_bwamem3 fallback' \
     rastair_mbias_bwamem3 bwamem3 mbias 'no bwamem3 BAM found'
+p4_fallback_mutation_case r8call-bwa .phase3-p4-r8-call-bwameth-skip.oxoflow \
+    'if [ ! -f "$bam" ]; then bam="{input[3]}"; fi' 'rastair_call_bwameth fallback' \
+    rastair_call_bwameth bwameth call 'no bwameth BAM found'
 p4_fallback_mutation_case r8call-bwm .phase3-p4-r8-call-bwamem-skip.oxoflow \
     'if [ ! -f "$bam" ]; then bam="{input[3]}"; fi' 'rastair_call_bwamem fallback' \
     rastair_call_bwamem bwamem call 'no bwamem BAM found'

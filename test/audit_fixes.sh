@@ -2498,7 +2498,7 @@ if ( cd "$SB" && PATH="$SB/stubs:$PATH" STUB_LOG="$SB/calls.log" STUB_FAIL=1 \
     bash "$TMPDIR_TEST/a8-multiqc.sh" ) > "$TMPDIR_TEST/a8-multiqc-fail.log" 2>&1; then
     fail "multiqc masked a multiqc failure"
 fi
-grep -q 'error: multiqc failed' "$TMPDIR_TEST/a8-multiqc-fail.log" \
+grep -q '^error: multiqc failed' "$TMPDIR_TEST/a8-multiqc-fail.log" \
     || fail "multiqc failure error lacks detail"
 make_stub "$SB/stubs/ln" <<'STUB'
 #!/usr/bin/env bash
