@@ -56,8 +56,8 @@ p3_guard_ok() {
         fail "config_guard rejected valid case $name"
     fi
     if [ -n "$expected" ]; then
-        grep -qF -- "$expected" "$TMPDIR_TEST/p3-guard-$name.log" \
-            || { cat "$TMPDIR_TEST/p3-guard-$name.log" >&2; fail "config_guard warning for $name lacks: $expected"; }
+        grep '^warning: ' "$TMPDIR_TEST/p3-guard-$name.log" | grep -qF -- "$expected" \
+            || { cat "$TMPDIR_TEST/p3-guard-$name.log" >&2; fail "config_guard emitted warning for $name lacks: $expected"; }
     fi
 }
 
@@ -67,7 +67,7 @@ p3_guard_nowarn() {
         cat "$TMPDIR_TEST/p3-guard-$name.log" >&2
         fail "config_guard rejected valid case $name"
     fi
-    if grep -qF -- "$forbidden" "$TMPDIR_TEST/p3-guard-$name.log"; then
+    if grep '^warning: ' "$TMPDIR_TEST/p3-guard-$name.log" | grep -qF -- "$forbidden"; then
         cat "$TMPDIR_TEST/p3-guard-$name.log" >&2
         fail "config_guard emitted unexpected warning for $name: $forbidden"
     fi
@@ -79,7 +79,7 @@ p3_guard_fail() {
         cat "$TMPDIR_TEST/p3-guard-$name.log" >&2
         fail "config_guard accepted invalid case $name"
     fi
-    grep -qF -- "$expected" "$TMPDIR_TEST/p3-guard-$name.log" \
+    grep '^error: ' "$TMPDIR_TEST/p3-guard-$name.log" | grep -qF -- "$expected" \
         || { cat "$TMPDIR_TEST/p3-guard-$name.log" >&2; fail "config_guard failure for $name lacks: $expected"; }
 }
 
@@ -327,8 +327,8 @@ p3_ctrl_check_run() {
         fail "control_fasta_check unexpectedly accepted $name"
     fi
     if [ -n "$expected" ]; then
-        grep -qF -- "$expected" "$TMPDIR_TEST/p3-cfc-$name.log" \
-            || { cat "$TMPDIR_TEST/p3-cfc-$name.log" >&2; fail "control_fasta_check $name log lacks: $expected"; }
+        grep -E '^(warning|error): ' "$TMPDIR_TEST/p3-cfc-$name.log" | grep -qF -- "$expected" \
+            || { cat "$TMPDIR_TEST/p3-cfc-$name.log" >&2; fail "control_fasta_check $name log lacks an emitted message: $expected"; }
     fi
     if [ "$expect_rc" = 0 ]; then
         [ -s "$sb/refs/control_fasta.checked" ] \
@@ -391,7 +391,7 @@ if ! p3_run_shell "$SB" "$TMPDIR_TEST/p3-mut-cfc.sh" "$TMPDIR_TEST/p3-mut-cfc.lo
     cat "$TMPDIR_TEST/p3-mut-cfc.log" >&2
     fail "mutation self-test: the -ge control FASTA shell unexpectedly failed on the exact 10 MB file"
 fi
-grep -q 'names and sequences are not checked' "$TMPDIR_TEST/p3-mut-cfc.log" \
+grep '^warning: ' "$TMPDIR_TEST/p3-mut-cfc.log" | grep -q 'names and sequences are not checked' \
     || fail "mutation self-test: -ge did not turn the exact 10 MB invalid FASTA into a warning (test would not catch it)"
 
 echo "==> M-P3-2 controlReadsWarning executed matrix (wording, thresholds, units)"
@@ -436,10 +436,10 @@ STUB
         fail "control warning case $name shell failed"
     fi
     if [ -n "$expect" ]; then
-        grep -qF -- "$expect" "$TMPDIR_TEST/p3-cw-$name.log" \
-            || { cat "$TMPDIR_TEST/p3-cw-$name.log" >&2; fail "control warning case $name lacks: $expect"; }
+        grep '^warning: ' "$TMPDIR_TEST/p3-cw-$name.log" | grep -qF -- "$expect" \
+            || { cat "$TMPDIR_TEST/p3-cw-$name.log" >&2; fail "control warning case $name lacks emitted warning: $expect"; }
     else
-        if grep -q 'aligned uniquely to the controls' "$TMPDIR_TEST/p3-cw-$name.log"; then
+        if grep '^warning: ' "$TMPDIR_TEST/p3-cw-$name.log" | grep -q 'aligned uniquely to the controls'; then
             cat "$TMPDIR_TEST/p3-cw-$name.log" >&2
             fail "control warning case $name emitted an unexpected control alignment warning"
         fi
@@ -491,7 +491,7 @@ if ! p3_run_shell "$SB" "$TMPDIR_TEST/p3-mut-cw.sh" "$TMPDIR_TEST/p3-mut-cw.log"
     cat "$TMPDIR_TEST/p3-mut-cw.log" >&2
     fail "mutation self-test: the >100 control warning shell unexpectedly failed"
 fi
-grep -q 'aligned uniquely to the controls, too few' "$TMPDIR_TEST/p3-mut-cw.log" \
+grep '^warning: ' "$TMPDIR_TEST/p3-mut-cw.log" | grep -q 'aligned uniquely to the controls, too few' \
     || fail "mutation self-test: >100 did not warn at unique=100 (test would not catch it)"
 
 echo "==> M-P3-2 dry-run effective control_fasta gating for summary/control rules"
@@ -760,7 +760,7 @@ p3_assert_scratch_clean "$SB" "rastair_mbiasparser rerun"
 if p3_run_shell "$SB" "$TMPDIR_TEST/p3-mbparser.sh" "$TMPDIR_TEST/p3-mbparser-fail.log" STUB_FAIL=1; then
     fail "rastair_mbiasparser masked a failing plot_mbias.R"
 fi
-grep -q 'plot_mbias.R failed for sample S1' "$TMPDIR_TEST/p3-mbparser-fail.log" \
+grep '^error: ' "$TMPDIR_TEST/p3-mbparser-fail.log" | grep -q 'plot_mbias.R failed for sample S1' \
     || fail "rastair_mbiasparser plot failure lacks detail"
 [ ! -e "$OUT_PDF" ] && [ ! -e "$OUT_CSV" ] \
     || fail "rastair_mbiasparser left stale outputs after failure"
@@ -839,7 +839,7 @@ grep -q 'number of records:	9' "$BCF_OUT" || fail "bcftools_stats rerun did not 
 if p3_run_shell "$SB" "$TMPDIR_TEST/p3-bcfstats.sh" "$TMPDIR_TEST/p3-bcfstats-fail.log" STUB_FAIL=1; then
     fail "bcftools_stats masked a failing bcftools"
 fi
-grep -q 'bcftools stats failed for sample S1' "$TMPDIR_TEST/p3-bcfstats-fail.log" \
+grep '^error: ' "$TMPDIR_TEST/p3-bcfstats-fail.log" | grep -q 'bcftools stats failed for sample S1' \
     || fail "bcftools_stats failure error lacks detail"
 [ ! -e "$BCF_OUT" ] || fail "bcftools_stats left stale output after failure"
 if p3_run_shell "$SB" "$TMPDIR_TEST/p3-bcfstats.sh" "$TMPDIR_TEST/p3-bcfstats-empty.log" STUB_EMPTY=1; then

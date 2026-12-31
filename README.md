@@ -730,7 +730,12 @@ limitation — never a silent claim of parity.
    deduplicated-name symlink to the alignment BAM, so extraction, reports,
    MethylDackel, QualiMap, preseq, riker and methurator see the same
    pre-dedup bytes under the deduplicated name (upstream passes the
-   alignment BAM directly).
+   alignment BAM directly). The rastair 0.8/2 mbias and call rules also
+   accept the pre-dedup sorted alignment BAM under
+   `results/<aligner>/alignments/<sample>.sorted.bam` as a fallback when the
+   canonical deduplicated BAM is absent (matching upstream `isTaps()`, which
+   consumes `ch_bam` whether or not duplicates were marked); the
+   deduplicated BAM is preferred whenever present.
 10. **MethylDackel `--methylKit`** — the tool emits only `*.methylKit` files
     with that flag, so upstream's single `METHYLDACKEL_EXTRACT` is split into
     gated bedGraph (on `!methyl_kit`) and methylKit (on `methyl_kit`) rules,
@@ -738,11 +743,19 @@ limitation — never a silent claim of parity.
     declares every output. Output names and flag order follow upstream; the
     all-contexts methylKit tables are `_CpG`, `_CHG` and `_CHH`.
     With `--methylKit` the bedGraph outputs are not produced, so the
-    `methylation_summary` bedGraph reader has no MethylDackel calls in that
-    mode (as upstream).
+    `methylation_summary` rule and its MultiQC staging are skipped on the
+    non-TAPS bwa routes (as upstream); the Bismark routes are unaffected.
+    General `methylation_summary` is also skipped on the rastair 2 route and
+    for Bismark NOMe, matching upstream `main.nf`; targeted panel summaries
+    keep upstream's narrower gates.
 11. **MultiQC per aligner** — one `multiqc` rule per aligner branch;
     conditional extras (QualiMap dirs, preseq logs, HsMetrics/Picard
-    metrics) are staged in-shell when they exist.
+    metrics) are staged in-shell when they exist. Summary directories
+    (`methylation_summary`, `targeted/panels/methylation_summary`,
+    `targeted/panel_summary`, `rastair2/summary`) are staged only when their
+    effective upstream route is active, and staged summary tables are
+    validated non-empty before multiqc runs, so stale directories from an
+    earlier configuration are never picked up.
 12. **CAT_FASTQ** — split into `cat_fastq_r1`/`cat_fastq_r2`; downstream
     rules fall back to the raw pair (or concatenated > raw with
     `skip_trimming`).
@@ -922,17 +935,25 @@ limitation — never a silent claim of parity.
     `rastair_mbias_bwamem3`, `rastair_mbiasparser`, `rastair_call_bwameth`,
     `rastair_call_bwamem`, `rastair_call_bwamem3`, `rastair_methylkit`), the
     three `rastair2_mbias_*` rules, `rastair2_call`, `rastair2_summary` and
-    `bcftools_stats` run under `set -euo pipefail`; every rule except
-    `rastair2_summary` creates a private
-    `mktemp -d "${TMPDIR:-/tmp}/<rule>.<sample>.XXXXXX"` scratch with an
-    `EXIT` trap, clears its rule-scoped outputs before starting, writes tool
-    output into scratch and moves it into the declared path fail-closed;
-    `rastair2_summary` clears its directory output before publishing. A failing tool, missing input BAM/table, empty output,
-    missing PDF/HTML or zero-byte VCF/BED/stat table fails the rule. Trims
-    are read from `trim_OT`/`trim_OB` or the parser CSV exactly as before.
-    `rastair2_call` still accepts an empty cutoffs file (no M-bias estimate);
-    the rastair2 mbias rules still warn on zero CpG sites but fail when the
-    M-bias HTML is missing or `select_mbias_cutoffs.sh`/the parser fails.
+    `bcftools_stats` run under `set -euo pipefail`; every one creates a
+    private `mktemp -d "${TMPDIR:-/tmp}/<rule>.<sample>.XXXXXX"` scratch with
+    an `EXIT` trap, clears its rule-scoped outputs before starting, writes
+    tool output in scratch and moves it into the declared path fail-closed.
+    `rastair2_summary` runs `bin/methylation_summary.sh` from that scratch
+    directory with absolute input paths, publishes every non-empty
+    `*_mqc.tsv` table, and fails closed on missing/empty input, a non-zero
+    tool exit, an empty table, or no tables; this intentionally departs from
+    upstream's `optional: true` behaviour when a sample has zero covered
+    CpGs and writes no sample tables (upstream silently emits none). A
+    failing tool, missing input BAM/table, empty output, missing PDF/HTML or
+    zero-byte VCF/BED/stat table fails the rule. The rastair 0.8/2 mbias and
+    call rules select the canonical deduplicated BAM when present and fall
+    back to the pre-dedup sorted alignment BAM otherwise, failing when
+    neither exists. Trims are read from `trim_OT`/`trim_OB` or the parser
+    CSV exactly as before. `rastair2_call` still accepts an empty cutoffs
+    file (no M-bias estimate); the rastair2 mbias rules still warn on zero
+    CpG sites but fail when the M-bias HTML is missing or
+    `select_mbias_cutoffs.sh`/the parser fails.
 
 ## Source
 

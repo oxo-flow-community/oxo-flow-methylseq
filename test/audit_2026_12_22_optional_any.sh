@@ -594,7 +594,7 @@ STUB
         bash "$shell" ) > "$TMPDIR_TEST/opt-$rule-fail.log" 2>&1; then
         fail "$rule masked a failing multiqc"
     fi
-    grep -q 'error: multiqc failed' "$TMPDIR_TEST/opt-$rule-fail.log" \
+    grep -q '^error: multiqc failed' "$TMPDIR_TEST/opt-$rule-fail.log" \
         || fail "$rule failure error lacks detail"
     rm -rf "$out/multiqc/$aligner"
     if ( cd "$sb" && PATH="$sb/stubs:$PATH" STUB_LOG="$sb/calls.log" STUB_OMIT=1 \
@@ -711,7 +711,7 @@ if ( cd "$SB" && PATH="$SB/stubs:$PATH" STUB_LOG="$SB/calls.log" STUB_FAIL=1 \
     bash "$TMPDIR_TEST/opt-multiqc-bwamem.sh" ) > "$TMPDIR_TEST/opt-multiqc-bwamem-fail.log" 2>&1; then
     fail "multiqc_bwamem masked a failing multiqc"
 fi
-grep -q 'error: multiqc failed' "$TMPDIR_TEST/opt-multiqc-bwamem-fail.log" \
+grep -q '^error: multiqc failed' "$TMPDIR_TEST/opt-multiqc-bwamem-fail.log" \
     || fail "multiqc_bwamem failure error lacks detail"
 [ ! -e "$MQ_OUT/multiqc_report.html" ] && [ ! -e "$MQ_OUT/multiqc_data" ] \
     || fail "multiqc_bwamem published partial output after a failed multiqc"
@@ -888,7 +888,7 @@ STUB
 ( cd "$SB" && PATH="$SB/stubs:$PATH" STUB_LOG="$SB/calls.log" \
     bash "$TMPDIR_TEST/opt-r8wm-se.sh" ) > "$TMPDIR_TEST/opt-r8wm-se.log" 2>&1 \
     || { cat "$TMPDIR_TEST/opt-r8wm-se.log" >&2; fail "rastair_call_bwamem single-end shell failed"; }
-grep -q 'warning: rastair 0.8 (--taps_caller rastair) only calls properly paired reads, so single-end sample S3 gets no methylation calls' \
+grep -q '^warning: rastair 0.8 (--taps_caller rastair) only calls properly paired reads, so single-end sample S3 gets no methylation calls' \
     "$TMPDIR_TEST/opt-r8wm-se.log" || fail "rastair_call_bwamem single-end warning missing"
 grep -q '^chr1	900	+	1	1$' "$SB/results/rastair/call/S3.rastair_call.txt" \
     || fail "rastair_call_bwamem single-end branch did not continue and publish the call"

@@ -816,7 +816,7 @@ grep -q 'route=bismark call_files=1 controls=true' "$TMPDIR_TEST/a4-ctl.log" \
 mv "$SB/results/controls/methylation_calls/S1.controls.CX_report.txt.gz" "$SB/cx.off"
 ( cd "$SB" && bash "$TMPDIR_TEST/a4-ctl.sh" ) > "$TMPDIR_TEST/a4-ctl-miss.log" 2>&1 \
     || { cat "$TMPDIR_TEST/a4-ctl-miss.log" >&2; fail "methylation_summary failed instead of warning on missing control CX report"; }
-grep -q 'warning: No spike-in control calls for sample S1' "$TMPDIR_TEST/a4-ctl-miss.log" \
+grep -q '^warning: No spike-in control calls for sample S1' "$TMPDIR_TEST/a4-ctl-miss.log" \
     || fail "methylation_summary missing-control warning lacks detail"
 grep -q 'route=bismark call_files=1 controls=false' "$TMPDIR_TEST/a4-ctl-miss.log" \
     || fail "methylation_summary missing-control run did not continue without controls"
@@ -829,7 +829,7 @@ mv "$SB/cx.off" "$SB/results/controls/methylation_calls/S1.controls.CX_report.tx
 rm -f "$SB/results/controls/alignments/S1.controls_align_report.txt"
 ( cd "$SB" && bash "$TMPDIR_TEST/a4-ctl.sh" ) > "$TMPDIR_TEST/a4-ctl-miss2.log" 2>&1 \
     || { cat "$TMPDIR_TEST/a4-ctl-miss2.log" >&2; fail "methylation_summary failed instead of warning on missing control alignment report"; }
-grep -q 'warning: No spike-in control calls for sample S1' "$TMPDIR_TEST/a4-ctl-miss2.log" \
+grep -q '^warning: No spike-in control calls for sample S1' "$TMPDIR_TEST/a4-ctl-miss2.log" \
     || fail "methylation_summary missing-control-report warning lacks detail"
 grep -q 'route=bismark call_files=1 controls=false' "$TMPDIR_TEST/a4-ctl-miss2.log" \
     || fail "methylation_summary missing-control-report run did not continue without controls"
@@ -2025,7 +2025,7 @@ expanded_instance rastair2_summary rastair2_summary_cohort_S1 .phase3-audit-r2su
 SB="$TMPDIR_TEST/a7-r2sum-sb"
 mkdir -p "$SB/bin" "$SB/results/rastair2/call" "$SB/results/rastair2/summary/S1"
 printf 'stale\n' > "$SB/results/rastair2/summary/S1/old.tsv"
-: > "$SB/results/rastair2/call/S1.bed.gz"
+printf 'chr1\t10\t11\t+\t10\t10\tREF\n' > "$SB/results/rastair2/call/S1.bed.gz"
 make_stub "$SB/bin/methylation_summary.sh" <<'STUB'
 #!/usr/bin/env bash
 printf 'Sample\tv\nS1\t7\n' > S1.rastair2_generalstats_mqc.tsv
@@ -2498,7 +2498,7 @@ if ( cd "$SB" && PATH="$SB/stubs:$PATH" STUB_LOG="$SB/calls.log" STUB_FAIL=1 \
     bash "$TMPDIR_TEST/a8-multiqc.sh" ) > "$TMPDIR_TEST/a8-multiqc-fail.log" 2>&1; then
     fail "multiqc masked a multiqc failure"
 fi
-grep -q 'error: multiqc failed' "$TMPDIR_TEST/a8-multiqc-fail.log" \
+grep -q '^error: multiqc failed' "$TMPDIR_TEST/a8-multiqc-fail.log" \
     || fail "multiqc failure error lacks detail"
 make_stub "$SB/stubs/ln" <<'STUB'
 #!/usr/bin/env bash
