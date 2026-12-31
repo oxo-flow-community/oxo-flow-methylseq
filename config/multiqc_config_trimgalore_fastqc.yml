@@ -4,9 +4,11 @@
 # module_order must list every module the pipeline feeds: unlisted modules are placed first.
 module_order:
   - bismark
+  - riker
   - custom_content
   - qualimap
   - preseq
+  - bcftools
   - picard
   - samtools
   - fastqc:
