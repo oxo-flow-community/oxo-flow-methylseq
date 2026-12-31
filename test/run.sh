@@ -47,6 +47,15 @@ if ! TMPDIR_TEST=$(mktemp -d "${TMPDIR:-/tmp}/oxo-methylseq-test.XXXXXX"); then
     echo "ERROR: test/run.sh could not create a temporary test directory" >&2
     exit 1
 fi
+# Runtime execution evidence: rendered rule shells append one line here only
+# when the test suite actually executes them to completion. The inventory
+# checker (test/check_branch_coverage.py) compares this log with the committed
+# test/branch_coverage_inventory.json, so merely rendering or grepping a shell
+# never counts as executed.
+OXO_EVIDENCE_TEST="test/run.sh"
+OXO_EVIDENCE_LOG="$TMPDIR_TEST/executed-shells.log"
+export OXO_EVIDENCE_TEST OXO_EVIDENCE_LOG
+: > "$OXO_EVIDENCE_LOG"
 
 fail() {
     echo "FAIL: $*" >&2
@@ -160,13 +169,14 @@ plan_section() {
 # `export KEY='value'` (single-quote escaping), not in the debug shell text,
 # so the test harness supplies the same exports from the debug Envvars line.
 render_debug_shell() {
-    # render_debug_shell <debug-output-file> <out> <all|instance> [target]
+    # render_debug_shell <debug-output-file> <out> <all|instance> [target] [template]
     python3 - "$@" <<'PY'
 import re
 import sys
 
 debug_path, out_path, mode = sys.argv[1], sys.argv[2], sys.argv[3]
-target = sys.argv[4] if len(sys.argv) > 4 else None
+target = sys.argv[4] if len(sys.argv) > 4 and sys.argv[4] != "" else None
+template = sys.argv[5] if len(sys.argv) > 5 else (target or "")
 text = open(debug_path, encoding="utf-8", errors="replace", newline="").read()
 lines = text.split('\n')
 header_re = re.compile(r"^── Rule: (.+) ──$")
@@ -276,17 +286,42 @@ def quote_env(v):
     return "'" + v.replace("'", "'\\''") + "'"
 
 
+def shell_quote(v):
+    return "'" + v.replace("'", "'\\''") + "'"
+
+
+def with_evidence_marker(shell, instance, template):
+    # Append the runtime marker at the end of the shell body so it is only
+    # reached by a shell that actually ran to completion. Preserve the body's
+    # exit status: several rules intentionally have no `set -e` and rely on
+    # their final command's status, so a bare trailing printf would mask
+    # failures. Explicit final `exit 0` / `exit N` statements (e.g.
+    # config_guard and the fail-fast error rules) get the marker just before
+    # the exit.
+    marker = (
+        "printf 'executed\\t%s\\t%s\\t%s\\n' "
+        f"{shell_quote(template)} {shell_quote(instance)} "
+        "\"${OXO_EVIDENCE_TEST:-unknown}\" >> \"${OXO_EVIDENCE_LOG:-/dev/null}\""
+    )
+    lines = shell.rstrip('\n').split('\n')
+    if lines and re.match(r'^exit\s+[0-9]+$', lines[-1].strip()):
+        lines = lines[:-1] + [marker, lines[-1]]
+    else:
+        lines = lines + ['__oxo_evidence_rc=$?', marker, '(exit "$__oxo_evidence_rc")']
+    return '\n'.join(lines)
+
+
 def emit(env, shells, strip_comments):
     out = []
     if env:
         for k in sorted(env):
             out.append(f"export {k}={quote_env(env[k])}")
-    for shell in shells:
+    for instance, shell in shells:
         if strip_comments:
             shell = '\n'.join(
                 l for l in shell.split('\n') if not l.lstrip().startswith('#')
             )
-        out.append(shell)
+        out.append(with_evidence_marker(shell, instance, template))
     open(out_path, 'w', encoding='utf-8', newline='').write('\n'.join(out) + ('\n' if out else ''))
 
 
@@ -298,13 +333,13 @@ if mode == 'all':
         if sh and not env:
             env = e
         if sh:
-            shells.append(sh)
+            shells.append((_name, sh))
     emit(env, shells, True)
 elif mode == 'instance':
     for name, blk in rule_blocks:
         if name == target:
             e, sh = shell_of(blk)
-            emit(e, [sh] if sh else [], False)
+            emit(e, [(name, sh)] if sh else [], False)
             break
     else:
         raise SystemExit(f"rule instance {target!r} not found in debug output")
@@ -321,7 +356,7 @@ expanded_to() {
     local dbg
     dbg=$(mktemp "${TMPDIR:-/tmp}/oxo-debug.XXXXXX")
     "$OXO" debug "$workflow" -r "$1" > "$dbg" 2>&1
-    render_debug_shell "$dbg" "$out" all
+    render_debug_shell "$dbg" "$out" all "" "$1"
     rm -f "$dbg"
 }
 
@@ -332,7 +367,7 @@ expanded_instance() {
     local dbg
     dbg=$(mktemp "${TMPDIR:-/tmp}/oxo-debug.XXXXXX")
     "$OXO" debug "$workflow" -r "$rule" > "$dbg" 2>&1
-    render_debug_shell "$dbg" "$out" instance "$inst"
+    render_debug_shell "$dbg" "$out" instance "$inst" "$rule"
     rm -f "$dbg"
 }
 
@@ -385,9 +420,12 @@ python3 - <<'PY' || fail "metadata scope does not equal the actual rule names / 
 import json, re, sys
 meta = json.load(open("metadata.json"))
 text = open("main.oxoflow").read()
-rules = re.findall(r'(?m)^name = "([^"]+)"', text)
-# The first two name= entries are [workflow] and [[sample_groups]].
-rules = [r for r in rules if r not in ("oxo-flow-methylseq", "cohort")]
+# Only [[rules]] blocks define rules; metadata_schema columns also use name =.
+rules = []
+for block in re.split(r'(?m)^\[\[rules\]\]$', text)[1:]:
+    m = re.search(r'(?m)^name = "([^"]+)"$', block)
+    if m:
+        rules.append(m.group(1))
 if sorted(meta["scope"]) != sorted(rules):
     missing = sorted(set(rules) - set(meta["scope"]))
     extra = sorted(set(meta["scope"]) - set(rules))
@@ -435,6 +473,9 @@ echo "==> dry-run with default config"
 # oxo-flow v0.11.0 prints the plan to stderr; capture both streams
 "$OXO" dry-run main.oxoflow --samples first:1 > "$TMPDIR_TEST/default.txt" 2>&1
 grep -qE "would (run|execute)" "$TMPDIR_TEST/default.txt"
+echo "==> dry-run with the full default sample set (branch-coverage plan)"
+"$OXO" dry-run main.oxoflow > "$TMPDIR_TEST/default-live.txt" 2>&1
+grep -qE "would (run|execute)" "$TMPDIR_TEST/default-live.txt"
 
 echo "==> debug: expanded commands contain no literal {wildcards}"
 "$OXO" debug main.oxoflow > "$TMPDIR_TEST/debug-all.txt" 2>&1 || true
@@ -650,7 +691,7 @@ make_variant() {
         mv "$out.tmp" "$out"
     done
 }
-# Single-end variant: enable the metadata lookup, select S3 (SE in
+# Single-end variant: enable single_end_mode, select S3 (SE in
 # metadata/samples.tsv), then apply the requested key=value pairs.
 make_se_variant() {
     local out=$1
@@ -658,7 +699,6 @@ make_se_variant() {
     make_variant "$out" "$@"
     sed -E \
         -e 's|^single_end_mode = false$|single_end_mode = true|' \
-        -e 's|^# metadata_file = "metadata/samples.tsv"$|metadata_file = "metadata/samples.tsv"|' \
         -e 's|^samples = \["S1", "S2"\]$|samples = ["S3"]|' \
         "$out" > "$out.tmp"
     mv "$out.tmp" "$out"
@@ -1219,10 +1259,9 @@ if grep -q '{meta\.' "$TMPDIR_TEST/metaprobe.txt"; then
     echo "SKIP single-end test (engine does not resolve {meta.*}; needs oxo-flow >= 0.17.0)"
 else
     echo "==> single-end mode dry-run (metadata_file + single_end_mode = true, sample S3)"
-    # Materialize the single-end configuration: the default file keeps both
-    # switches off so every sample stays paired-end.
-    sed -e 's|^# metadata_file = "metadata/samples.tsv"|metadata_file = "metadata/samples.tsv"|' \
-        -e 's/^single_end_mode = false$/single_end_mode = true/' \
+    # Materialize the single-end configuration: metadata_file is active by
+    # default; switch single_end_mode on so SE rows route to the SE chain.
+    sed -e 's/^single_end_mode = false$/single_end_mode = true/' \
         main.oxoflow > .se-tmp.oxoflow
     trap cleanup_on_exit EXIT
     "$OXO" dry-run .se-tmp.oxoflow --samples @test/fixtures/samples_se.tsv > "$TMPDIR_TEST/sedry.txt" 2>&1
@@ -2180,28 +2219,45 @@ if errors:
 print(f"W40 scratch/heap/strictness checks passed: {len(expected_all)} rules")
 PY
 
+audit_source() {
+    OXO_EVIDENCE_TEST=$1
+    export OXO_EVIDENCE_TEST
+    shift
+    . "$@"
+}
+
 echo "==> audit 2026-12 live-audit fixes (executed boundary-stub tests + static sweep)"
-. test/audit_fixes.sh
+audit_source test/audit_fixes.sh test/audit_fixes.sh
 
 echo "==> G4 audit 2026-12-20 fixes (executed branch tests + mutation checks + static sweep)"
-. test/g4_audit_fixes.sh
+audit_source test/g4_audit_fixes.sh test/g4_audit_fixes.sh
 
 echo "==> audit 2026-12-22: executed tests for plan-skipped optional-any branches"
-. test/audit_2026_12_22_optional_any.sh
+audit_source test/audit_2026_12_22_optional_any.sh test/audit_2026_12_22_optional_any.sh
 
 echo "==> audit 2026-12-30: branch-coverage tests for preseq/multiqc/config flags/untested rules"
-. test/audit_2026_12_30_branch_coverage.sh
+audit_source test/audit_2026_12_30_branch_coverage.sh test/audit_2026_12_30_branch_coverage.sh
 
 echo "==> audit 2026-12-31: P1/P2 scientific audit fixes"
-. test/audit_2026_12_31_p1.sh
+audit_source test/audit_2026_12_31_p1.sh test/audit_2026_12_31_p1.sh
 
 echo "==> audit 2026-12-31 P2 (deferred findings): samtools routing, MethylDackel contexts, control extractor opts"
-. test/audit_2026_12_31_p2.sh
+audit_source test/audit_2026_12_31_p2.sh test/audit_2026_12_31_p2.sh
 
 echo "==> audit 2026-12-31 P3: dupblaster predicate, control semantics, MultiQC config/versions, rastair hardening, meth_cutoff"
-. test/audit_2026_12_31_p3.sh
+audit_source test/audit_2026_12_31_p3.sh test/audit_2026_12_31_p3.sh
 
 echo "==> audit 2027-01-01 P4: warning-grep vacuity, rastair2_summary scratch, route-aware MultiQC summaries, alignment fallback"
-. test/audit_2027_01_01_p4.sh
+audit_source test/audit_2027_01_01_p4.sh test/audit_2027_01_01_p4.sh
+
+echo "==> audit 2027-01-01 branch coverage: endedness, inventory drift, gated branches"
+audit_source test/audit_2027_01_01_branch_coverage.sh test/audit_2027_01_01_branch_coverage.sh
+
+echo "==> branch-coverage inventory drift check"
+OXO_EVIDENCE_TEST="test/run.sh"
+export OXO_EVIDENCE_TEST
+python3 test/check_branch_coverage.py \
+    --plan "$TMPDIR_TEST/default-live.txt" \
+    --evidence "$OXO_EVIDENCE_LOG"
 
 echo "PASS"

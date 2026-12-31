@@ -47,8 +47,14 @@ dry-run plan flips and deterministic boundary-stub tests executed with
 numeric assertions and failure/rerun injection. The 2026-12-30
 branch-coverage audit extended the executed
 stub matrix to the gated preseq rules, `skip_multiqc`, trimming/config flags,
-the `samtools_index*` family, Picard, RASTAir and `multiqc_versions` rules;
-these branch tests validate rendered shells and option assembly, not live
+the `samtools_index*` family, Picard, RASTAir and `multiqc_versions` rules.
+The 2027-01-01 branch-coverage audit activates the schema-validated
+`metadata/samples.tsv` endedness binding with a fail-closed
+`endedness_guard`, adds a 143-rule inventory drift checker fed by
+executed-shell evidence, extends the truth-table plan checks to 29 PE/SE
+variants, and executes 32 additional rules (36 instances) with
+deterministic stubs (137 of 143 rules executed as rendered shells overall).
+These branch tests validate rendered shells and option assembly, not live
 cluster tool execution. No full-size reference or byte-identical comparison
 against upstream container runs is claimed. The Web runner has a
 symlink-staging boundary — see [Known limitations](#known-limitations).
@@ -280,11 +286,35 @@ mutually exclusive. `run_methylsieve = true` applies only to the rastair
 
 ### Single-end mode
 
-Endedness is decided per sample via the engine's metadata binding. Both
-switches are off by default, so the default configuration is paired-end only.
+Endedness is decided per sample from `metadata/samples.tsv` via the engine's
+metadata binding. `[workflow] metadata_file = "metadata/samples.tsv"` is
+**active by default** with a schema (`id_column = "sample"`,
+`required_columns = ["endedness"]`, `enum = ["PE", "SE"]`), so the undefined
+`{meta.endedness}` column warning is gone and the metadata rows loaded at
+validation are `S1 PE`, `S2 PE`, `S3 SE` in the shipped fixture.
+`config.single_end_mode` remains `false` by default, so the shipped PE rows
+take the byte-identical paired-end path; a sample's endedness is still looked
+up at plan time and checked by `endedness_guard` (which runs before
+`config_guard` and every tool rule):
 
-1. List each single-end sample in `metadata/samples.tsv` (a sample without a
-   row stays paired-end; `#` comments allowed):
+- a missing or invalid metadata sheet/column fails validation (`META-001` for
+  a missing required column, `META-005` for a value outside `PE`/`SE`);
+- a missing row (allowed by `coverage = "off"` so subset cohorts can use the
+  sheet as a lookup) leaves `{meta.endedness}` empty and fails closed in
+  `endedness_guard` at runtime;
+- a PE row with no `_R2` reads, an SE row with `_R2` reads, an SE row with
+  `single_end_mode = false`, or a sample with no `_R1` reads fails in
+  `endedness_guard` with `error: endedness_guard: ...`;
+- upstream nf-core/methylseq derives `single_end` per row from the absence of
+  `fastq_2` in the samplesheet; the port instead looks the row up at plan
+  time and verifies the sheet against the actual reads in `endedness_guard`
+  (documented deviation 13). SE with Bismark 5-Base/TAPS remains a fail-fast
+  error rule, matching upstream.
+
+To run a single-end cohort:
+
+1. Edit `metadata/samples.tsv` so every sample in the run has an `endedness`
+   value (`PE` or `SE`; `#` comments allowed):
 
    ```tsv
    sample	endedness
@@ -292,17 +322,10 @@ switches are off by default, so the default configuration is paired-end only.
    S3	SE
    ```
 
-2. Uncomment `[workflow] metadata_file` and set `single_end_mode = true` in
-   `main.oxoflow` (`metadata_file` is a parse-time `[workflow]` setting, not
-   an `--arg` override; `single_end_mode` is a normal `[config]` key):
-
-   ```toml
-   [workflow]
-   metadata_file = "metadata/samples.tsv"
-
-   [config]
-   single_end_mode = true
-   ```
+2. Set `single_end_mode = true` in `main.oxoflow` (or via `--arg`).
+   `metadata_file` is already set and is a parse-time `[workflow]` setting,
+   not an `--arg` override; to use another sheet, point `metadata_file` at it
+   in `main.oxoflow`.
 
 3. Ship `<raw_dir>/<sample>_R1.fastq.gz` only for each `SE` sample (no `_R2`)
    and run as usual, e.g.:
@@ -363,12 +386,15 @@ Representative deliverables under `out_dir` (default `results/`):
 All 85 `[config]` keys are listed below with defaults and units/allowed
 values. Scope notes:
 
-- `[workflow]` also carries `name`, `version`, `description`, `author` and
-  the optional (commented) `metadata_file` used by single-end mode. Other
-  workflow-level settings include the `[[sample_groups]]` table
-  (`name = "cohort"`, `samples = [...]`).
-- `metadata_file` is a parse-time `[workflow]` key: uncomment it in
-  `main.oxoflow`; it is not a `[config]` `--arg` override.
+- `[workflow]` also carries `name`, `version`, `description`, `author`,
+  the active `metadata_file = "metadata/samples.tsv"` and its
+  `[workflow.metadata_schema]` (required `endedness` column, `PE`/`SE` enum,
+  `coverage = "off"`). Other workflow-level settings include the
+  `[[sample_groups]]` table (`name = "cohort"`, `samples = [...]`).
+- `metadata_file` is a parse-time `[workflow]` key: edit it in
+  `main.oxoflow`; it is not a `[config]` `--arg` override. It is active by
+  default, and `endedness_guard` fails closed if the sheet or a sample's
+  endedness disagrees with the reads.
 - The upstream-removed `slamseq` key is kept as a false tombstone so
   `config_guard` fails fast when set true. On oxo-flow 0.35 other undeclared
   keys are ignored with a warning, so remove obsolete keys.
@@ -435,7 +461,7 @@ values. Scope notes:
 | `skip_deduplication` | false | bool; skip deduplication and use a canonical staged alignment BAM downstream |
 | `skip_multiqc` | false | bool; skip the MultiQC report |
 | `cat_fastq` | true | bool; concatenate multi-pair samples (`<sample>_<unit>_R{1,2}.fastq.gz`) before QC/trimming; set false only when every sample has one pair |
-| `single_end_mode` | false | bool; route samples by `metadata/samples.tsv` `endedness` (SE/PE); requires uncommenting `[workflow] metadata_file` |
+| `single_end_mode` | false | bool; route samples by the active `metadata/samples.tsv` `endedness` column (SE/PE, schema-validated; `endedness_guard` fails closed on missing rows or read mismatches) |
 | `rrbs` | false | bool; RRBS preset (trimming/alignment/deduplication behavior; compatible with TAPS and UMI) |
 | `pbat` | false | bool; PBAT preset |
 | `single_cell` | false | bool; single-cell preset (implies non-directional) |
@@ -489,7 +515,7 @@ All 5.0.0 features below are ported unless listed under "Not ported":
 | TAPS / 5-Base | `taps`, `illumina_5base`, `taps_caller`, `accept_rastair2_license`, `trim_OT`, `trim_OB`, `five_base_baseq` | rastair 0.8 (default) or rastair 2 on bwa routes; Bismark 5-Base/TAPS mode on `aligner = bismark` |
 | Bisulfite call options | `cytosine_report`, `nomeseq`, `comprehensive`, `meth_cutoff`, `no_overlap`, `ignore_r1/r2`, `ignore_3prime_r1/r2` | full Bismark extractor options; split calls by default, merged with `comprehensive = true` |
 | Presets / trimming / skip flags | `rrbs`, `pbat`, `single_cell`, `zymo`, `accel`, `em_seq`, `non_directional`, `clip_*`, `three_prime_clip_*`, `nextseq_trim`, `length_trim`, `skip_trimming_presets`, `skip_fastqc`, `skip_trimming`, `skip_deduplication`, `skip_multiqc` | upstream library presets and skip switches |
-| Single-end mode | `single_end_mode` + `[workflow] metadata_file` | per-sample PE/SE routing via `metadata/samples.tsv` |
+| Single-end mode | `single_end_mode` + active `[workflow] metadata_file` + schema + `endedness_guard` | per-sample PE/SE routing via `metadata/samples.tsv`; schema/read mismatches fail closed |
 | Targeted sequencing | `run_targeted_sequencing`, `target_regions_file`, `target_panels_manifest`, `collecthsmetrics`, `bamqc_regions_file` | CpG-boundary widening/filtering, `*.targeted.*`, CollectHsMetrics, per-panel outputs/summaries |
 | Optional QC | `run_qualimap`, `run_preseq`, `run_riker`, `run_methurator`, `run_methylsieve`, `run_methylation_summary` | QualiMap, preseq, riker metrics, methurator saturation, methylsieve conversion/M-bias, general methylation summary |
 | Controls | `control_contigs`, `control_fasta`, `control_reads` | control-contig exclusion and spike-in control alignment/calls on plain Bismark routes |
@@ -507,10 +533,13 @@ All 5.0.0 features below are ported unless listed under "Not ported":
 
 ## Known limitations
 
-- **Single-end support:** routed through the metadata binding and tested
-  end-to-end on Bismark; bwameth/bwamem support mixed PE/SE via shared
-  downstream rules. rastair 0.8 warns and is not suited to single-end TAPS —
-  use `taps_caller = "rastair2"`.
+- **Single-end support:** routed through the active, schema-validated
+  metadata binding and tested end-to-end on Bismark; bwameth/bwamem support
+  mixed PE/SE via shared downstream rules. End-to-end live cluster evidence
+  for the SE path on the bench host predates `endedness_guard`; the branch is
+  covered by executed rendered-shell/fixture tests in CI and awaits the next
+  host live run after merge. rastair 0.8 warns and is not suited to
+  single-end TAPS — use `taps_caller = "rastair2"`.
 - **Web runner symlink boundary:** the workflow stages references and
   skipped-dedup BAMs as absolute symlinks so multi-GB inputs are not copied.
   These pass local CLI and Slurm output validation, but oxo-flow v0.36.1's
@@ -565,6 +594,11 @@ What it covers:
   failure/rerun injection, mutation checks, expanded-shell `bash -n`
   validation over branch variants, and behavioral regressions for output
   naming, scratch isolation, controls, panels and MultiQC configuration.
+- Branch-coverage inventory drift checks: `test/check_branch_coverage.py`
+  recomputes every rule's `when`/atoms/default classification and validates
+  per-rule execution evidence against the committed
+  `test/branch_coverage_inventory.json` using runtime markers emitted only
+  by shells that actually executed.
 - The full suite passes on the CI-pinned v0.36.1. On oxo-flow 0.38,
   plan-time evaluation of `optional = "any"` inputs can report in-plan
   alternatives as `[skip: optional inputs missing]`; the suite accepts that
@@ -609,14 +643,75 @@ covers the gated/optional branches that were absent from the earlier tests:
   clearing in the hardened shells.
 - **Remaining gaps:** these are stub-executed branch tests, not live cluster
   runs; the stubs validate control flow, upstream command/options and
-  parsing but not real tool runtime. CI runs the suite on oxo-flow v0.36.1
-  on a 16G runner; this audit was additionally validated on oxo-flow 0.38.1
-  (where a pre-existing G4 mutation self-test fails on the untouched base as
-  well; the branch-coverage section passes when run independently of that G4
-  section). Earlier CI runs of this branch failed because its Picard tests
-  assumed host RAM; the heap wiring now derives from rendered effective
-  memory. No full-size reference or byte-identical upstream container
-  comparison is claimed.
+  parsing but not real tool runtime. Only the default paired-end Bismark
+  path has a host live run (see the 2027-01-01 matrix below); no full-size
+  reference or byte-identical upstream container comparison is claimed.
+
+### Branch-coverage verification (2027-01-01 audit)
+
+`test/audit_2027_01_01_branch_coverage.sh`, `test/check_branch_coverage.py`
+and `test/branch_coverage_inventory.json` cover the branch-coverage phase-1
+hardening:
+
+- **Endedness root cause and fix.** On the base commit `metadata_file` was
+  commented out, so `validate` warned `no metadata row defines a column
+  'endedness' but 52 rules reference '{meta.endedness}'` (53 rule blocks
+  referenced the placeholder on base, 54 with `endedness_guard`), and
+  dry-run shells rendered `endedness=""`. The workflow now activates `metadata/samples.tsv` with a
+  required `endedness` enum (`PE`, `SE`) and adds `endedness_guard` as the
+  dependency root (`config_guard` depends on it). `validate` loads the
+  three fixture rows without the warning; `dry-run` and expanded shells
+  render `endedness="PE"` / `endedness="SE"` with no empty or unexpanded
+  placeholder in either cohort; schema mutations produce `META-005` (bad
+  enum) and `META-001` (missing required column); guard runtime branches
+  fail closed on missing rows/reads, SE with R2, PE without R2, and SE
+  without `single_end_mode`; mutation self-tests remove the SE/R2 check,
+  the SE config gate, and the `config_guard` dependency, and each mutant
+  changes the observed behavior. A metadata schema sweep asserts every
+  `{meta.*}` placeholder has a declared column.
+- **Inventory and drift checker.** `test/branch_coverage_inventory.json`
+  covers all 143 rules (142 tool-backed plus shell-only `endedness_guard`):
+  the static `when`/atoms/optional-any and default truth table (13 run,
+  128 `when_false`, 2 `input_groups` no match), the engine default plan
+  listing on oxo-flow 0.38.1 (13 rules / 21 instances run, 103
+  `skip_when_false`, 27 absent), and per-rule evidence compiled only from
+  runtime markers written by shells that actually executed to completion.
+  `test/check_branch_coverage.py` recomputes the workflow model, plan and
+  evidence; 11 mutated inventories (when/atom, rule additions/removals,
+  config outcomes, metadata rows, plan conflicts/listing, runtime evidence,
+  live-observed list, inactive metadata) plus a mutated default plan are
+  rejected.
+- **Truth table vs engine plans.** A static `when` evaluator is
+  cross-checked against engine dry-run plans for 29 PE/SE variants (22 PE,
+  7 SE; aligners, 5-Base/TAPS, comprehensive/nomeseq/cytosine, UMI, RRBS,
+  targeted/panels, QC, controls, skipped trimming/FastQC,
+  `skip_deduplication`), with a negative mutated plan rejected.
+- **Executed gated branches.** The new audit adds executed engine-rendered
+  shell tests for 32 rules / 36 instances: `endedness_guard`,
+  `bismark_5base_se_error`, `control_contigs_check`, `umi_check`,
+  `bwamem3_untar`, `fastqc_se`, `trimgalore_se`,
+  `bismark_deduplicate_se`, `bismark_report_se`,
+  `bismark_methylationextractor_se_comprehensive`,
+  `samtools_sort_alignment`, the `samtools_index*` family
+  (`samtools_index_alignment`, `samtools_index_deduplicated`,
+  `samtools_index_deduplicated_bwamem`,
+  `samtools_index_deduplicated_bwamem3`), the Picard MarkDuplicates family
+  (`picard_markduplicates`, `picard_markduplicates_bwamem`,
+  `picard_markduplicates_bwamem3`), `picard_bedtointervallist`,
+  `qualimap_bamqc_alt`, `qualimap_bamqc_bwamem3`, `riker_multi_se`, and
+  the fgumi UMI family (`fgumi_fastq_se`, `samtools_dict`,
+  `fgumi_zipper`, `fgumi_sort_template`, `fgumi_sort_coordinate`,
+  `fgumi_dedup`, `fgumi_runall`, plus bwamem3 sort/dedup variants). Tests
+  use deterministic stubs/fixtures, numeric/content assertions, failure
+  injection (strict `^error:` checks) and guard mutations. Combined with
+  earlier audits, 137 rules / 159 instances have executed-shell evidence.
+
+| evidence class | rules / instances | scope and limits |
+|---|---|---|
+| Default live host run `4957d7dc` | 12 / 19 | Default PE Bismark fixture run at base: 0 failures. `endedness_guard` is new in the default plan (2 PE instances on the host) and awaits the next host live run after merge. |
+| Executed engine-rendered shells (CI/local) | 137 / 159 | Deterministic stubs/fixtures: validates control flow, command/option assembly, numeric/content outputs, failure/rerun handling and scratch cleanup; not real tool runtime. |
+| Not shell-executed (static/plan checks only) | 6 rules | `bedtools_intersect_rastair`, `bedtools_intersect_rastair2`, `bismark_coverage2cytosine_5base`, `bismark_deduplicate`, `bwamem3_align_unsorted`, `widen_targets_cpg`. Their gates/atoms/plan classification are checked by the inventory and truth table. `bismark_deduplicate` also has host default live evidence in `4957d7dc`; the other five have neither live nor stub execution evidence. |
+| Live full-size/reference or upstream byte-identical comparison | not claimed | Fixtures are tiny and deterministic; stub tests do not replace end-to-end cluster tool execution for gated/optional branches. |
 
 ## Fidelity
 
@@ -759,9 +854,14 @@ limitation — never a silent claim of parity.
 12. **CAT_FASTQ** — split into `cat_fastq_r1`/`cat_fastq_r2`; downstream
     rules fall back to the raw pair (or concatenated > raw with
     `skip_trimming`).
-13. **Single-end via engine metadata** — per-sample `single_end` is bound via
-    `[workflow] metadata_file` + `{meta.endedness}`, gated on
-    `config.single_end_mode` (off by default).
+13. **Single-end via engine metadata** — upstream derives `single_end` per
+    row from the absence of `fastq_2` in the samplesheet; the port looks up
+    each sample's `endedness` from the active, schema-validated
+    `metadata/samples.tsv` (`{meta.endedness}`), keeps the SE chain gated on
+    `config.single_end_mode` (false by default), and adds `endedness_guard`
+    to fail closed when the sheet is missing/invalid or disagrees with the
+    reads (missing row, PE without R2, SE with R2, SE without
+    `single_end_mode = true`, missing R1).
 14. **Cohort SE detection** — `bismark_summary` and `multiqc` probe for SE
     report names at run time and list both name sets.
 15. **Methylation extractor memory** — one 72 GB rule covers both default

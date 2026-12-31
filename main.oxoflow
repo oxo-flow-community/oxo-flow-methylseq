@@ -62,8 +62,12 @@
 # - Upstream process labels (cpus/memory/time) are baked into [rules.resources].
 # - Single-end reads are ported (upstream samplesheet `single_end` column):
 #   per-sample endedness comes from the engine's metadata binding
-#   ([workflow] metadata_file + {meta.endedness}), gated on
-#   config.single_end_mode. Off by default — every sample stays paired-end.
+#   ([workflow] metadata_file points at metadata/samples.tsv, with
+#   {meta.endedness} bound to its `endedness` column),
+#   with a schema-validated PE/SE enum and endedness_guard failing closed on
+#   missing rows or read/metadata mismatches. config.single_end_mode still
+#   gates the SE chain (false by default, so the shipped PE rows stay on the
+#   paired-end path).
 # - CAT_FASTQ is ported (section 2) via the engine's input_groups primitive:
 #   samples with >1 fastq pair (unit-named raw files) are concatenated into
 #   one pair before QC/trimming; single-pair samples pass through unchanged.
@@ -142,12 +146,24 @@ name = "oxo-flow-methylseq"
 version = "1.1.1"
 description = "Bisulfite/TAPS methylation analysis: FastQC, TrimGalore, alignment (bismark/bismark_hisat/bwameth/bwamem/bwamem3, incl. Bismark 5-Base/TAPS), deduplication (deduplicate_bismark/Picard/dupblaster+mako), methylation calls (bismark/methyldackel/rastair/rastair2), QC (qualimap/preseq), targeted-sequencing metrics, MultiQC"
 author = "oxo-flow-community"
-# Single-end reads (upstream samplesheet `single_end` column): uncomment and
-# set config.single_end_mode = true to route each sample by its row in
-# metadata/samples.tsv (the `endedness` column, SE or PE). The sheet is a
-# lookup only — it does not define the sample set. Requires oxo-flow >= 0.17.0
-# (the {meta.*} binding).
-# metadata_file = "metadata/samples.tsv"
+# Single-end reads (upstream samplesheet `single_end` column): every sample is
+# looked up in metadata/samples.tsv (the `endedness` column, SE or PE) and
+# `endedness_guard` fails closed when the sheet is missing/invalid or disagrees
+# with the reads. The sheet is a lookup only — it does not define the sample
+# set. Setting config.single_end_mode = true routes SE rows to the single-end
+# chain; paired-end rows always use the paired-end chain. Requires oxo-flow >=
+# 0.17.0 for the {meta.*} binding; the schema block validates the column and
+# enum at load time (oxo-flow >= 0.32.0).
+metadata_file = "metadata/samples.tsv"
+
+[workflow.metadata_schema]
+id_column = "sample"
+required_columns = ["endedness"]
+coverage = "off"
+
+[[workflow.metadata_schema.columns]]
+name = "endedness"
+enum = ["PE", "SE"]
 
 [config]
 # Reference genome (upstream: --fasta). Uncompressed FASTA (a .gz FASTA is
@@ -253,17 +269,19 @@ skip_multiqc = false
 # lack the merged reads the downstream rules consume.
 cat_fastq = true
 # Single-end reads (upstream: the samplesheet `single_end` column, absent
-# fastq_2 -> single_end). Off by default (all samples paired-end, the
-# byte-identical default). Set to true AND uncomment [workflow]
-# metadata_file to route samples per-row: metadata/samples.tsv lists each
-# sample's `endedness` (SE or PE); a sample without a row — or with no
-# metadata_file at all — stays paired-end. The SE branches are separate
-# gated rules mirroring the upstream per-sample routing (bismark chain:
-# fastqc_se -> trimgalore_se -> bismark_align_se -> bismark_deduplicate_se
-# -> bismark_methylationextractor_se -> bismark_report_se; the bwameth/
-# bwamem aligners take the trimmed single read directly). Requires
-# oxo-flow >= 0.17.0: on older engines `{meta.*}` is inert, so the SE rules
-# stay closed while this key is false.
+# fastq_2 -> single_end). metadata/samples.tsv is active by default (schema
+# validated PE/SE enum) and every sample is looked up there; endedness_guard
+# fails closed when a row is missing/invalid or disagrees with the reads.
+# config.single_end_mode stays false by default, so the shipped paired-end
+# rows use the byte-identical paired-end path; set it to true to route SE
+# rows through the single-end chain. metadata/samples.tsv is a lookup only
+# (it does not define the sample set). The SE branches are separate gated
+# rules mirroring upstream's per-sample routing (bismark chain: fastqc_se ->
+# trimgalore_se -> bismark_align_se -> bismark_deduplicate_se ->
+# bismark_methylationextractor_se -> bismark_report_se; the bwameth/bwamem
+# aligners take the trimmed single read directly). Requires oxo-flow >=
+# 0.17.0: on older engines `{meta.*}` is inert, so the SE rules stay closed
+# while this key is false and endedness_guard cannot read the sheet.
 single_end_mode = false
 # Library presets (upstream params with the same defaults). --slamseq was
 # removed in upstream 5.0.0 (Bismark 3.x has no SLAM-seq mode); the port
@@ -437,6 +455,67 @@ name = "cohort"
 samples = ["S1", "S2"]
 
 # ---------------------------------------------------------------------------
+# Per-sample endedness guard
+# ---------------------------------------------------------------------------
+# Upstream derives single_end per row from the samplesheet (no fastq_2) and
+# rejects SE with Bismark 5-Base/TAPS. oxo-flow needs the endedness at plan
+# time from metadata/samples.tsv, so this rule verifies the sheet against the
+# reads before any expensive rule (config_guard depends on it): SE rows must
+# have R1 and no R2 plus single_end_mode = true, PE rows must have R2, and
+# every row must carry a valid SE/PE value. Any mismatch fails closed.
+[[rules]]
+name = "endedness_guard"
+description = "Fail closed when a sample's metadata endedness is missing, invalid, or disagrees with the reads"
+when = "true"
+input = []
+output = []
+depends_on = []
+shell = """
+set -euo pipefail
+smp="{sample}"
+endedness="{meta.endedness}"
+raw_dir="${OXO_CFG_RAW_DIR}"
+single_end_mode="${OXO_CFG_SINGLE_END_MODE}"
+case "$endedness" in
+    SE|PE) ;;
+    *) echo "error: endedness_guard: sample '$smp' has endedness '$endedness' in the metadata sheet; expected SE or PE" >&2; exit 1 ;;
+esac
+r1_found=false
+for f in "$raw_dir/${smp}_R1.fastq.gz" "$raw_dir/${smp}"_*_R1.fastq.gz; do
+    if [ -f "$f" ]; then r1_found=true; break; fi
+done
+if [ "$r1_found" = false ]; then
+    echo "error: endedness_guard: sample '$smp' has no R1 reads under $raw_dir" >&2
+    exit 1
+fi
+r2_found=false
+for f in "$raw_dir/${smp}_R2.fastq.gz" "$raw_dir/${smp}"_*_R2.fastq.gz; do
+    if [ -f "$f" ]; then r2_found=true; break; fi
+done
+if [ "$endedness" = "SE" ] && [ "$r2_found" = true ]; then
+    echo "error: endedness_guard: sample '$smp' is marked SE in the metadata sheet but paired-end reads exist under $raw_dir" >&2
+    exit 1
+fi
+if [ "$endedness" = "PE" ] && [ "$r2_found" = false ]; then
+    echo "error: endedness_guard: sample '$smp' is marked PE in the metadata sheet but no R2 reads exist under $raw_dir" >&2
+    exit 1
+fi
+if [ "$endedness" = "SE" ] && [ "$single_end_mode" != "true" ]; then
+    echo "error: endedness_guard: sample '$smp' is single-end (endedness=SE) but config.single_end_mode is false" >&2
+    exit 1
+fi
+"""
+
+[rules.resources]
+threads = 1
+memory = "1G"
+time_limit = "1h"
+
+[rules.envvars]
+OXO_CFG_RAW_DIR = "{config.raw_dir}"
+OXO_CFG_SINGLE_END_MODE = "{config.single_end_mode}"
+
+# ---------------------------------------------------------------------------
 # 0. Configuration guard (fail fast before any expensive rule)
 # ---------------------------------------------------------------------------
 # Engine 0.35 warns about (but does not reject) undeclared config keys, so
@@ -453,6 +532,7 @@ description = "Fail fast on removed keys, invalid 5.0.0 combinations and the ras
 when = "true"
 input = []
 output = []
+depends_on = ["endedness_guard"]
 shell = """
 set -o pipefail
 failed=false
@@ -1371,7 +1451,7 @@ if [ -d "$src" ]; then
     cp -a "$src"/. refs/Bwamem3Index/
 elif [ -f "$src" ] && [[ "$src" == *.tar.gz ]]; then
     # Upstream strips a single top-level directory
-    if [ $(tar -taf "$src" | grep -o -P '^.*?/' | uniq | wc -l) -eq 1 ]; then
+    if [ $(tar -tzf "$src" | awk -F/ 'NF > 1 { print $1 "/" }' | sort -u | wc -l) -eq 1 ]; then
         tar -C refs/Bwamem3Index --strip-components 1 -xavf "$src"
     else
         tar -C refs/Bwamem3Index -xavf "$src"

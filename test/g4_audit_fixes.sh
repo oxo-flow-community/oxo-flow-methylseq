@@ -709,11 +709,21 @@ for b in blocks:
 # single-quoted [rules.envvars] exports; no raw {config.*} remains in shell.
 assert len(rules) > 100, len(rules)
 for name, blk in rule_blocks.items():
-    if name == 'config_guard':
+    if name in ('config_guard', 'endedness_guard'):
         continue
     dm = re.search(r'(?ms)^depends_on = \[(.*?)\]', blk)
     deps = re.findall(r'"([^"]+)"', dm.group(1)) if dm else []
     assert 'config_guard' in deps, f"{name}: does not depend on config_guard (path validation must gate every rule)"
+# Pre-flight guards: endedness_guard is the root metadata/read consistency
+# guard (no config_guard dependency, which would form a cycle); config_guard
+# depends on it so config/path validation and every downstream rule wait for
+# the metadata/read check to pass first.
+ended_dm = re.search(r'(?ms)^depends_on = \[(.*?)\]', rule_block('endedness_guard'))
+assert ended_dm and re.findall(r'"([^"]+)"', ended_dm.group(1)) == [], \
+    "endedness_guard must be the dependency root"
+config_dm = re.search(r'(?ms)^depends_on = \[(.*?)\]', rule_block('config_guard'))
+assert config_dm and 'endedness_guard' in re.findall(r'"([^"]+)"', config_dm.group(1)), \
+    "config_guard must depend on endedness_guard"
 for name, sh in rules.items():
     assert '{config.' not in sh, f"{name}: raw {{config.*}} placeholder remains in shell"
     assert '{input}' not in sh, f"{name}: bare {{input}} placeholder remains in shell"

@@ -1,0 +1,4153 @@
+{
+  "schema_version": 1,
+  "workflow": "oxo-flow-methylseq",
+  "upstream_reference": {
+    "source": "nf-core/methylseq",
+    "tag": "5.0.0",
+    "commit": "46c8b0a474ec379d4bd6b20d7f496c7d32455cc5"
+  },
+  "generated_by": "python3 test/check_branch_coverage.py --write",
+  "notes": [
+    "when/atoms/default truth table computed from main.oxoflow + metadata/samples.tsv (default cohort samples).",
+    "plan_listing is the observed engine dry-run default-plan state (oxo-flow 0.38.1; optional-skip accepted as run boundary on newer engines).",
+    "evidence is compiled from the runtime marker written by rendered shells when the test suite executes them; shells merely rendered and grepped are not counted."
+  ],
+  "live_default_run": {
+    "observed_rules_4957d7dc": [
+      "bismark_align",
+      "bismark_deduplicate",
+      "bismark_genomepreparation",
+      "bismark_methylationextractor",
+      "bismark_report",
+      "bismark_summary",
+      "config_guard",
+      "multiqc",
+      "multiqc_versions",
+      "samtools_index",
+      "samtools_sort",
+      "trimgalore"
+    ],
+    "observed_instances": 19,
+    "observed_failures": 0,
+    "new_default_plan_rules": [
+      "endedness_guard"
+    ],
+    "note": "4957d7dc is the last host live run at base; endedness_guard is added by this PR and runs in the default plan (2 instances), pending the next host live run after merge."
+  },
+  "summary": {
+    "rules": 143,
+    "default_plan_run_rules": 13,
+    "default_plan_run_instances": 21,
+    "default_execution": {
+      "run": 13,
+      "when_false": 128,
+      "input_groups_no_match": 2
+    },
+    "plan_listing": {
+      "run": 13,
+      "skip_optional": 0,
+      "skip_when_false": 103,
+      "absent": 27
+    },
+    "executed_shell_rules": 137,
+    "executed_shell_instances": 159,
+    "not_executed_shell_rules": [
+      "bedtools_intersect_rastair",
+      "bedtools_intersect_rastair2",
+      "bismark_coverage2cytosine_5base",
+      "bismark_deduplicate",
+      "bwamem3_align_unsorted",
+      "widen_targets_cpg"
+    ]
+  },
+  "rules": {
+    "endedness_guard": {
+      "when": "true",
+      "atoms": [
+        "true"
+      ],
+      "input_groups": false,
+      "optional_any": false,
+      "default": {
+        "when_true_samples": [
+          "S1",
+          "S2"
+        ],
+        "when_false_samples": [],
+        "execution": "run"
+      },
+      "plan_listing": "run",
+      "evidence": {
+        "test_files": [
+          "test/audit_2027_01_01_branch_coverage.sh"
+        ],
+        "instances": [
+          "endedness_guard_cohort_S1",
+          "endedness_guard_cohort_S2",
+          "endedness_guard_cohort_S3"
+        ]
+      }
+    },
+    "config_guard": {
+      "when": "true",
+      "atoms": [
+        "true"
+      ],
+      "input_groups": false,
+      "optional_any": false,
+      "default": {
+        "when_true_samples": [
+          "S1",
+          "S2"
+        ],
+        "when_false_samples": [],
+        "execution": "run"
+      },
+      "plan_listing": "run",
+      "evidence": {
+        "test_files": [
+          "test/audit_2026_12_30_branch_coverage.sh",
+          "test/audit_2026_12_31_p3.sh",
+          "test/g4_audit_fixes.sh",
+          "test/run.sh"
+        ],
+        "instances": [
+          "config_guard"
+        ]
+      }
+    },
+    "bismark_genomepreparation": {
+      "when": "(config.aligner == \"bismark\" || config.aligner == \"bismark_hisat\") && config.bismark_index == \"\" && !(config.aligner == \"bismark\" && (config.taps || config.illumina_5base))",
+      "atoms": [
+        "config.aligner == \"bismark\"",
+        "config.aligner == \"bismark_hisat\"",
+        "config.bismark_index == \"\"",
+        "config.illumina_5base",
+        "config.taps"
+      ],
+      "input_groups": false,
+      "optional_any": false,
+      "default": {
+        "when_true_samples": [
+          "S1",
+          "S2"
+        ],
+        "when_false_samples": [],
+        "execution": "run"
+      },
+      "plan_listing": "run",
+      "evidence": {
+        "test_files": [
+          "test/g4_audit_fixes.sh"
+        ],
+        "instances": [
+          "bismark_genomepreparation"
+        ]
+      }
+    },
+    "bismark_untar": {
+      "when": "(config.aligner == \"bismark\" || config.aligner == \"bismark_hisat\") && config.bismark_index != \"\" && !(config.aligner == \"bismark\" && (config.taps || config.illumina_5base))",
+      "atoms": [
+        "config.aligner == \"bismark\"",
+        "config.aligner == \"bismark_hisat\"",
+        "config.bismark_index != \"\"",
+        "config.illumina_5base",
+        "config.taps"
+      ],
+      "input_groups": false,
+      "optional_any": false,
+      "default": {
+        "when_true_samples": [],
+        "when_false_samples": [
+          "S1",
+          "S2"
+        ],
+        "execution": "when_false"
+      },
+      "plan_listing": "skip_when_false",
+      "evidence": {
+        "test_files": [
+          "test/g4_audit_fixes.sh"
+        ],
+        "instances": [
+          "bismark_untar"
+        ]
+      }
+    },
+    "bwameth_index": {
+      "when": "config.aligner == \"bwameth\"",
+      "atoms": [
+        "config.aligner == \"bwameth\""
+      ],
+      "input_groups": false,
+      "optional_any": false,
+      "default": {
+        "when_true_samples": [],
+        "when_false_samples": [
+          "S1",
+          "S2"
+        ],
+        "execution": "when_false"
+      },
+      "plan_listing": "skip_when_false",
+      "evidence": {
+        "test_files": [
+          "test/audit_2026_12_30_branch_coverage.sh",
+          "test/audit_fixes.sh",
+          "test/g4_audit_fixes.sh"
+        ],
+        "instances": [
+          "bwameth_index"
+        ]
+      }
+    },
+    "bwa_index": {
+      "when": "config.aligner == \"bwamem\"",
+      "atoms": [
+        "config.aligner == \"bwamem\""
+      ],
+      "input_groups": false,
+      "optional_any": false,
+      "default": {
+        "when_true_samples": [],
+        "when_false_samples": [
+          "S1",
+          "S2"
+        ],
+        "execution": "when_false"
+      },
+      "plan_listing": "skip_when_false",
+      "evidence": {
+        "test_files": [
+          "test/g4_audit_fixes.sh"
+        ],
+        "instances": [
+          "bwa_index"
+        ]
+      }
+    },
+    "bwamem3_index": {
+      "when": "(config.aligner == \"bwamem3\" || (config.aligner == \"bismark\" && (config.taps || config.illumina_5base))) && config.bwamem3_index == \"\" && !config.bwamem3_index_high_memory",
+      "atoms": [
+        "config.aligner == \"bismark\"",
+        "config.aligner == \"bwamem3\"",
+        "config.bwamem3_index == \"\"",
+        "config.bwamem3_index_high_memory",
+        "config.illumina_5base",
+        "config.taps"
+      ],
+      "input_groups": false,
+      "optional_any": false,
+      "default": {
+        "when_true_samples": [],
+        "when_false_samples": [
+          "S1",
+          "S2"
+        ],
+        "execution": "when_false"
+      },
+      "plan_listing": "skip_when_false",
+      "evidence": {
+        "test_files": [
+          "test/audit_fixes.sh",
+          "test/g4_audit_fixes.sh"
+        ],
+        "instances": [
+          "bwamem3_index"
+        ]
+      }
+    },
+    "bwamem3_index_high_memory": {
+      "when": "(config.aligner == \"bwamem3\" || (config.aligner == \"bismark\" && (config.taps || config.illumina_5base))) && config.bwamem3_index == \"\" && config.bwamem3_index_high_memory",
+      "atoms": [
+        "config.aligner == \"bismark\"",
+        "config.aligner == \"bwamem3\"",
+        "config.bwamem3_index == \"\"",
+        "config.bwamem3_index_high_memory",
+        "config.illumina_5base",
+        "config.taps"
+      ],
+      "input_groups": false,
+      "optional_any": false,
+      "default": {
+        "when_true_samples": [],
+        "when_false_samples": [
+          "S1",
+          "S2"
+        ],
+        "execution": "when_false"
+      },
+      "plan_listing": "skip_when_false",
+      "evidence": {
+        "test_files": [
+          "test/g4_audit_fixes.sh"
+        ],
+        "instances": [
+          "bwamem3_index_high_memory"
+        ]
+      }
+    },
+    "bwamem3_untar": {
+      "when": "(config.aligner == \"bwamem3\" || (config.aligner == \"bismark\" && (config.taps || config.illumina_5base))) && config.bwamem3_index != \"\"",
+      "atoms": [
+        "config.aligner == \"bismark\"",
+        "config.aligner == \"bwamem3\"",
+        "config.bwamem3_index != \"\"",
+        "config.illumina_5base",
+        "config.taps"
+      ],
+      "input_groups": false,
+      "optional_any": false,
+      "default": {
+        "when_true_samples": [],
+        "when_false_samples": [
+          "S1",
+          "S2"
+        ],
+        "execution": "when_false"
+      },
+      "plan_listing": "skip_when_false",
+      "evidence": {
+        "test_files": [
+          "test/audit_2027_01_01_branch_coverage.sh"
+        ],
+        "instances": [
+          "bwamem3_untar"
+        ]
+      }
+    },
+    "samtools_faidx": {
+      "when": "config.aligner == \"bwameth\" || config.aligner == \"bwamem\" || config.aligner == \"bwamem3\" || config.run_targeted_sequencing || config.run_riker || config.run_methurator || (config.aligner == \"bismark\" && (config.taps || config.illumina_5base))",
+      "atoms": [
+        "config.aligner == \"bismark\"",
+        "config.aligner == \"bwamem\"",
+        "config.aligner == \"bwamem3\"",
+        "config.aligner == \"bwameth\"",
+        "config.illumina_5base",
+        "config.run_methurator",
+        "config.run_riker",
+        "config.run_targeted_sequencing",
+        "config.taps"
+      ],
+      "input_groups": false,
+      "optional_any": false,
+      "default": {
+        "when_true_samples": [],
+        "when_false_samples": [
+          "S1",
+          "S2"
+        ],
+        "execution": "when_false"
+      },
+      "plan_listing": "skip_when_false",
+      "evidence": {
+        "test_files": [
+          "test/audit_fixes.sh"
+        ],
+        "instances": [
+          "samtools_faidx"
+        ]
+      }
+    },
+    "cat_fastq_r1": {
+      "when": "config.cat_fastq",
+      "atoms": [
+        "config.cat_fastq"
+      ],
+      "input_groups": true,
+      "optional_any": false,
+      "default": {
+        "when_true_samples": [
+          "S1",
+          "S2"
+        ],
+        "when_false_samples": [],
+        "execution": "input_groups_no_match"
+      },
+      "plan_listing": "absent",
+      "evidence": {
+        "test_files": [
+          "test/g4_audit_fixes.sh"
+        ],
+        "instances": [
+          "cat_fastq_r1_Ctrl",
+          "cat_fastq_r1_Ctrl_2",
+          "cat_fastq_r1_S1",
+          "cat_fastq_r1_S1_extra",
+          "cat_fastq_r1_tumor",
+          "cat_fastq_r1_tumor_rep2"
+        ]
+      }
+    },
+    "cat_fastq_r2": {
+      "when": "config.cat_fastq && {meta.endedness} != 'SE'",
+      "atoms": [
+        "config.cat_fastq",
+        "{meta.endedness} != \"SE\""
+      ],
+      "input_groups": true,
+      "optional_any": false,
+      "default": {
+        "when_true_samples": [
+          "S1",
+          "S2"
+        ],
+        "when_false_samples": [],
+        "execution": "input_groups_no_match"
+      },
+      "plan_listing": "absent",
+      "evidence": {
+        "test_files": [
+          "test/g4_audit_fixes.sh"
+        ],
+        "instances": [
+          "cat_fastq_r2_Ctrl",
+          "cat_fastq_r2_Ctrl_2",
+          "cat_fastq_r2_S1",
+          "cat_fastq_r2_S1_extra",
+          "cat_fastq_r2_tumor",
+          "cat_fastq_r2_tumor_rep2"
+        ]
+      }
+    },
+    "fastqc": {
+      "when": "!config.skip_fastqc && config.skip_trimming && {meta.endedness} != 'SE'",
+      "atoms": [
+        "config.skip_fastqc",
+        "config.skip_trimming",
+        "{meta.endedness} != \"SE\""
+      ],
+      "input_groups": false,
+      "optional_any": true,
+      "default": {
+        "when_true_samples": [],
+        "when_false_samples": [
+          "S1",
+          "S2"
+        ],
+        "execution": "when_false"
+      },
+      "plan_listing": "absent",
+      "evidence": {
+        "test_files": [
+          "test/g4_audit_fixes.sh"
+        ],
+        "instances": [
+          "fastqc_cohort_S1"
+        ]
+      }
+    },
+    "fastqc_se": {
+      "when": "config.single_end_mode && {meta.endedness} == 'SE' && !config.skip_fastqc && config.skip_trimming",
+      "atoms": [
+        "config.single_end_mode",
+        "config.skip_fastqc",
+        "config.skip_trimming",
+        "{meta.endedness} == \"SE\""
+      ],
+      "input_groups": false,
+      "optional_any": true,
+      "default": {
+        "when_true_samples": [],
+        "when_false_samples": [
+          "S1",
+          "S2"
+        ],
+        "execution": "when_false"
+      },
+      "plan_listing": "absent",
+      "evidence": {
+        "test_files": [
+          "test/audit_2027_01_01_branch_coverage.sh"
+        ],
+        "instances": [
+          "fastqc_se_cohort_S3"
+        ]
+      }
+    },
+    "trimgalore": {
+      "when": "!config.skip_trimming && !config.skip_fastqc && {meta.endedness} != 'SE'",
+      "atoms": [
+        "config.skip_fastqc",
+        "config.skip_trimming",
+        "{meta.endedness} != \"SE\""
+      ],
+      "input_groups": false,
+      "optional_any": true,
+      "default": {
+        "when_true_samples": [
+          "S1",
+          "S2"
+        ],
+        "when_false_samples": [],
+        "execution": "run"
+      },
+      "plan_listing": "run",
+      "evidence": {
+        "test_files": [
+          "test/audit_2026_12_30_branch_coverage.sh"
+        ],
+        "instances": [
+          "trimgalore_cohort_S1"
+        ]
+      }
+    },
+    "trimgalore_nofastqc": {
+      "when": "!config.skip_trimming && config.skip_fastqc && {meta.endedness} != 'SE'",
+      "atoms": [
+        "config.skip_fastqc",
+        "config.skip_trimming",
+        "{meta.endedness} != \"SE\""
+      ],
+      "input_groups": false,
+      "optional_any": true,
+      "default": {
+        "when_true_samples": [],
+        "when_false_samples": [
+          "S1",
+          "S2"
+        ],
+        "execution": "when_false"
+      },
+      "plan_listing": "absent",
+      "evidence": {
+        "test_files": [
+          "test/audit_fixes.sh"
+        ],
+        "instances": [
+          "trimgalore_nofastqc_cohort_S1"
+        ]
+      }
+    },
+    "trimgalore_se": {
+      "when": "config.single_end_mode && {meta.endedness} == 'SE' && !config.skip_trimming && !config.skip_fastqc",
+      "atoms": [
+        "config.single_end_mode",
+        "config.skip_fastqc",
+        "config.skip_trimming",
+        "{meta.endedness} == \"SE\""
+      ],
+      "input_groups": false,
+      "optional_any": true,
+      "default": {
+        "when_true_samples": [],
+        "when_false_samples": [
+          "S1",
+          "S2"
+        ],
+        "execution": "when_false"
+      },
+      "plan_listing": "absent",
+      "evidence": {
+        "test_files": [
+          "test/audit_2027_01_01_branch_coverage.sh"
+        ],
+        "instances": [
+          "trimgalore_se_cohort_S3"
+        ]
+      }
+    },
+    "trimgalore_se_nofastqc": {
+      "when": "config.single_end_mode && {meta.endedness} == 'SE' && !config.skip_trimming && config.skip_fastqc",
+      "atoms": [
+        "config.single_end_mode",
+        "config.skip_fastqc",
+        "config.skip_trimming",
+        "{meta.endedness} == \"SE\""
+      ],
+      "input_groups": false,
+      "optional_any": true,
+      "default": {
+        "when_true_samples": [],
+        "when_false_samples": [
+          "S1",
+          "S2"
+        ],
+        "execution": "when_false"
+      },
+      "plan_listing": "absent",
+      "evidence": {
+        "test_files": [
+          "test/audit_fixes.sh"
+        ],
+        "instances": [
+          "trimgalore_se_nofastqc_cohort_S3"
+        ]
+      }
+    },
+    "bismark_align": {
+      "when": "(config.aligner == \"bismark\" || config.aligner == \"bismark_hisat\") && !(config.aligner == \"bismark\" && (config.taps || config.illumina_5base)) && {meta.endedness} != 'SE'",
+      "atoms": [
+        "config.aligner == \"bismark\"",
+        "config.aligner == \"bismark_hisat\"",
+        "config.illumina_5base",
+        "config.taps",
+        "{meta.endedness} != \"SE\""
+      ],
+      "input_groups": false,
+      "optional_any": true,
+      "default": {
+        "when_true_samples": [
+          "S1",
+          "S2"
+        ],
+        "when_false_samples": [],
+        "execution": "run"
+      },
+      "plan_listing": "run",
+      "evidence": {
+        "test_files": [
+          "test/audit_2026_12_30_branch_coverage.sh",
+          "test/audit_fixes.sh",
+          "test/g4_audit_fixes.sh",
+          "test/run.sh"
+        ],
+        "instances": [
+          "bismark_align_cohort_S1"
+        ]
+      }
+    },
+    "bismark_align_se": {
+      "when": "config.single_end_mode && {meta.endedness} == 'SE' && (config.aligner == \"bismark\" || config.aligner == \"bismark_hisat\") && !(config.aligner == \"bismark\" && (config.taps || config.illumina_5base))",
+      "atoms": [
+        "config.aligner == \"bismark\"",
+        "config.aligner == \"bismark_hisat\"",
+        "config.illumina_5base",
+        "config.single_end_mode",
+        "config.taps",
+        "{meta.endedness} == \"SE\""
+      ],
+      "input_groups": false,
+      "optional_any": true,
+      "default": {
+        "when_true_samples": [],
+        "when_false_samples": [
+          "S1",
+          "S2"
+        ],
+        "execution": "when_false"
+      },
+      "plan_listing": "absent",
+      "evidence": {
+        "test_files": [
+          "test/audit_fixes.sh"
+        ],
+        "instances": [
+          "bismark_align_se_cohort_S3"
+        ]
+      }
+    },
+    "bismark_align_5base": {
+      "when": "config.aligner == \"bismark\" && (config.taps || config.illumina_5base) && {meta.endedness} != 'SE'",
+      "atoms": [
+        "config.aligner == \"bismark\"",
+        "config.illumina_5base",
+        "config.taps",
+        "{meta.endedness} != \"SE\""
+      ],
+      "input_groups": false,
+      "optional_any": true,
+      "default": {
+        "when_true_samples": [],
+        "when_false_samples": [
+          "S1",
+          "S2"
+        ],
+        "execution": "when_false"
+      },
+      "plan_listing": "absent",
+      "evidence": {
+        "test_files": [
+          "test/audit_fixes.sh"
+        ],
+        "instances": [
+          "bismark_align_5base_cohort_S1"
+        ]
+      }
+    },
+    "bismark_5base_se_error": {
+      "when": "config.single_end_mode && {meta.endedness} == 'SE' && config.aligner == \"bismark\" && (config.taps || config.illumina_5base)",
+      "atoms": [
+        "config.aligner == \"bismark\"",
+        "config.illumina_5base",
+        "config.single_end_mode",
+        "config.taps",
+        "{meta.endedness} == \"SE\""
+      ],
+      "input_groups": false,
+      "optional_any": false,
+      "default": {
+        "when_true_samples": [],
+        "when_false_samples": [
+          "S1",
+          "S2"
+        ],
+        "execution": "when_false"
+      },
+      "plan_listing": "absent",
+      "evidence": {
+        "test_files": [
+          "test/audit_2027_01_01_branch_coverage.sh"
+        ],
+        "instances": [
+          "bismark_5base_se_error_cohort_S3"
+        ]
+      }
+    },
+    "bwameth_align": {
+      "when": "config.aligner == \"bwameth\"",
+      "atoms": [
+        "config.aligner == \"bwameth\""
+      ],
+      "input_groups": false,
+      "optional_any": true,
+      "default": {
+        "when_true_samples": [],
+        "when_false_samples": [
+          "S1",
+          "S2"
+        ],
+        "execution": "when_false"
+      },
+      "plan_listing": "skip_when_false",
+      "evidence": {
+        "test_files": [
+          "test/audit_fixes.sh",
+          "test/run.sh"
+        ],
+        "instances": [
+          "bwameth_align_cohort_S1"
+        ]
+      }
+    },
+    "bwa_mem": {
+      "when": "config.aligner == \"bwamem\"",
+      "atoms": [
+        "config.aligner == \"bwamem\""
+      ],
+      "input_groups": false,
+      "optional_any": true,
+      "default": {
+        "when_true_samples": [],
+        "when_false_samples": [
+          "S1",
+          "S2"
+        ],
+        "execution": "when_false"
+      },
+      "plan_listing": "skip_when_false",
+      "evidence": {
+        "test_files": [
+          "test/audit_fixes.sh",
+          "test/g4_audit_fixes.sh",
+          "test/run.sh"
+        ],
+        "instances": [
+          "bwa_mem_cohort_S1"
+        ]
+      }
+    },
+    "bwamem3_align_unsorted": {
+      "when": "config.aligner == \"bwamem3\" && !config.skip_deduplication && !config.rrbs && !config.with_umi && config.dedup_tool != \"picard\"",
+      "atoms": [
+        "config.aligner == \"bwamem3\"",
+        "config.dedup_tool != \"picard\"",
+        "config.rrbs",
+        "config.skip_deduplication",
+        "config.with_umi"
+      ],
+      "input_groups": false,
+      "optional_any": true,
+      "default": {
+        "when_true_samples": [],
+        "when_false_samples": [
+          "S1",
+          "S2"
+        ],
+        "execution": "when_false"
+      },
+      "plan_listing": "skip_when_false",
+      "evidence": {
+        "test_files": [],
+        "instances": []
+      }
+    },
+    "bwamem3_align_sorted": {
+      "when": "config.aligner == \"bwamem3\" && !config.with_umi && (config.skip_deduplication || config.rrbs || config.dedup_tool == \"picard\")",
+      "atoms": [
+        "config.aligner == \"bwamem3\"",
+        "config.dedup_tool == \"picard\"",
+        "config.rrbs",
+        "config.skip_deduplication",
+        "config.with_umi"
+      ],
+      "input_groups": false,
+      "optional_any": true,
+      "default": {
+        "when_true_samples": [],
+        "when_false_samples": [
+          "S1",
+          "S2"
+        ],
+        "execution": "when_false"
+      },
+      "plan_listing": "skip_when_false",
+      "evidence": {
+        "test_files": [
+          "test/audit_fixes.sh"
+        ],
+        "instances": [
+          "bwamem3_align_sorted_cohort_S1"
+        ]
+      }
+    },
+    "samtools_sort": {
+      "when": "config.aligner == \"bismark\" || config.aligner == \"bismark_hisat\"",
+      "atoms": [
+        "config.aligner == \"bismark\"",
+        "config.aligner == \"bismark_hisat\""
+      ],
+      "input_groups": false,
+      "optional_any": true,
+      "default": {
+        "when_true_samples": [
+          "S1",
+          "S2"
+        ],
+        "when_false_samples": [],
+        "execution": "run"
+      },
+      "plan_listing": "run",
+      "evidence": {
+        "test_files": [
+          "test/audit_2026_12_22_optional_any.sh"
+        ],
+        "instances": [
+          "samtools_sort_cohort_S1"
+        ]
+      }
+    },
+    "samtools_sort_alignment": {
+      "when": "(config.aligner == \"bwameth\" || config.aligner == \"bwamem\") && !(config.with_umi && !config.skip_deduplication)",
+      "atoms": [
+        "config.aligner == \"bwamem\"",
+        "config.aligner == \"bwameth\"",
+        "config.skip_deduplication",
+        "config.with_umi"
+      ],
+      "input_groups": false,
+      "optional_any": false,
+      "default": {
+        "when_true_samples": [],
+        "when_false_samples": [
+          "S1",
+          "S2"
+        ],
+        "execution": "when_false"
+      },
+      "plan_listing": "skip_when_false",
+      "evidence": {
+        "test_files": [
+          "test/audit_2027_01_01_branch_coverage.sh"
+        ],
+        "instances": [
+          "samtools_sort_alignment_cohort_S1"
+        ]
+      }
+    },
+    "samtools_index": {
+      "when": "config.aligner == \"bismark\" || config.aligner == \"bismark_hisat\"",
+      "atoms": [
+        "config.aligner == \"bismark\"",
+        "config.aligner == \"bismark_hisat\""
+      ],
+      "input_groups": false,
+      "optional_any": false,
+      "default": {
+        "when_true_samples": [
+          "S1",
+          "S2"
+        ],
+        "when_false_samples": [],
+        "execution": "run"
+      },
+      "plan_listing": "run",
+      "evidence": {
+        "test_files": [
+          "test/audit_2026_12_30_branch_coverage.sh"
+        ],
+        "instances": [
+          "samtools_index_cohort_S1"
+        ]
+      }
+    },
+    "samtools_index_alignment": {
+      "when": "(config.aligner == \"bwameth\" || config.aligner == \"bwamem\") && !(config.with_umi && !config.skip_deduplication)",
+      "atoms": [
+        "config.aligner == \"bwamem\"",
+        "config.aligner == \"bwameth\"",
+        "config.skip_deduplication",
+        "config.with_umi"
+      ],
+      "input_groups": false,
+      "optional_any": false,
+      "default": {
+        "when_true_samples": [],
+        "when_false_samples": [
+          "S1",
+          "S2"
+        ],
+        "execution": "when_false"
+      },
+      "plan_listing": "skip_when_false",
+      "evidence": {
+        "test_files": [
+          "test/audit_2026_12_30_branch_coverage.sh",
+          "test/audit_2027_01_01_branch_coverage.sh"
+        ],
+        "instances": [
+          "samtools_index_alignment_cohort_S1"
+        ]
+      }
+    },
+    "samtools_flagstat": {
+      "when": "config.aligner == \"bwameth\" || config.aligner == \"bwamem\"",
+      "atoms": [
+        "config.aligner == \"bwamem\"",
+        "config.aligner == \"bwameth\""
+      ],
+      "input_groups": false,
+      "optional_any": true,
+      "default": {
+        "when_true_samples": [],
+        "when_false_samples": [
+          "S1",
+          "S2"
+        ],
+        "execution": "when_false"
+      },
+      "plan_listing": "skip_when_false",
+      "evidence": {
+        "test_files": [
+          "test/audit_2026_12_31_p2.sh",
+          "test/audit_fixes.sh"
+        ],
+        "instances": [
+          "samtools_flagstat_cohort_S1"
+        ]
+      }
+    },
+    "samtools_stats": {
+      "when": "config.aligner == \"bwameth\" || config.aligner == \"bwamem\"",
+      "atoms": [
+        "config.aligner == \"bwamem\"",
+        "config.aligner == \"bwameth\""
+      ],
+      "input_groups": false,
+      "optional_any": true,
+      "default": {
+        "when_true_samples": [],
+        "when_false_samples": [
+          "S1",
+          "S2"
+        ],
+        "execution": "when_false"
+      },
+      "plan_listing": "skip_when_false",
+      "evidence": {
+        "test_files": [
+          "test/audit_2026_12_22_optional_any.sh",
+          "test/audit_2026_12_31_p2.sh"
+        ],
+        "instances": [
+          "samtools_stats_cohort_S1"
+        ]
+      }
+    },
+    "samtools_idxstats": {
+      "when": "config.aligner == \"bwamem\" || (config.aligner == \"bwameth\" && config.with_umi && !config.skip_deduplication)",
+      "atoms": [
+        "config.aligner == \"bwamem\"",
+        "config.aligner == \"bwameth\"",
+        "config.skip_deduplication",
+        "config.with_umi"
+      ],
+      "input_groups": false,
+      "optional_any": true,
+      "default": {
+        "when_true_samples": [],
+        "when_false_samples": [
+          "S1",
+          "S2"
+        ],
+        "execution": "when_false"
+      },
+      "plan_listing": "skip_when_false",
+      "evidence": {
+        "test_files": [
+          "test/audit_2026_12_22_optional_any.sh",
+          "test/audit_2026_12_31_p2.sh"
+        ],
+        "instances": [
+          "samtools_idxstats_cohort_S1"
+        ]
+      }
+    },
+    "samtools_flagstat_bwamem3": {
+      "when": "config.aligner == \"bwamem3\"",
+      "atoms": [
+        "config.aligner == \"bwamem3\""
+      ],
+      "input_groups": false,
+      "optional_any": true,
+      "default": {
+        "when_true_samples": [],
+        "when_false_samples": [
+          "S1",
+          "S2"
+        ],
+        "execution": "when_false"
+      },
+      "plan_listing": "skip_when_false",
+      "evidence": {
+        "test_files": [
+          "test/audit_2026_12_22_optional_any.sh",
+          "test/audit_2026_12_31_p2.sh"
+        ],
+        "instances": [
+          "samtools_flagstat_bwamem3_cohort_S1"
+        ]
+      }
+    },
+    "samtools_stats_bwamem3": {
+      "when": "config.aligner == \"bwamem3\"",
+      "atoms": [
+        "config.aligner == \"bwamem3\""
+      ],
+      "input_groups": false,
+      "optional_any": true,
+      "default": {
+        "when_true_samples": [],
+        "when_false_samples": [
+          "S1",
+          "S2"
+        ],
+        "execution": "when_false"
+      },
+      "plan_listing": "skip_when_false",
+      "evidence": {
+        "test_files": [
+          "test/audit_2026_12_22_optional_any.sh",
+          "test/audit_2026_12_31_p2.sh"
+        ],
+        "instances": [
+          "samtools_stats_bwamem3_cohort_S1"
+        ]
+      }
+    },
+    "samtools_idxstats_bwamem3": {
+      "when": "config.aligner == \"bwamem3\"",
+      "atoms": [
+        "config.aligner == \"bwamem3\""
+      ],
+      "input_groups": false,
+      "optional_any": true,
+      "default": {
+        "when_true_samples": [],
+        "when_false_samples": [
+          "S1",
+          "S2"
+        ],
+        "execution": "when_false"
+      },
+      "plan_listing": "skip_when_false",
+      "evidence": {
+        "test_files": [
+          "test/audit_2026_12_31_p2.sh",
+          "test/audit_fixes.sh"
+        ],
+        "instances": [
+          "samtools_idxstats_bwamem3_cohort_S1"
+        ]
+      }
+    },
+    "bismark_stage_skipdedup": {
+      "when": "(config.skip_deduplication || (config.rrbs && !config.with_umi)) && (config.aligner == \"bismark\" || config.aligner == \"bismark_hisat\") && {meta.endedness} != 'SE'",
+      "atoms": [
+        "config.aligner == \"bismark\"",
+        "config.aligner == \"bismark_hisat\"",
+        "config.rrbs",
+        "config.skip_deduplication",
+        "config.with_umi",
+        "{meta.endedness} != \"SE\""
+      ],
+      "input_groups": false,
+      "optional_any": false,
+      "default": {
+        "when_true_samples": [],
+        "when_false_samples": [
+          "S1",
+          "S2"
+        ],
+        "execution": "when_false"
+      },
+      "plan_listing": "absent",
+      "evidence": {
+        "test_files": [
+          "test/audit_fixes.sh"
+        ],
+        "instances": [
+          "bismark_stage_skipdedup_cohort_S1"
+        ]
+      }
+    },
+    "bismark_stage_skipdedup_se": {
+      "when": "config.single_end_mode && {meta.endedness} == 'SE' && (config.skip_deduplication || (config.rrbs && !config.with_umi)) && (config.aligner == \"bismark\" || config.aligner == \"bismark_hisat\")",
+      "atoms": [
+        "config.aligner == \"bismark\"",
+        "config.aligner == \"bismark_hisat\"",
+        "config.rrbs",
+        "config.single_end_mode",
+        "config.skip_deduplication",
+        "config.with_umi",
+        "{meta.endedness} == \"SE\""
+      ],
+      "input_groups": false,
+      "optional_any": false,
+      "default": {
+        "when_true_samples": [],
+        "when_false_samples": [
+          "S1",
+          "S2"
+        ],
+        "execution": "when_false"
+      },
+      "plan_listing": "absent",
+      "evidence": {
+        "test_files": [
+          "test/audit_fixes.sh"
+        ],
+        "instances": [
+          "bismark_stage_skipdedup_se_cohort_S3"
+        ]
+      }
+    },
+    "bwa_stage_skipdedup": {
+      "when": "(config.skip_deduplication || (config.rrbs && !config.with_umi)) && (config.aligner == \"bwameth\" || config.aligner == \"bwamem\")",
+      "atoms": [
+        "config.aligner == \"bwamem\"",
+        "config.aligner == \"bwameth\"",
+        "config.rrbs",
+        "config.skip_deduplication",
+        "config.with_umi"
+      ],
+      "input_groups": false,
+      "optional_any": false,
+      "default": {
+        "when_true_samples": [],
+        "when_false_samples": [
+          "S1",
+          "S2"
+        ],
+        "execution": "when_false"
+      },
+      "plan_listing": "skip_when_false",
+      "evidence": {
+        "test_files": [
+          "test/run.sh"
+        ],
+        "instances": [
+          "bwa_stage_skipdedup_cohort_S1"
+        ]
+      }
+    },
+    "bismark_deduplicate": {
+      "when": "!config.skip_deduplication && (!config.rrbs || config.with_umi) && (config.aligner == \"bismark\" || config.aligner == \"bismark_hisat\") && {meta.endedness} != 'SE'",
+      "atoms": [
+        "config.aligner == \"bismark\"",
+        "config.aligner == \"bismark_hisat\"",
+        "config.rrbs",
+        "config.skip_deduplication",
+        "config.with_umi",
+        "{meta.endedness} != \"SE\""
+      ],
+      "input_groups": false,
+      "optional_any": false,
+      "default": {
+        "when_true_samples": [
+          "S1",
+          "S2"
+        ],
+        "when_false_samples": [],
+        "execution": "run"
+      },
+      "plan_listing": "run",
+      "evidence": {
+        "test_files": [],
+        "instances": []
+      }
+    },
+    "bismark_deduplicate_se": {
+      "when": "config.single_end_mode && {meta.endedness} == 'SE' && !config.skip_deduplication && (!config.rrbs || config.with_umi) && (config.aligner == \"bismark\" || config.aligner == \"bismark_hisat\")",
+      "atoms": [
+        "config.aligner == \"bismark\"",
+        "config.aligner == \"bismark_hisat\"",
+        "config.rrbs",
+        "config.single_end_mode",
+        "config.skip_deduplication",
+        "config.with_umi",
+        "{meta.endedness} == \"SE\""
+      ],
+      "input_groups": false,
+      "optional_any": false,
+      "default": {
+        "when_true_samples": [],
+        "when_false_samples": [
+          "S1",
+          "S2"
+        ],
+        "execution": "when_false"
+      },
+      "plan_listing": "absent",
+      "evidence": {
+        "test_files": [
+          "test/audit_2027_01_01_branch_coverage.sh"
+        ],
+        "instances": [
+          "bismark_deduplicate_se_cohort_S3"
+        ]
+      }
+    },
+    "picard_markduplicates": {
+      "when": "config.aligner == \"bwameth\" && !config.skip_deduplication && !config.rrbs && !config.with_umi",
+      "atoms": [
+        "config.aligner == \"bwameth\"",
+        "config.rrbs",
+        "config.skip_deduplication",
+        "config.with_umi"
+      ],
+      "input_groups": false,
+      "optional_any": false,
+      "default": {
+        "when_true_samples": [],
+        "when_false_samples": [
+          "S1",
+          "S2"
+        ],
+        "execution": "when_false"
+      },
+      "plan_listing": "skip_when_false",
+      "evidence": {
+        "test_files": [
+          "test/audit_2027_01_01_branch_coverage.sh"
+        ],
+        "instances": [
+          "picard_markduplicates_cohort_S1"
+        ]
+      }
+    },
+    "samtools_index_deduplicated": {
+      "when": "config.aligner == \"bwameth\" && !config.skip_deduplication && !config.rrbs && !config.with_umi",
+      "atoms": [
+        "config.aligner == \"bwameth\"",
+        "config.rrbs",
+        "config.skip_deduplication",
+        "config.with_umi"
+      ],
+      "input_groups": false,
+      "optional_any": false,
+      "default": {
+        "when_true_samples": [],
+        "when_false_samples": [
+          "S1",
+          "S2"
+        ],
+        "execution": "when_false"
+      },
+      "plan_listing": "skip_when_false",
+      "evidence": {
+        "test_files": [
+          "test/audit_2026_12_30_branch_coverage.sh",
+          "test/audit_2027_01_01_branch_coverage.sh"
+        ],
+        "instances": [
+          "samtools_index_deduplicated_cohort_S1"
+        ]
+      }
+    },
+    "picard_addorreplacereadgroups": {
+      "when": "config.aligner == \"bwamem\" && !config.skip_deduplication && !config.rrbs && !config.with_umi",
+      "atoms": [
+        "config.aligner == \"bwamem\"",
+        "config.rrbs",
+        "config.skip_deduplication",
+        "config.with_umi"
+      ],
+      "input_groups": false,
+      "optional_any": false,
+      "default": {
+        "when_true_samples": [],
+        "when_false_samples": [
+          "S1",
+          "S2"
+        ],
+        "execution": "when_false"
+      },
+      "plan_listing": "skip_when_false",
+      "evidence": {
+        "test_files": [
+          "test/audit_2026_12_30_branch_coverage.sh"
+        ],
+        "instances": [
+          "picard_addorreplacereadgroups_cohort_S1"
+        ]
+      }
+    },
+    "picard_markduplicates_bwamem": {
+      "when": "config.aligner == \"bwamem\" && !config.skip_deduplication && !config.rrbs && !config.with_umi",
+      "atoms": [
+        "config.aligner == \"bwamem\"",
+        "config.rrbs",
+        "config.skip_deduplication",
+        "config.with_umi"
+      ],
+      "input_groups": false,
+      "optional_any": false,
+      "default": {
+        "when_true_samples": [],
+        "when_false_samples": [
+          "S1",
+          "S2"
+        ],
+        "execution": "when_false"
+      },
+      "plan_listing": "skip_when_false",
+      "evidence": {
+        "test_files": [
+          "test/audit_2027_01_01_branch_coverage.sh"
+        ],
+        "instances": [
+          "picard_markduplicates_bwamem_cohort_S1"
+        ]
+      }
+    },
+    "samtools_index_deduplicated_bwamem": {
+      "when": "config.aligner == \"bwamem\" && !config.skip_deduplication && !config.rrbs && !config.with_umi",
+      "atoms": [
+        "config.aligner == \"bwamem\"",
+        "config.rrbs",
+        "config.skip_deduplication",
+        "config.with_umi"
+      ],
+      "input_groups": false,
+      "optional_any": false,
+      "default": {
+        "when_true_samples": [],
+        "when_false_samples": [
+          "S1",
+          "S2"
+        ],
+        "execution": "when_false"
+      },
+      "plan_listing": "skip_when_false",
+      "evidence": {
+        "test_files": [
+          "test/audit_2026_12_30_branch_coverage.sh",
+          "test/audit_2027_01_01_branch_coverage.sh"
+        ],
+        "instances": [
+          "samtools_index_deduplicated_bwamem_cohort_S1"
+        ]
+      }
+    },
+    "dupblaster": {
+      "when": "config.aligner == \"bwamem3\" && !config.skip_deduplication && !config.rrbs && !config.with_umi && config.dedup_tool != \"picard\"",
+      "atoms": [
+        "config.aligner == \"bwamem3\"",
+        "config.dedup_tool != \"picard\"",
+        "config.rrbs",
+        "config.skip_deduplication",
+        "config.with_umi"
+      ],
+      "input_groups": false,
+      "optional_any": false,
+      "default": {
+        "when_true_samples": [],
+        "when_false_samples": [
+          "S1",
+          "S2"
+        ],
+        "execution": "when_false"
+      },
+      "plan_listing": "skip_when_false",
+      "evidence": {
+        "test_files": [
+          "test/audit_2026_12_30_branch_coverage.sh",
+          "test/audit_fixes.sh"
+        ],
+        "instances": [
+          "dupblaster_cohort_S1"
+        ]
+      }
+    },
+    "mako": {
+      "when": "config.aligner == \"bwamem3\" && !config.skip_deduplication && !config.rrbs && !config.with_umi && config.dedup_tool != \"picard\"",
+      "atoms": [
+        "config.aligner == \"bwamem3\"",
+        "config.dedup_tool != \"picard\"",
+        "config.rrbs",
+        "config.skip_deduplication",
+        "config.with_umi"
+      ],
+      "input_groups": false,
+      "optional_any": false,
+      "default": {
+        "when_true_samples": [],
+        "when_false_samples": [
+          "S1",
+          "S2"
+        ],
+        "execution": "when_false"
+      },
+      "plan_listing": "skip_when_false",
+      "evidence": {
+        "test_files": [
+          "test/audit_fixes.sh"
+        ],
+        "instances": [
+          "mako_cohort_S1"
+        ]
+      }
+    },
+    "picard_markduplicates_bwamem3": {
+      "when": "config.aligner == \"bwamem3\" && !config.skip_deduplication && !config.rrbs && !config.with_umi && config.dedup_tool == \"picard\"",
+      "atoms": [
+        "config.aligner == \"bwamem3\"",
+        "config.dedup_tool == \"picard\"",
+        "config.rrbs",
+        "config.skip_deduplication",
+        "config.with_umi"
+      ],
+      "input_groups": false,
+      "optional_any": false,
+      "default": {
+        "when_true_samples": [],
+        "when_false_samples": [
+          "S1",
+          "S2"
+        ],
+        "execution": "when_false"
+      },
+      "plan_listing": "skip_when_false",
+      "evidence": {
+        "test_files": [
+          "test/audit_2027_01_01_branch_coverage.sh"
+        ],
+        "instances": [
+          "picard_markduplicates_bwamem3_cohort_S1"
+        ]
+      }
+    },
+    "samtools_index_deduplicated_bwamem3": {
+      "when": "config.aligner == \"bwamem3\" && !config.skip_deduplication && !config.rrbs && !config.with_umi && config.dedup_tool == \"picard\"",
+      "atoms": [
+        "config.aligner == \"bwamem3\"",
+        "config.dedup_tool == \"picard\"",
+        "config.rrbs",
+        "config.skip_deduplication",
+        "config.with_umi"
+      ],
+      "input_groups": false,
+      "optional_any": false,
+      "default": {
+        "when_true_samples": [],
+        "when_false_samples": [
+          "S1",
+          "S2"
+        ],
+        "execution": "when_false"
+      },
+      "plan_listing": "skip_when_false",
+      "evidence": {
+        "test_files": [
+          "test/audit_2026_12_30_branch_coverage.sh",
+          "test/audit_2027_01_01_branch_coverage.sh"
+        ],
+        "instances": [
+          "samtools_index_deduplicated_bwamem3_cohort_S1"
+        ]
+      }
+    },
+    "bismark_methylationextractor": {
+      "when": "(config.aligner == \"bismark\" || config.aligner == \"bismark_hisat\") && {meta.endedness} != 'SE' && !config.comprehensive",
+      "atoms": [
+        "config.aligner == \"bismark\"",
+        "config.aligner == \"bismark_hisat\"",
+        "config.comprehensive",
+        "{meta.endedness} != \"SE\""
+      ],
+      "input_groups": false,
+      "optional_any": false,
+      "default": {
+        "when_true_samples": [
+          "S1",
+          "S2"
+        ],
+        "when_false_samples": [],
+        "execution": "run"
+      },
+      "plan_listing": "run",
+      "evidence": {
+        "test_files": [
+          "test/audit_2026_12_30_branch_coverage.sh",
+          "test/audit_2026_12_31_p3.sh",
+          "test/audit_fixes.sh"
+        ],
+        "instances": [
+          "bismark_methylationextractor_cohort_S1"
+        ]
+      }
+    },
+    "bismark_methylationextractor_comprehensive": {
+      "when": "(config.aligner == \"bismark\" || config.aligner == \"bismark_hisat\") && {meta.endedness} != 'SE' && config.comprehensive",
+      "atoms": [
+        "config.aligner == \"bismark\"",
+        "config.aligner == \"bismark_hisat\"",
+        "config.comprehensive",
+        "{meta.endedness} != \"SE\""
+      ],
+      "input_groups": false,
+      "optional_any": false,
+      "default": {
+        "when_true_samples": [],
+        "when_false_samples": [
+          "S1",
+          "S2"
+        ],
+        "execution": "when_false"
+      },
+      "plan_listing": "absent",
+      "evidence": {
+        "test_files": [
+          "test/audit_fixes.sh"
+        ],
+        "instances": [
+          "bismark_methylationextractor_comprehensive_cohort_S1"
+        ]
+      }
+    },
+    "bismark_methylationextractor_se": {
+      "when": "config.single_end_mode && {meta.endedness} == 'SE' && (config.aligner == \"bismark\" || config.aligner == \"bismark_hisat\") && !config.comprehensive",
+      "atoms": [
+        "config.aligner == \"bismark\"",
+        "config.aligner == \"bismark_hisat\"",
+        "config.comprehensive",
+        "config.single_end_mode",
+        "{meta.endedness} == \"SE\""
+      ],
+      "input_groups": false,
+      "optional_any": false,
+      "default": {
+        "when_true_samples": [],
+        "when_false_samples": [
+          "S1",
+          "S2"
+        ],
+        "execution": "when_false"
+      },
+      "plan_listing": "absent",
+      "evidence": {
+        "test_files": [
+          "test/audit_fixes.sh"
+        ],
+        "instances": [
+          "bismark_methylationextractor_se_cohort_S3"
+        ]
+      }
+    },
+    "bismark_methylationextractor_se_comprehensive": {
+      "when": "config.single_end_mode && {meta.endedness} == 'SE' && (config.aligner == \"bismark\" || config.aligner == \"bismark_hisat\") && config.comprehensive",
+      "atoms": [
+        "config.aligner == \"bismark\"",
+        "config.aligner == \"bismark_hisat\"",
+        "config.comprehensive",
+        "config.single_end_mode",
+        "{meta.endedness} == \"SE\""
+      ],
+      "input_groups": false,
+      "optional_any": false,
+      "default": {
+        "when_true_samples": [],
+        "when_false_samples": [
+          "S1",
+          "S2"
+        ],
+        "execution": "when_false"
+      },
+      "plan_listing": "absent",
+      "evidence": {
+        "test_files": [
+          "test/audit_2027_01_01_branch_coverage.sh"
+        ],
+        "instances": [
+          "bismark_methylationextractor_se_comprehensive_cohort_S3"
+        ]
+      }
+    },
+    "methyldackel_extract": {
+      "when": "config.aligner == \"bwameth\" && !(config.taps || config.illumina_5base) && !config.all_contexts && !config.methyl_kit",
+      "atoms": [
+        "config.aligner == \"bwameth\"",
+        "config.all_contexts",
+        "config.illumina_5base",
+        "config.methyl_kit",
+        "config.taps"
+      ],
+      "input_groups": false,
+      "optional_any": false,
+      "default": {
+        "when_true_samples": [],
+        "when_false_samples": [
+          "S1",
+          "S2"
+        ],
+        "execution": "when_false"
+      },
+      "plan_listing": "skip_when_false",
+      "evidence": {
+        "test_files": [
+          "test/audit_2026_12_30_branch_coverage.sh",
+          "test/audit_2026_12_31_p2.sh",
+          "test/audit_fixes.sh"
+        ],
+        "instances": [
+          "methyldackel_extract_cohort_S1",
+          "methyldackel_extract_cohort_S2"
+        ]
+      }
+    },
+    "methyldackel_extract_allcontexts": {
+      "when": "config.aligner == \"bwameth\" && !(config.taps || config.illumina_5base) && config.all_contexts && !config.methyl_kit",
+      "atoms": [
+        "config.aligner == \"bwameth\"",
+        "config.all_contexts",
+        "config.illumina_5base",
+        "config.methyl_kit",
+        "config.taps"
+      ],
+      "input_groups": false,
+      "optional_any": false,
+      "default": {
+        "when_true_samples": [],
+        "when_false_samples": [
+          "S1",
+          "S2"
+        ],
+        "execution": "when_false"
+      },
+      "plan_listing": "skip_when_false",
+      "evidence": {
+        "test_files": [
+          "test/audit_2026_12_31_p2.sh"
+        ],
+        "instances": [
+          "methyldackel_extract_allcontexts_cohort_S1"
+        ]
+      }
+    },
+    "methyldackel_extract_methylkit": {
+      "when": "config.aligner == \"bwameth\" && !(config.taps || config.illumina_5base) && config.methyl_kit && !config.all_contexts",
+      "atoms": [
+        "config.aligner == \"bwameth\"",
+        "config.all_contexts",
+        "config.illumina_5base",
+        "config.methyl_kit",
+        "config.taps"
+      ],
+      "input_groups": false,
+      "optional_any": false,
+      "default": {
+        "when_true_samples": [],
+        "when_false_samples": [
+          "S1",
+          "S2"
+        ],
+        "execution": "when_false"
+      },
+      "plan_listing": "skip_when_false",
+      "evidence": {
+        "test_files": [
+          "test/audit_2026_12_31_p2.sh"
+        ],
+        "instances": [
+          "methyldackel_extract_methylkit_cohort_S1"
+        ]
+      }
+    },
+    "methyldackel_extract_methylkit_allcontexts": {
+      "when": "config.aligner == \"bwameth\" && !(config.taps || config.illumina_5base) && config.methyl_kit && config.all_contexts",
+      "atoms": [
+        "config.aligner == \"bwameth\"",
+        "config.all_contexts",
+        "config.illumina_5base",
+        "config.methyl_kit",
+        "config.taps"
+      ],
+      "input_groups": false,
+      "optional_any": false,
+      "default": {
+        "when_true_samples": [],
+        "when_false_samples": [
+          "S1",
+          "S2"
+        ],
+        "execution": "when_false"
+      },
+      "plan_listing": "skip_when_false",
+      "evidence": {
+        "test_files": [
+          "test/audit_2026_12_31_p2.sh"
+        ],
+        "instances": [
+          "methyldackel_extract_methylkit_allcontexts_cohort_S1"
+        ]
+      }
+    },
+    "methyldackel_mbias": {
+      "when": "config.aligner == \"bwameth\" && !(config.taps || config.illumina_5base)",
+      "atoms": [
+        "config.aligner == \"bwameth\"",
+        "config.illumina_5base",
+        "config.taps"
+      ],
+      "input_groups": false,
+      "optional_any": false,
+      "default": {
+        "when_true_samples": [],
+        "when_false_samples": [
+          "S1",
+          "S2"
+        ],
+        "execution": "when_false"
+      },
+      "plan_listing": "skip_when_false",
+      "evidence": {
+        "test_files": [
+          "test/audit_2026_12_22_optional_any.sh"
+        ],
+        "instances": [
+          "methyldackel_mbias_cohort_S1"
+        ]
+      }
+    },
+    "methyldackel_extract_bwamem3": {
+      "when": "config.aligner == \"bwamem3\" && !(config.taps || config.illumina_5base) && !config.all_contexts && !config.methyl_kit",
+      "atoms": [
+        "config.aligner == \"bwamem3\"",
+        "config.all_contexts",
+        "config.illumina_5base",
+        "config.methyl_kit",
+        "config.taps"
+      ],
+      "input_groups": false,
+      "optional_any": true,
+      "default": {
+        "when_true_samples": [],
+        "when_false_samples": [
+          "S1",
+          "S2"
+        ],
+        "execution": "when_false"
+      },
+      "plan_listing": "skip_when_false",
+      "evidence": {
+        "test_files": [
+          "test/audit_2026_12_31_p2.sh",
+          "test/audit_fixes.sh"
+        ],
+        "instances": [
+          "methyldackel_extract_bwamem3_cohort_S1"
+        ]
+      }
+    },
+    "methyldackel_extract_allcontexts_bwamem3": {
+      "when": "config.aligner == \"bwamem3\" && !(config.taps || config.illumina_5base) && config.all_contexts && !config.methyl_kit",
+      "atoms": [
+        "config.aligner == \"bwamem3\"",
+        "config.all_contexts",
+        "config.illumina_5base",
+        "config.methyl_kit",
+        "config.taps"
+      ],
+      "input_groups": false,
+      "optional_any": true,
+      "default": {
+        "when_true_samples": [],
+        "when_false_samples": [
+          "S1",
+          "S2"
+        ],
+        "execution": "when_false"
+      },
+      "plan_listing": "skip_when_false",
+      "evidence": {
+        "test_files": [
+          "test/audit_2026_12_31_p2.sh"
+        ],
+        "instances": [
+          "methyldackel_extract_allcontexts_bwamem3_cohort_S1"
+        ]
+      }
+    },
+    "methyldackel_extract_methylkit_bwamem3": {
+      "when": "config.aligner == \"bwamem3\" && !(config.taps || config.illumina_5base) && config.methyl_kit && !config.all_contexts",
+      "atoms": [
+        "config.aligner == \"bwamem3\"",
+        "config.all_contexts",
+        "config.illumina_5base",
+        "config.methyl_kit",
+        "config.taps"
+      ],
+      "input_groups": false,
+      "optional_any": true,
+      "default": {
+        "when_true_samples": [],
+        "when_false_samples": [
+          "S1",
+          "S2"
+        ],
+        "execution": "when_false"
+      },
+      "plan_listing": "skip_when_false",
+      "evidence": {
+        "test_files": [
+          "test/audit_2026_12_31_p2.sh"
+        ],
+        "instances": [
+          "methyldackel_extract_methylkit_bwamem3_cohort_S1"
+        ]
+      }
+    },
+    "methyldackel_extract_methylkit_allcontexts_bwamem3": {
+      "when": "config.aligner == \"bwamem3\" && !(config.taps || config.illumina_5base) && config.methyl_kit && config.all_contexts",
+      "atoms": [
+        "config.aligner == \"bwamem3\"",
+        "config.all_contexts",
+        "config.illumina_5base",
+        "config.methyl_kit",
+        "config.taps"
+      ],
+      "input_groups": false,
+      "optional_any": true,
+      "default": {
+        "when_true_samples": [],
+        "when_false_samples": [
+          "S1",
+          "S2"
+        ],
+        "execution": "when_false"
+      },
+      "plan_listing": "skip_when_false",
+      "evidence": {
+        "test_files": [
+          "test/audit_2026_12_31_p2.sh"
+        ],
+        "instances": [
+          "methyldackel_extract_methylkit_allcontexts_bwamem3_cohort_S1"
+        ]
+      }
+    },
+    "methyldackel_mbias_bwamem3": {
+      "when": "config.aligner == \"bwamem3\" && !(config.taps || config.illumina_5base)",
+      "atoms": [
+        "config.aligner == \"bwamem3\"",
+        "config.illumina_5base",
+        "config.taps"
+      ],
+      "input_groups": false,
+      "optional_any": true,
+      "default": {
+        "when_true_samples": [],
+        "when_false_samples": [
+          "S1",
+          "S2"
+        ],
+        "execution": "when_false"
+      },
+      "plan_listing": "skip_when_false",
+      "evidence": {
+        "test_files": [
+          "test/audit_2026_12_22_optional_any.sh"
+        ],
+        "instances": [
+          "methyldackel_mbias_bwamem3_cohort_S1"
+        ]
+      }
+    },
+    "rastair_mbias_bwameth": {
+      "when": "(config.taps || config.illumina_5base) && config.aligner == \"bwameth\" && config.taps_caller == \"rastair\" && config.trim_OT == \"\" && config.trim_OB == \"\"",
+      "atoms": [
+        "config.aligner == \"bwameth\"",
+        "config.illumina_5base",
+        "config.taps",
+        "config.taps_caller == \"rastair\"",
+        "config.trim_OB == \"\"",
+        "config.trim_OT == \"\""
+      ],
+      "input_groups": false,
+      "optional_any": true,
+      "default": {
+        "when_true_samples": [],
+        "when_false_samples": [
+          "S1",
+          "S2"
+        ],
+        "execution": "when_false"
+      },
+      "plan_listing": "skip_when_false",
+      "evidence": {
+        "test_files": [
+          "test/audit_2026_12_30_branch_coverage.sh",
+          "test/audit_2027_01_01_p4.sh"
+        ],
+        "instances": [
+          "rastair_mbias_bwameth_cohort_S1"
+        ]
+      }
+    },
+    "rastair_mbias_bwamem": {
+      "when": "config.aligner == \"bwamem\" && config.taps_caller == \"rastair\" && config.trim_OT == \"\" && config.trim_OB == \"\"",
+      "atoms": [
+        "config.aligner == \"bwamem\"",
+        "config.taps_caller == \"rastair\"",
+        "config.trim_OB == \"\"",
+        "config.trim_OT == \"\""
+      ],
+      "input_groups": false,
+      "optional_any": true,
+      "default": {
+        "when_true_samples": [],
+        "when_false_samples": [
+          "S1",
+          "S2"
+        ],
+        "execution": "when_false"
+      },
+      "plan_listing": "skip_when_false",
+      "evidence": {
+        "test_files": [
+          "test/audit_2026_12_30_branch_coverage.sh",
+          "test/audit_2027_01_01_p4.sh"
+        ],
+        "instances": [
+          "rastair_mbias_bwamem_cohort_S1"
+        ]
+      }
+    },
+    "rastair_mbias_bwamem3": {
+      "when": "config.aligner == \"bwamem3\" && (config.taps || config.illumina_5base) && config.taps_caller == \"rastair\" && config.trim_OT == \"\" && config.trim_OB == \"\"",
+      "atoms": [
+        "config.aligner == \"bwamem3\"",
+        "config.illumina_5base",
+        "config.taps",
+        "config.taps_caller == \"rastair\"",
+        "config.trim_OB == \"\"",
+        "config.trim_OT == \"\""
+      ],
+      "input_groups": false,
+      "optional_any": true,
+      "default": {
+        "when_true_samples": [],
+        "when_false_samples": [
+          "S1",
+          "S2"
+        ],
+        "execution": "when_false"
+      },
+      "plan_listing": "skip_when_false",
+      "evidence": {
+        "test_files": [
+          "test/audit_2026_12_22_optional_any.sh",
+          "test/audit_2027_01_01_p4.sh"
+        ],
+        "instances": [
+          "rastair_mbias_bwamem3_cohort_S1"
+        ]
+      }
+    },
+    "rastair_mbiasparser": {
+      "when": "config.taps_caller == \"rastair\" && config.trim_OT == \"\" && config.trim_OB == \"\" && ((config.aligner == \"bwameth\" && (config.taps || config.illumina_5base)) || config.aligner == \"bwamem\" || (config.aligner == \"bwamem3\" && (config.taps || config.illumina_5base)))",
+      "atoms": [
+        "config.aligner == \"bwamem\"",
+        "config.aligner == \"bwamem3\"",
+        "config.aligner == \"bwameth\"",
+        "config.illumina_5base",
+        "config.taps",
+        "config.taps_caller == \"rastair\"",
+        "config.trim_OB == \"\"",
+        "config.trim_OT == \"\""
+      ],
+      "input_groups": false,
+      "optional_any": false,
+      "default": {
+        "when_true_samples": [],
+        "when_false_samples": [
+          "S1",
+          "S2"
+        ],
+        "execution": "when_false"
+      },
+      "plan_listing": "skip_when_false",
+      "evidence": {
+        "test_files": [
+          "test/audit_2026_12_31_p3.sh"
+        ],
+        "instances": [
+          "rastair_mbiasparser_cohort_S1"
+        ]
+      }
+    },
+    "rastair_call_bwameth": {
+      "when": "(config.taps || config.illumina_5base) && config.aligner == \"bwameth\" && config.taps_caller == \"rastair\"",
+      "atoms": [
+        "config.aligner == \"bwameth\"",
+        "config.illumina_5base",
+        "config.taps",
+        "config.taps_caller == \"rastair\""
+      ],
+      "input_groups": false,
+      "optional_any": true,
+      "default": {
+        "when_true_samples": [],
+        "when_false_samples": [
+          "S1",
+          "S2"
+        ],
+        "execution": "when_false"
+      },
+      "plan_listing": "skip_when_false",
+      "evidence": {
+        "test_files": [
+          "test/audit_2026_12_30_branch_coverage.sh",
+          "test/audit_2027_01_01_p4.sh"
+        ],
+        "instances": [
+          "rastair_call_bwameth_cohort_S1",
+          "rastair_call_bwameth_cohort_S3"
+        ]
+      }
+    },
+    "rastair_call_bwamem": {
+      "when": "config.aligner == \"bwamem\" && config.taps_caller == \"rastair\"",
+      "atoms": [
+        "config.aligner == \"bwamem\"",
+        "config.taps_caller == \"rastair\""
+      ],
+      "input_groups": false,
+      "optional_any": true,
+      "default": {
+        "when_true_samples": [],
+        "when_false_samples": [
+          "S1",
+          "S2"
+        ],
+        "execution": "when_false"
+      },
+      "plan_listing": "skip_when_false",
+      "evidence": {
+        "test_files": [
+          "test/audit_2026_12_22_optional_any.sh",
+          "test/audit_2027_01_01_p4.sh"
+        ],
+        "instances": [
+          "rastair_call_bwamem_cohort_S1",
+          "rastair_call_bwamem_cohort_S3"
+        ]
+      }
+    },
+    "rastair_call_bwamem3": {
+      "when": "config.aligner == \"bwamem3\" && (config.taps || config.illumina_5base) && config.taps_caller == \"rastair\"",
+      "atoms": [
+        "config.aligner == \"bwamem3\"",
+        "config.illumina_5base",
+        "config.taps",
+        "config.taps_caller == \"rastair\""
+      ],
+      "input_groups": false,
+      "optional_any": true,
+      "default": {
+        "when_true_samples": [],
+        "when_false_samples": [
+          "S1",
+          "S2"
+        ],
+        "execution": "when_false"
+      },
+      "plan_listing": "skip_when_false",
+      "evidence": {
+        "test_files": [
+          "test/audit_2026_12_22_optional_any.sh",
+          "test/audit_2027_01_01_p4.sh"
+        ],
+        "instances": [
+          "rastair_call_bwamem3_cohort_S1"
+        ]
+      }
+    },
+    "rastair_methylkit": {
+      "when": "config.taps_caller == \"rastair\" && ((config.aligner == \"bwameth\" && (config.taps || config.illumina_5base)) || config.aligner == \"bwamem\" || (config.aligner == \"bwamem3\" && (config.taps || config.illumina_5base)))",
+      "atoms": [
+        "config.aligner == \"bwamem\"",
+        "config.aligner == \"bwamem3\"",
+        "config.aligner == \"bwameth\"",
+        "config.illumina_5base",
+        "config.taps",
+        "config.taps_caller == \"rastair\""
+      ],
+      "input_groups": false,
+      "optional_any": false,
+      "default": {
+        "when_true_samples": [],
+        "when_false_samples": [
+          "S1",
+          "S2"
+        ],
+        "execution": "when_false"
+      },
+      "plan_listing": "skip_when_false",
+      "evidence": {
+        "test_files": [
+          "test/audit_2026_12_30_branch_coverage.sh"
+        ],
+        "instances": [
+          "rastair_methylkit_cohort_S1"
+        ]
+      }
+    },
+    "rastair2_mbias_bwameth": {
+      "when": "(config.taps || config.illumina_5base) && config.aligner == \"bwameth\" && config.taps_caller == \"rastair2\" && config.trim_OT == \"\" && config.trim_OB == \"\" && {meta.endedness} != 'SE'",
+      "atoms": [
+        "config.aligner == \"bwameth\"",
+        "config.illumina_5base",
+        "config.taps",
+        "config.taps_caller == \"rastair2\"",
+        "config.trim_OB == \"\"",
+        "config.trim_OT == \"\"",
+        "{meta.endedness} != \"SE\""
+      ],
+      "input_groups": false,
+      "optional_any": true,
+      "default": {
+        "when_true_samples": [],
+        "when_false_samples": [
+          "S1",
+          "S2"
+        ],
+        "execution": "when_false"
+      },
+      "plan_listing": "absent",
+      "evidence": {
+        "test_files": [
+          "test/audit_2026_12_31_p3.sh",
+          "test/audit_2027_01_01_p4.sh"
+        ],
+        "instances": [
+          "rastair2_mbias_bwameth_cohort_S1"
+        ]
+      }
+    },
+    "rastair2_mbias_bwamem": {
+      "when": "config.aligner == \"bwamem\" && config.taps_caller == \"rastair2\" && config.trim_OT == \"\" && config.trim_OB == \"\" && {meta.endedness} != 'SE'",
+      "atoms": [
+        "config.aligner == \"bwamem\"",
+        "config.taps_caller == \"rastair2\"",
+        "config.trim_OB == \"\"",
+        "config.trim_OT == \"\"",
+        "{meta.endedness} != \"SE\""
+      ],
+      "input_groups": false,
+      "optional_any": true,
+      "default": {
+        "when_true_samples": [],
+        "when_false_samples": [
+          "S1",
+          "S2"
+        ],
+        "execution": "when_false"
+      },
+      "plan_listing": "absent",
+      "evidence": {
+        "test_files": [
+          "test/audit_2026_12_31_p3.sh",
+          "test/audit_2027_01_01_p4.sh"
+        ],
+        "instances": [
+          "rastair2_mbias_bwamem_cohort_S1"
+        ]
+      }
+    },
+    "rastair2_mbias_bwamem3": {
+      "when": "config.aligner == \"bwamem3\" && (config.taps || config.illumina_5base) && config.taps_caller == \"rastair2\" && config.trim_OT == \"\" && config.trim_OB == \"\" && {meta.endedness} != 'SE'",
+      "atoms": [
+        "config.aligner == \"bwamem3\"",
+        "config.illumina_5base",
+        "config.taps",
+        "config.taps_caller == \"rastair2\"",
+        "config.trim_OB == \"\"",
+        "config.trim_OT == \"\"",
+        "{meta.endedness} != \"SE\""
+      ],
+      "input_groups": false,
+      "optional_any": true,
+      "default": {
+        "when_true_samples": [],
+        "when_false_samples": [
+          "S1",
+          "S2"
+        ],
+        "execution": "when_false"
+      },
+      "plan_listing": "absent",
+      "evidence": {
+        "test_files": [
+          "test/audit_2026_12_22_optional_any.sh",
+          "test/audit_2026_12_31_p3.sh",
+          "test/audit_2027_01_01_p4.sh"
+        ],
+        "instances": [
+          "rastair2_mbias_bwamem3_cohort_S1"
+        ]
+      }
+    },
+    "rastair2_call": {
+      "when": "config.taps_caller == \"rastair2\" && ((config.aligner == \"bwameth\" && (config.taps || config.illumina_5base)) || config.aligner == \"bwamem\" || (config.aligner == \"bwamem3\" && (config.taps || config.illumina_5base)))",
+      "atoms": [
+        "config.aligner == \"bwamem\"",
+        "config.aligner == \"bwamem3\"",
+        "config.aligner == \"bwameth\"",
+        "config.illumina_5base",
+        "config.taps",
+        "config.taps_caller == \"rastair2\""
+      ],
+      "input_groups": false,
+      "optional_any": true,
+      "default": {
+        "when_true_samples": [],
+        "when_false_samples": [
+          "S1",
+          "S2"
+        ],
+        "execution": "when_false"
+      },
+      "plan_listing": "skip_when_false",
+      "evidence": {
+        "test_files": [
+          "test/audit_2027_01_01_p4.sh",
+          "test/audit_fixes.sh"
+        ],
+        "instances": [
+          "rastair2_call_cohort_S1"
+        ]
+      }
+    },
+    "bcftools_stats": {
+      "when": "config.taps_caller == \"rastair2\" && ((config.aligner == \"bwameth\" && (config.taps || config.illumina_5base)) || config.aligner == \"bwamem\" || (config.aligner == \"bwamem3\" && (config.taps || config.illumina_5base)))",
+      "atoms": [
+        "config.aligner == \"bwamem\"",
+        "config.aligner == \"bwamem3\"",
+        "config.aligner == \"bwameth\"",
+        "config.illumina_5base",
+        "config.taps",
+        "config.taps_caller == \"rastair2\""
+      ],
+      "input_groups": false,
+      "optional_any": false,
+      "default": {
+        "when_true_samples": [],
+        "when_false_samples": [
+          "S1",
+          "S2"
+        ],
+        "execution": "when_false"
+      },
+      "plan_listing": "skip_when_false",
+      "evidence": {
+        "test_files": [
+          "test/audit_2026_12_31_p3.sh"
+        ],
+        "instances": [
+          "bcftools_stats_cohort_S1"
+        ]
+      }
+    },
+    "rastair2_summary": {
+      "when": "config.taps_caller == \"rastair2\" && ((config.aligner == \"bwameth\" && (config.taps || config.illumina_5base)) || config.aligner == \"bwamem\" || (config.aligner == \"bwamem3\" && (config.taps || config.illumina_5base)))",
+      "atoms": [
+        "config.aligner == \"bwamem\"",
+        "config.aligner == \"bwamem3\"",
+        "config.aligner == \"bwameth\"",
+        "config.illumina_5base",
+        "config.taps",
+        "config.taps_caller == \"rastair2\""
+      ],
+      "input_groups": false,
+      "optional_any": false,
+      "default": {
+        "when_true_samples": [],
+        "when_false_samples": [
+          "S1",
+          "S2"
+        ],
+        "execution": "when_false"
+      },
+      "plan_listing": "skip_when_false",
+      "evidence": {
+        "test_files": [
+          "test/audit_2026_12_31_p1.sh",
+          "test/audit_2027_01_01_p4.sh",
+          "test/audit_fixes.sh"
+        ],
+        "instances": [
+          "rastair2_summary_cohort_S1"
+        ]
+      }
+    },
+    "bismark_coverage2cytosine": {
+      "when": "config.cytosine_report && !config.nomeseq && (config.aligner == \"bismark\" || config.aligner == \"bismark_hisat\") && !(config.aligner == \"bismark\" && (config.taps || config.illumina_5base))",
+      "atoms": [
+        "config.aligner == \"bismark\"",
+        "config.aligner == \"bismark_hisat\"",
+        "config.cytosine_report",
+        "config.illumina_5base",
+        "config.nomeseq",
+        "config.taps"
+      ],
+      "input_groups": false,
+      "optional_any": true,
+      "default": {
+        "when_true_samples": [],
+        "when_false_samples": [
+          "S1",
+          "S2"
+        ],
+        "execution": "when_false"
+      },
+      "plan_listing": "skip_when_false",
+      "evidence": {
+        "test_files": [
+          "test/audit_2026_12_22_optional_any.sh"
+        ],
+        "instances": [
+          "bismark_coverage2cytosine_cohort_S1"
+        ]
+      }
+    },
+    "bismark_coverage2cytosine_nomeseq": {
+      "when": "config.nomeseq && (config.aligner == \"bismark\" || config.aligner == \"bismark_hisat\")",
+      "atoms": [
+        "config.aligner == \"bismark\"",
+        "config.aligner == \"bismark_hisat\"",
+        "config.nomeseq"
+      ],
+      "input_groups": false,
+      "optional_any": true,
+      "default": {
+        "when_true_samples": [],
+        "when_false_samples": [
+          "S1",
+          "S2"
+        ],
+        "execution": "when_false"
+      },
+      "plan_listing": "skip_when_false",
+      "evidence": {
+        "test_files": [
+          "test/audit_2026_12_22_optional_any.sh"
+        ],
+        "instances": [
+          "bismark_coverage2cytosine_nomeseq_cohort_S1"
+        ]
+      }
+    },
+    "bismark_coverage2cytosine_5base": {
+      "when": "config.cytosine_report && !config.nomeseq && config.aligner == \"bismark\" && (config.taps || config.illumina_5base) && {meta.endedness} != 'SE'",
+      "atoms": [
+        "config.aligner == \"bismark\"",
+        "config.cytosine_report",
+        "config.illumina_5base",
+        "config.nomeseq",
+        "config.taps",
+        "{meta.endedness} != \"SE\""
+      ],
+      "input_groups": false,
+      "optional_any": false,
+      "default": {
+        "when_true_samples": [],
+        "when_false_samples": [
+          "S1",
+          "S2"
+        ],
+        "execution": "when_false"
+      },
+      "plan_listing": "absent",
+      "evidence": {
+        "test_files": [],
+        "instances": []
+      }
+    },
+    "bismark_report": {
+      "when": "(config.aligner == \"bismark\" || config.aligner == \"bismark_hisat\") && {meta.endedness} != 'SE'",
+      "atoms": [
+        "config.aligner == \"bismark\"",
+        "config.aligner == \"bismark_hisat\"",
+        "{meta.endedness} != \"SE\""
+      ],
+      "input_groups": false,
+      "optional_any": false,
+      "default": {
+        "when_true_samples": [
+          "S1",
+          "S2"
+        ],
+        "when_false_samples": [],
+        "execution": "run"
+      },
+      "plan_listing": "run",
+      "evidence": {
+        "test_files": [
+          "test/g4_audit_fixes.sh"
+        ],
+        "instances": [
+          "bismark_report_cohort_S1"
+        ]
+      }
+    },
+    "bismark_report_se": {
+      "when": "config.single_end_mode && {meta.endedness} == 'SE' && (config.aligner == \"bismark\" || config.aligner == \"bismark_hisat\")",
+      "atoms": [
+        "config.aligner == \"bismark\"",
+        "config.aligner == \"bismark_hisat\"",
+        "config.single_end_mode",
+        "{meta.endedness} == \"SE\""
+      ],
+      "input_groups": false,
+      "optional_any": false,
+      "default": {
+        "when_true_samples": [],
+        "when_false_samples": [
+          "S1",
+          "S2"
+        ],
+        "execution": "when_false"
+      },
+      "plan_listing": "absent",
+      "evidence": {
+        "test_files": [
+          "test/audit_2027_01_01_branch_coverage.sh"
+        ],
+        "instances": [
+          "bismark_report_se_cohort_S3"
+        ]
+      }
+    },
+    "bismark_summary": {
+      "when": "config.aligner == \"bismark\" || config.aligner == \"bismark_hisat\"",
+      "atoms": [
+        "config.aligner == \"bismark\"",
+        "config.aligner == \"bismark_hisat\""
+      ],
+      "input_groups": false,
+      "optional_any": true,
+      "default": {
+        "when_true_samples": [
+          "S1",
+          "S2"
+        ],
+        "when_false_samples": [],
+        "execution": "run"
+      },
+      "plan_listing": "run",
+      "evidence": {
+        "test_files": [
+          "test/g4_audit_fixes.sh"
+        ],
+        "instances": [
+          "bismark_summary"
+        ]
+      }
+    },
+    "qualimap_bamqc": {
+      "when": "config.run_qualimap && (config.aligner == \"bismark\" || config.aligner == \"bismark_hisat\")",
+      "atoms": [
+        "config.aligner == \"bismark\"",
+        "config.aligner == \"bismark_hisat\"",
+        "config.run_qualimap"
+      ],
+      "input_groups": false,
+      "optional_any": false,
+      "default": {
+        "when_true_samples": [],
+        "when_false_samples": [
+          "S1",
+          "S2"
+        ],
+        "execution": "when_false"
+      },
+      "plan_listing": "skip_when_false",
+      "evidence": {
+        "test_files": [
+          "test/audit_fixes.sh",
+          "test/g4_audit_fixes.sh"
+        ],
+        "instances": [
+          "qualimap_bamqc_cohort_S1"
+        ]
+      }
+    },
+    "qualimap_bamqc_alt": {
+      "when": "config.run_qualimap && (config.aligner == \"bwameth\" || config.aligner == \"bwamem\")",
+      "atoms": [
+        "config.aligner == \"bwamem\"",
+        "config.aligner == \"bwameth\"",
+        "config.run_qualimap"
+      ],
+      "input_groups": false,
+      "optional_any": false,
+      "default": {
+        "when_true_samples": [],
+        "when_false_samples": [
+          "S1",
+          "S2"
+        ],
+        "execution": "when_false"
+      },
+      "plan_listing": "skip_when_false",
+      "evidence": {
+        "test_files": [
+          "test/audit_2027_01_01_branch_coverage.sh"
+        ],
+        "instances": [
+          "qualimap_bamqc_alt_cohort_S1",
+          "qualimap_bamqc_alt_cohort_S3"
+        ]
+      }
+    },
+    "samtools_sort_preseq": {
+      "when": "config.run_preseq && (config.aligner == \"bismark\" || config.aligner == \"bismark_hisat\") && !(config.skip_deduplication || (config.rrbs && !config.with_umi))",
+      "atoms": [
+        "config.aligner == \"bismark\"",
+        "config.aligner == \"bismark_hisat\"",
+        "config.rrbs",
+        "config.run_preseq",
+        "config.skip_deduplication",
+        "config.with_umi"
+      ],
+      "input_groups": false,
+      "optional_any": true,
+      "default": {
+        "when_true_samples": [],
+        "when_false_samples": [
+          "S1",
+          "S2"
+        ],
+        "execution": "when_false"
+      },
+      "plan_listing": "skip_when_false",
+      "evidence": {
+        "test_files": [
+          "test/audit_2026_12_31_p1.sh"
+        ],
+        "instances": [
+          "samtools_sort_preseq_cohort_S1",
+          "samtools_sort_preseq_cohort_S3"
+        ]
+      }
+    },
+    "preseq_lcextrap": {
+      "when": "config.run_preseq && (config.aligner == \"bismark\" || config.aligner == \"bismark_hisat\")",
+      "atoms": [
+        "config.aligner == \"bismark\"",
+        "config.aligner == \"bismark_hisat\"",
+        "config.run_preseq"
+      ],
+      "input_groups": false,
+      "optional_any": true,
+      "default": {
+        "when_true_samples": [],
+        "when_false_samples": [
+          "S1",
+          "S2"
+        ],
+        "execution": "when_false"
+      },
+      "plan_listing": "skip_when_false",
+      "evidence": {
+        "test_files": [
+          "test/audit_2026_12_30_branch_coverage.sh",
+          "test/audit_2026_12_31_p1.sh"
+        ],
+        "instances": [
+          "preseq_lcextrap_cohort_S1",
+          "preseq_lcextrap_cohort_S3"
+        ]
+      }
+    },
+    "preseq_lcextrap_alt": {
+      "when": "config.run_preseq && (config.aligner == \"bwameth\" || config.aligner == \"bwamem\")",
+      "atoms": [
+        "config.aligner == \"bwamem\"",
+        "config.aligner == \"bwameth\"",
+        "config.run_preseq"
+      ],
+      "input_groups": false,
+      "optional_any": false,
+      "default": {
+        "when_true_samples": [],
+        "when_false_samples": [
+          "S1",
+          "S2"
+        ],
+        "execution": "when_false"
+      },
+      "plan_listing": "skip_when_false",
+      "evidence": {
+        "test_files": [
+          "test/audit_2026_12_30_branch_coverage.sh"
+        ],
+        "instances": [
+          "preseq_lcextrap_alt_cohort_S1"
+        ]
+      }
+    },
+    "qualimap_bamqc_bwamem3": {
+      "when": "config.run_qualimap && config.aligner == \"bwamem3\"",
+      "atoms": [
+        "config.aligner == \"bwamem3\"",
+        "config.run_qualimap"
+      ],
+      "input_groups": false,
+      "optional_any": true,
+      "default": {
+        "when_true_samples": [],
+        "when_false_samples": [
+          "S1",
+          "S2"
+        ],
+        "execution": "when_false"
+      },
+      "plan_listing": "skip_when_false",
+      "evidence": {
+        "test_files": [
+          "test/audit_2027_01_01_branch_coverage.sh"
+        ],
+        "instances": [
+          "qualimap_bamqc_bwamem3_cohort_S1"
+        ]
+      }
+    },
+    "preseq_lcextrap_bwamem3": {
+      "when": "config.run_preseq && config.aligner == \"bwamem3\"",
+      "atoms": [
+        "config.aligner == \"bwamem3\"",
+        "config.run_preseq"
+      ],
+      "input_groups": false,
+      "optional_any": true,
+      "default": {
+        "when_true_samples": [],
+        "when_false_samples": [
+          "S1",
+          "S2"
+        ],
+        "execution": "when_false"
+      },
+      "plan_listing": "skip_when_false",
+      "evidence": {
+        "test_files": [
+          "test/audit_2026_12_30_branch_coverage.sh"
+        ],
+        "instances": [
+          "preseq_lcextrap_bwamem3_cohort_S1"
+        ]
+      }
+    },
+    "picard_createsequencedictionary": {
+      "when": "config.run_targeted_sequencing && config.collecthsmetrics",
+      "atoms": [
+        "config.collecthsmetrics",
+        "config.run_targeted_sequencing"
+      ],
+      "input_groups": false,
+      "optional_any": false,
+      "default": {
+        "when_true_samples": [],
+        "when_false_samples": [
+          "S1",
+          "S2"
+        ],
+        "execution": "when_false"
+      },
+      "plan_listing": "skip_when_false",
+      "evidence": {
+        "test_files": [
+          "test/audit_2026_12_30_branch_coverage.sh"
+        ],
+        "instances": [
+          "picard_createsequencedictionary"
+        ]
+      }
+    },
+    "picard_bedtointervallist": {
+      "when": "config.run_targeted_sequencing && config.collecthsmetrics && config.target_panels_manifest == \"\"",
+      "atoms": [
+        "config.collecthsmetrics",
+        "config.run_targeted_sequencing",
+        "config.target_panels_manifest == \"\""
+      ],
+      "input_groups": false,
+      "optional_any": false,
+      "default": {
+        "when_true_samples": [],
+        "when_false_samples": [
+          "S1",
+          "S2"
+        ],
+        "execution": "when_false"
+      },
+      "plan_listing": "skip_when_false",
+      "evidence": {
+        "test_files": [
+          "test/audit_2027_01_01_branch_coverage.sh"
+        ],
+        "instances": [
+          "picard_bedtointervallist"
+        ]
+      }
+    },
+    "widen_targets_cpg": {
+      "when": "config.run_targeted_sequencing && config.target_panels_manifest == \"\" && !((config.aligner == \"bwameth\" && (config.taps || config.illumina_5base)) || config.aligner == \"bwamem\" || (config.aligner == \"bwamem3\" && (config.taps || config.illumina_5base)))",
+      "atoms": [
+        "config.aligner == \"bwamem\"",
+        "config.aligner == \"bwamem3\"",
+        "config.aligner == \"bwameth\"",
+        "config.illumina_5base",
+        "config.run_targeted_sequencing",
+        "config.taps",
+        "config.target_panels_manifest == \"\""
+      ],
+      "input_groups": false,
+      "optional_any": false,
+      "default": {
+        "when_true_samples": [],
+        "when_false_samples": [
+          "S1",
+          "S2"
+        ],
+        "execution": "when_false"
+      },
+      "plan_listing": "skip_when_false",
+      "evidence": {
+        "test_files": [],
+        "instances": []
+      }
+    },
+    "bedtools_intersect": {
+      "when": "config.run_targeted_sequencing && config.target_panels_manifest == \"\" && (config.aligner == \"bismark\" || config.aligner == \"bismark_hisat\")",
+      "atoms": [
+        "config.aligner == \"bismark\"",
+        "config.aligner == \"bismark_hisat\"",
+        "config.run_targeted_sequencing",
+        "config.target_panels_manifest == \"\""
+      ],
+      "input_groups": false,
+      "optional_any": true,
+      "default": {
+        "when_true_samples": [],
+        "when_false_samples": [
+          "S1",
+          "S2"
+        ],
+        "execution": "when_false"
+      },
+      "plan_listing": "skip_when_false",
+      "evidence": {
+        "test_files": [
+          "test/audit_fixes.sh"
+        ],
+        "instances": [
+          "bedtools_intersect_cohort_S1"
+        ]
+      }
+    },
+    "bedtools_intersect_bwameth": {
+      "when": "config.run_targeted_sequencing && config.target_panels_manifest == \"\" && (config.aligner == \"bwameth\" || config.aligner == \"bwamem3\") && !(config.taps || config.illumina_5base)",
+      "atoms": [
+        "config.aligner == \"bwamem3\"",
+        "config.aligner == \"bwameth\"",
+        "config.illumina_5base",
+        "config.run_targeted_sequencing",
+        "config.taps",
+        "config.target_panels_manifest == \"\""
+      ],
+      "input_groups": false,
+      "optional_any": true,
+      "default": {
+        "when_true_samples": [],
+        "when_false_samples": [
+          "S1",
+          "S2"
+        ],
+        "execution": "when_false"
+      },
+      "plan_listing": "skip_when_false",
+      "evidence": {
+        "test_files": [
+          "test/audit_2026_12_22_optional_any.sh"
+        ],
+        "instances": [
+          "bedtools_intersect_bwameth_cohort_S1"
+        ]
+      }
+    },
+    "bedtools_intersect_bwameth_chg": {
+      "when": "config.run_targeted_sequencing && config.target_panels_manifest == \"\" && (config.aligner == \"bwameth\" || config.aligner == \"bwamem3\") && !(config.taps || config.illumina_5base) && config.all_contexts",
+      "atoms": [
+        "config.aligner == \"bwamem3\"",
+        "config.aligner == \"bwameth\"",
+        "config.all_contexts",
+        "config.illumina_5base",
+        "config.run_targeted_sequencing",
+        "config.taps",
+        "config.target_panels_manifest == \"\""
+      ],
+      "input_groups": false,
+      "optional_any": true,
+      "default": {
+        "when_true_samples": [],
+        "when_false_samples": [
+          "S1",
+          "S2"
+        ],
+        "execution": "when_false"
+      },
+      "plan_listing": "skip_when_false",
+      "evidence": {
+        "test_files": [
+          "test/audit_2026_12_22_optional_any.sh"
+        ],
+        "instances": [
+          "bedtools_intersect_bwameth_chg_cohort_S1"
+        ]
+      }
+    },
+    "bedtools_intersect_bwameth_chh": {
+      "when": "config.run_targeted_sequencing && config.target_panels_manifest == \"\" && (config.aligner == \"bwameth\" || config.aligner == \"bwamem3\") && !(config.taps || config.illumina_5base) && config.all_contexts",
+      "atoms": [
+        "config.aligner == \"bwamem3\"",
+        "config.aligner == \"bwameth\"",
+        "config.all_contexts",
+        "config.illumina_5base",
+        "config.run_targeted_sequencing",
+        "config.taps",
+        "config.target_panels_manifest == \"\""
+      ],
+      "input_groups": false,
+      "optional_any": true,
+      "default": {
+        "when_true_samples": [],
+        "when_false_samples": [
+          "S1",
+          "S2"
+        ],
+        "execution": "when_false"
+      },
+      "plan_listing": "skip_when_false",
+      "evidence": {
+        "test_files": [
+          "test/audit_2026_12_22_optional_any.sh"
+        ],
+        "instances": [
+          "bedtools_intersect_bwameth_chh_cohort_S1"
+        ]
+      }
+    },
+    "filter_cov_targets": {
+      "when": "config.run_targeted_sequencing && config.target_panels_manifest == \"\" && (config.aligner == \"bismark\" || config.aligner == \"bismark_hisat\")",
+      "atoms": [
+        "config.aligner == \"bismark\"",
+        "config.aligner == \"bismark_hisat\"",
+        "config.run_targeted_sequencing",
+        "config.target_panels_manifest == \"\""
+      ],
+      "input_groups": false,
+      "optional_any": true,
+      "default": {
+        "when_true_samples": [],
+        "when_false_samples": [
+          "S1",
+          "S2"
+        ],
+        "execution": "when_false"
+      },
+      "plan_listing": "skip_when_false",
+      "evidence": {
+        "test_files": [
+          "test/audit_2026_12_22_optional_any.sh"
+        ],
+        "instances": [
+          "filter_cov_targets_cohort_S1"
+        ]
+      }
+    },
+    "bedtools_intersect_rastair": {
+      "when": "config.run_targeted_sequencing && config.target_panels_manifest == \"\" && config.taps_caller == \"rastair\" && ((config.aligner == \"bwameth\" && (config.taps || config.illumina_5base)) || config.aligner == \"bwamem\" || (config.aligner == \"bwamem3\" && (config.taps || config.illumina_5base)))",
+      "atoms": [
+        "config.aligner == \"bwamem\"",
+        "config.aligner == \"bwamem3\"",
+        "config.aligner == \"bwameth\"",
+        "config.illumina_5base",
+        "config.run_targeted_sequencing",
+        "config.taps",
+        "config.taps_caller == \"rastair\"",
+        "config.target_panels_manifest == \"\""
+      ],
+      "input_groups": false,
+      "optional_any": false,
+      "default": {
+        "when_true_samples": [],
+        "when_false_samples": [
+          "S1",
+          "S2"
+        ],
+        "execution": "when_false"
+      },
+      "plan_listing": "skip_when_false",
+      "evidence": {
+        "test_files": [],
+        "instances": []
+      }
+    },
+    "bedtools_intersect_rastair2": {
+      "when": "config.run_targeted_sequencing && config.target_panels_manifest == \"\" && config.taps_caller == \"rastair2\" && ((config.aligner == \"bwameth\" && (config.taps || config.illumina_5base)) || config.aligner == \"bwamem\" || (config.aligner == \"bwamem3\" && (config.taps || config.illumina_5base)))",
+      "atoms": [
+        "config.aligner == \"bwamem\"",
+        "config.aligner == \"bwamem3\"",
+        "config.aligner == \"bwameth\"",
+        "config.illumina_5base",
+        "config.run_targeted_sequencing",
+        "config.taps",
+        "config.taps_caller == \"rastair2\"",
+        "config.target_panels_manifest == \"\""
+      ],
+      "input_groups": false,
+      "optional_any": false,
+      "default": {
+        "when_true_samples": [],
+        "when_false_samples": [
+          "S1",
+          "S2"
+        ],
+        "execution": "when_false"
+      },
+      "plan_listing": "skip_when_false",
+      "evidence": {
+        "test_files": [],
+        "instances": []
+      }
+    },
+    "picard_collecthsmetrics": {
+      "when": "config.run_targeted_sequencing && config.collecthsmetrics && config.target_panels_manifest == \"\" && (config.aligner == \"bismark\" || config.aligner == \"bismark_hisat\")",
+      "atoms": [
+        "config.aligner == \"bismark\"",
+        "config.aligner == \"bismark_hisat\"",
+        "config.collecthsmetrics",
+        "config.run_targeted_sequencing",
+        "config.target_panels_manifest == \"\""
+      ],
+      "input_groups": false,
+      "optional_any": false,
+      "default": {
+        "when_true_samples": [],
+        "when_false_samples": [
+          "S1",
+          "S2"
+        ],
+        "execution": "when_false"
+      },
+      "plan_listing": "skip_when_false",
+      "evidence": {
+        "test_files": [
+          "test/audit_2026_12_30_branch_coverage.sh"
+        ],
+        "instances": [
+          "picard_collecthsmetrics_cohort_S1"
+        ]
+      }
+    },
+    "picard_collecthsmetrics_alt": {
+      "when": "config.run_targeted_sequencing && config.collecthsmetrics && config.target_panels_manifest == \"\" && (config.aligner == \"bwameth\" || config.aligner == \"bwamem\")",
+      "atoms": [
+        "config.aligner == \"bwamem\"",
+        "config.aligner == \"bwameth\"",
+        "config.collecthsmetrics",
+        "config.run_targeted_sequencing",
+        "config.target_panels_manifest == \"\""
+      ],
+      "input_groups": false,
+      "optional_any": true,
+      "default": {
+        "when_true_samples": [],
+        "when_false_samples": [
+          "S1",
+          "S2"
+        ],
+        "execution": "when_false"
+      },
+      "plan_listing": "skip_when_false",
+      "evidence": {
+        "test_files": [
+          "test/audit_2026_12_30_branch_coverage.sh"
+        ],
+        "instances": [
+          "picard_collecthsmetrics_alt_cohort_S1"
+        ]
+      }
+    },
+    "picard_collecthsmetrics_bwamem3": {
+      "when": "config.run_targeted_sequencing && config.collecthsmetrics && config.target_panels_manifest == \"\" && config.aligner == \"bwamem3\"",
+      "atoms": [
+        "config.aligner == \"bwamem3\"",
+        "config.collecthsmetrics",
+        "config.run_targeted_sequencing",
+        "config.target_panels_manifest == \"\""
+      ],
+      "input_groups": false,
+      "optional_any": true,
+      "default": {
+        "when_true_samples": [],
+        "when_false_samples": [
+          "S1",
+          "S2"
+        ],
+        "execution": "when_false"
+      },
+      "plan_listing": "skip_when_false",
+      "evidence": {
+        "test_files": [
+          "test/audit_2026_12_22_optional_any.sh",
+          "test/audit_2026_12_30_branch_coverage.sh"
+        ],
+        "instances": [
+          "picard_collecthsmetrics_bwamem3_cohort_S1"
+        ]
+      }
+    },
+    "riker_multi": {
+      "when": "config.run_riker && {meta.endedness} != 'SE'",
+      "atoms": [
+        "config.run_riker",
+        "{meta.endedness} != \"SE\""
+      ],
+      "input_groups": false,
+      "optional_any": true,
+      "default": {
+        "when_true_samples": [],
+        "when_false_samples": [
+          "S1",
+          "S2"
+        ],
+        "execution": "when_false"
+      },
+      "plan_listing": "absent",
+      "evidence": {
+        "test_files": [
+          "test/audit_fixes.sh",
+          "test/run.sh"
+        ],
+        "instances": [
+          "riker_multi_cohort_S1"
+        ]
+      }
+    },
+    "riker_multi_se": {
+      "when": "config.run_riker && config.single_end_mode && {meta.endedness} == 'SE'",
+      "atoms": [
+        "config.run_riker",
+        "config.single_end_mode",
+        "{meta.endedness} == \"SE\""
+      ],
+      "input_groups": false,
+      "optional_any": true,
+      "default": {
+        "when_true_samples": [],
+        "when_false_samples": [
+          "S1",
+          "S2"
+        ],
+        "execution": "when_false"
+      },
+      "plan_listing": "absent",
+      "evidence": {
+        "test_files": [
+          "test/audit_2027_01_01_branch_coverage.sh"
+        ],
+        "instances": [
+          "riker_multi_se_cohort_S3"
+        ]
+      }
+    },
+    "methurator_gtestimator": {
+      "when": "config.run_methurator",
+      "atoms": [
+        "config.run_methurator"
+      ],
+      "input_groups": false,
+      "optional_any": true,
+      "default": {
+        "when_true_samples": [],
+        "when_false_samples": [
+          "S1",
+          "S2"
+        ],
+        "execution": "when_false"
+      },
+      "plan_listing": "skip_when_false",
+      "evidence": {
+        "test_files": [
+          "test/audit_2026_12_31_p1.sh",
+          "test/audit_fixes.sh"
+        ],
+        "instances": [
+          "methurator_gtestimator_cohort_S1"
+        ]
+      }
+    },
+    "methurator_plot": {
+      "when": "config.run_methurator",
+      "atoms": [
+        "config.run_methurator"
+      ],
+      "input_groups": false,
+      "optional_any": false,
+      "default": {
+        "when_true_samples": [],
+        "when_false_samples": [
+          "S1",
+          "S2"
+        ],
+        "execution": "when_false"
+      },
+      "plan_listing": "skip_when_false",
+      "evidence": {
+        "test_files": [
+          "test/audit_fixes.sh",
+          "test/run.sh"
+        ],
+        "instances": [
+          "methurator_plot_cohort_S1"
+        ]
+      }
+    },
+    "control_contigs_check": {
+      "when": "config.control_contigs != \"\" && (config.aligner == \"bwameth\" || config.aligner == \"bwamem\" || config.aligner == \"bwamem3\" || config.run_targeted_sequencing || config.run_riker || config.run_methurator)",
+      "atoms": [
+        "config.aligner == \"bwamem\"",
+        "config.aligner == \"bwamem3\"",
+        "config.aligner == \"bwameth\"",
+        "config.control_contigs != \"\"",
+        "config.run_methurator",
+        "config.run_riker",
+        "config.run_targeted_sequencing"
+      ],
+      "input_groups": false,
+      "optional_any": false,
+      "default": {
+        "when_true_samples": [],
+        "when_false_samples": [
+          "S1",
+          "S2"
+        ],
+        "execution": "when_false"
+      },
+      "plan_listing": "skip_when_false",
+      "evidence": {
+        "test_files": [
+          "test/audit_2027_01_01_branch_coverage.sh"
+        ],
+        "instances": [
+          "control_contigs_check"
+        ]
+      }
+    },
+    "control_fasta_check": {
+      "when": "config.control_fasta != \"\" && (config.aligner == \"bismark\" || config.aligner == \"bismark_hisat\") && !config.nomeseq && !(config.aligner == \"bismark\" && (config.taps || config.illumina_5base))",
+      "atoms": [
+        "config.aligner == \"bismark\"",
+        "config.aligner == \"bismark_hisat\"",
+        "config.control_fasta != \"\"",
+        "config.illumina_5base",
+        "config.nomeseq",
+        "config.taps"
+      ],
+      "input_groups": false,
+      "optional_any": false,
+      "default": {
+        "when_true_samples": [],
+        "when_false_samples": [
+          "S1",
+          "S2"
+        ],
+        "execution": "when_false"
+      },
+      "plan_listing": "skip_when_false",
+      "evidence": {
+        "test_files": [
+          "test/audit_2026_12_31_p3.sh",
+          "test/run.sh"
+        ],
+        "instances": [
+          "control_fasta_check"
+        ]
+      }
+    },
+    "control_bismark_genomepreparation": {
+      "when": "config.control_fasta != \"\" && (config.aligner == \"bismark\" || config.aligner == \"bismark_hisat\") && !config.nomeseq && !(config.aligner == \"bismark\" && (config.taps || config.illumina_5base))",
+      "atoms": [
+        "config.aligner == \"bismark\"",
+        "config.aligner == \"bismark_hisat\"",
+        "config.control_fasta != \"\"",
+        "config.illumina_5base",
+        "config.nomeseq",
+        "config.taps"
+      ],
+      "input_groups": false,
+      "optional_any": false,
+      "default": {
+        "when_true_samples": [],
+        "when_false_samples": [
+          "S1",
+          "S2"
+        ],
+        "execution": "when_false"
+      },
+      "plan_listing": "skip_when_false",
+      "evidence": {
+        "test_files": [
+          "test/g4_audit_fixes.sh"
+        ],
+        "instances": [
+          "control_bismark_genomepreparation"
+        ]
+      }
+    },
+    "control_bismark_calls": {
+      "when": "config.control_fasta != \"\" && (config.aligner == \"bismark\" || config.aligner == \"bismark_hisat\") && !config.nomeseq && !(config.aligner == \"bismark\" && (config.taps || config.illumina_5base))",
+      "atoms": [
+        "config.aligner == \"bismark\"",
+        "config.aligner == \"bismark_hisat\"",
+        "config.control_fasta != \"\"",
+        "config.illumina_5base",
+        "config.nomeseq",
+        "config.taps"
+      ],
+      "input_groups": false,
+      "optional_any": true,
+      "default": {
+        "when_true_samples": [],
+        "when_false_samples": [
+          "S1",
+          "S2"
+        ],
+        "execution": "when_false"
+      },
+      "plan_listing": "skip_when_false",
+      "evidence": {
+        "test_files": [
+          "test/audit_2026_12_31_p2.sh",
+          "test/audit_2026_12_31_p3.sh",
+          "test/run.sh"
+        ],
+        "instances": [
+          "control_bismark_calls_cohort_S1",
+          "control_bismark_calls_cohort_S3"
+        ]
+      }
+    },
+    "methylation_summary": {
+      "when": "(config.run_methylation_summary || config.control_contigs != \"\" || (config.control_fasta != \"\" && (config.aligner == \"bismark\" || config.aligner == \"bismark_hisat\") && !config.nomeseq && !(config.aligner == \"bismark\" && (config.taps || config.illumina_5base)))) && !(config.taps_caller == \"rastair2\" && (config.taps || config.illumina_5base || config.aligner == \"bwamem\") && !(config.aligner == \"bismark\" || config.aligner == \"bismark_hisat\")) && !((config.aligner == \"bismark\" || config.aligner == \"bismark_hisat\") && config.nomeseq) && !(config.methyl_kit && !(config.aligner == \"bismark\" || config.aligner == \"bismark_hisat\") && !(config.taps || config.illumina_5base || config.aligner == \"bwamem\"))",
+      "atoms": [
+        "config.aligner == \"bismark\"",
+        "config.aligner == \"bismark_hisat\"",
+        "config.aligner == \"bwamem\"",
+        "config.control_contigs != \"\"",
+        "config.control_fasta != \"\"",
+        "config.illumina_5base",
+        "config.methyl_kit",
+        "config.nomeseq",
+        "config.run_methylation_summary",
+        "config.taps",
+        "config.taps_caller == \"rastair2\""
+      ],
+      "input_groups": false,
+      "optional_any": true,
+      "default": {
+        "when_true_samples": [],
+        "when_false_samples": [
+          "S1",
+          "S2"
+        ],
+        "execution": "when_false"
+      },
+      "plan_listing": "skip_when_false",
+      "evidence": {
+        "test_files": [
+          "test/audit_fixes.sh",
+          "test/run.sh"
+        ],
+        "instances": [
+          "methylation_summary_cohort_S1",
+          "methylation_summary_cohort_S2",
+          "methylation_summary_cohort_S3"
+        ]
+      }
+    },
+    "methylsieve_collate": {
+      "when": "config.run_methylsieve",
+      "atoms": [
+        "config.run_methylsieve"
+      ],
+      "input_groups": false,
+      "optional_any": true,
+      "default": {
+        "when_true_samples": [],
+        "when_false_samples": [
+          "S1",
+          "S2"
+        ],
+        "execution": "when_false"
+      },
+      "plan_listing": "skip_when_false",
+      "evidence": {
+        "test_files": [
+          "test/audit_2026_12_22_optional_any.sh"
+        ],
+        "instances": [
+          "methylsieve_collate_cohort_S1"
+        ]
+      }
+    },
+    "methylsieve": {
+      "when": "config.run_methylsieve",
+      "atoms": [
+        "config.run_methylsieve"
+      ],
+      "input_groups": false,
+      "optional_any": false,
+      "default": {
+        "when_true_samples": [],
+        "when_false_samples": [
+          "S1",
+          "S2"
+        ],
+        "execution": "when_false"
+      },
+      "plan_listing": "skip_when_false",
+      "evidence": {
+        "test_files": [
+          "test/audit_fixes.sh",
+          "test/g4_audit_fixes.sh",
+          "test/run.sh"
+        ],
+        "instances": [
+          "methylsieve_cohort_S1"
+        ]
+      }
+    },
+    "methylsieve_regions": {
+      "when": "config.run_methylsieve && (config.run_targeted_sequencing || config.control_contigs != \"\")",
+      "atoms": [
+        "config.control_contigs != \"\"",
+        "config.run_methylsieve",
+        "config.run_targeted_sequencing"
+      ],
+      "input_groups": false,
+      "optional_any": true,
+      "default": {
+        "when_true_samples": [],
+        "when_false_samples": [
+          "S1",
+          "S2"
+        ],
+        "execution": "when_false"
+      },
+      "plan_listing": "skip_when_false",
+      "evidence": {
+        "test_files": [
+          "test/audit_fixes.sh"
+        ],
+        "instances": [
+          "methylsieve_regions_cohort_S1"
+        ]
+      }
+    },
+    "umi_check": {
+      "when": "config.with_umi",
+      "atoms": [
+        "config.with_umi"
+      ],
+      "input_groups": false,
+      "optional_any": true,
+      "default": {
+        "when_true_samples": [],
+        "when_false_samples": [
+          "S1",
+          "S2"
+        ],
+        "execution": "when_false"
+      },
+      "plan_listing": "skip_when_false",
+      "evidence": {
+        "test_files": [
+          "test/audit_2027_01_01_branch_coverage.sh"
+        ],
+        "instances": [
+          "umi_check_cohort_S1"
+        ]
+      }
+    },
+    "fgumi_extract": {
+      "when": "config.with_umi && config.aligner != \"bwamem3\"",
+      "atoms": [
+        "config.aligner != \"bwamem3\"",
+        "config.with_umi"
+      ],
+      "input_groups": false,
+      "optional_any": true,
+      "default": {
+        "when_true_samples": [],
+        "when_false_samples": [
+          "S1",
+          "S2"
+        ],
+        "execution": "when_false"
+      },
+      "plan_listing": "skip_when_false",
+      "evidence": {
+        "test_files": [
+          "test/audit_fixes.sh"
+        ],
+        "instances": [
+          "fgumi_extract_cohort_S1"
+        ]
+      }
+    },
+    "fgumi_fastq": {
+      "when": "config.with_umi && config.aligner != \"bwamem3\" && {meta.endedness} != 'SE'",
+      "atoms": [
+        "config.aligner != \"bwamem3\"",
+        "config.with_umi",
+        "{meta.endedness} != \"SE\""
+      ],
+      "input_groups": false,
+      "optional_any": false,
+      "default": {
+        "when_true_samples": [],
+        "when_false_samples": [
+          "S1",
+          "S2"
+        ],
+        "execution": "when_false"
+      },
+      "plan_listing": "absent",
+      "evidence": {
+        "test_files": [
+          "test/audit_fixes.sh"
+        ],
+        "instances": [
+          "fgumi_fastq_cohort_S1"
+        ]
+      }
+    },
+    "fgumi_fastq_se": {
+      "when": "config.with_umi && config.aligner != \"bwamem3\" && config.single_end_mode && {meta.endedness} == 'SE'",
+      "atoms": [
+        "config.aligner != \"bwamem3\"",
+        "config.single_end_mode",
+        "config.with_umi",
+        "{meta.endedness} == \"SE\""
+      ],
+      "input_groups": false,
+      "optional_any": false,
+      "default": {
+        "when_true_samples": [],
+        "when_false_samples": [
+          "S1",
+          "S2"
+        ],
+        "execution": "when_false"
+      },
+      "plan_listing": "absent",
+      "evidence": {
+        "test_files": [
+          "test/audit_2027_01_01_branch_coverage.sh"
+        ],
+        "instances": [
+          "fgumi_fastq_se_cohort_S3"
+        ]
+      }
+    },
+    "samtools_dict": {
+      "when": "config.with_umi && (config.aligner == \"bwameth\" || config.aligner == \"bwamem\" || config.aligner == \"bwamem3\")",
+      "atoms": [
+        "config.aligner == \"bwamem\"",
+        "config.aligner == \"bwamem3\"",
+        "config.aligner == \"bwameth\"",
+        "config.with_umi"
+      ],
+      "input_groups": false,
+      "optional_any": false,
+      "default": {
+        "when_true_samples": [],
+        "when_false_samples": [
+          "S1",
+          "S2"
+        ],
+        "execution": "when_false"
+      },
+      "plan_listing": "skip_when_false",
+      "evidence": {
+        "test_files": [
+          "test/audit_2027_01_01_branch_coverage.sh"
+        ],
+        "instances": [
+          "samtools_dict"
+        ]
+      }
+    },
+    "fgumi_zipper": {
+      "when": "config.with_umi && !config.skip_deduplication && (config.aligner == \"bwameth\" || config.aligner == \"bwamem\")",
+      "atoms": [
+        "config.aligner == \"bwamem\"",
+        "config.aligner == \"bwameth\"",
+        "config.skip_deduplication",
+        "config.with_umi"
+      ],
+      "input_groups": false,
+      "optional_any": false,
+      "default": {
+        "when_true_samples": [],
+        "when_false_samples": [
+          "S1",
+          "S2"
+        ],
+        "execution": "when_false"
+      },
+      "plan_listing": "skip_when_false",
+      "evidence": {
+        "test_files": [
+          "test/audit_2027_01_01_branch_coverage.sh"
+        ],
+        "instances": [
+          "fgumi_zipper_cohort_S1"
+        ]
+      }
+    },
+    "fgumi_sort_template": {
+      "when": "config.with_umi && !config.skip_deduplication && (config.aligner == \"bwameth\" || config.aligner == \"bwamem\")",
+      "atoms": [
+        "config.aligner == \"bwamem\"",
+        "config.aligner == \"bwameth\"",
+        "config.skip_deduplication",
+        "config.with_umi"
+      ],
+      "input_groups": false,
+      "optional_any": false,
+      "default": {
+        "when_true_samples": [],
+        "when_false_samples": [
+          "S1",
+          "S2"
+        ],
+        "execution": "when_false"
+      },
+      "plan_listing": "skip_when_false",
+      "evidence": {
+        "test_files": [
+          "test/audit_2027_01_01_branch_coverage.sh"
+        ],
+        "instances": [
+          "fgumi_sort_template_cohort_S1"
+        ]
+      }
+    },
+    "fgumi_dedup": {
+      "when": "config.with_umi && !config.skip_deduplication && (config.aligner == \"bwameth\" || config.aligner == \"bwamem\")",
+      "atoms": [
+        "config.aligner == \"bwamem\"",
+        "config.aligner == \"bwameth\"",
+        "config.skip_deduplication",
+        "config.with_umi"
+      ],
+      "input_groups": false,
+      "optional_any": false,
+      "default": {
+        "when_true_samples": [],
+        "when_false_samples": [
+          "S1",
+          "S2"
+        ],
+        "execution": "when_false"
+      },
+      "plan_listing": "skip_when_false",
+      "evidence": {
+        "test_files": [
+          "test/audit_2027_01_01_branch_coverage.sh"
+        ],
+        "instances": [
+          "fgumi_dedup_cohort_S1"
+        ]
+      }
+    },
+    "fgumi_sort_coordinate": {
+      "when": "config.with_umi && !config.skip_deduplication && (config.aligner == \"bwameth\" || config.aligner == \"bwamem\")",
+      "atoms": [
+        "config.aligner == \"bwamem\"",
+        "config.aligner == \"bwameth\"",
+        "config.skip_deduplication",
+        "config.with_umi"
+      ],
+      "input_groups": false,
+      "optional_any": false,
+      "default": {
+        "when_true_samples": [],
+        "when_false_samples": [
+          "S1",
+          "S2"
+        ],
+        "execution": "when_false"
+      },
+      "plan_listing": "skip_when_false",
+      "evidence": {
+        "test_files": [
+          "test/audit_2027_01_01_branch_coverage.sh"
+        ],
+        "instances": [
+          "fgumi_sort_coordinate_cohort_S1"
+        ]
+      }
+    },
+    "fgumi_runall": {
+      "when": "config.with_umi && config.aligner == \"bwamem3\"",
+      "atoms": [
+        "config.aligner == \"bwamem3\"",
+        "config.with_umi"
+      ],
+      "input_groups": false,
+      "optional_any": true,
+      "default": {
+        "when_true_samples": [],
+        "when_false_samples": [
+          "S1",
+          "S2"
+        ],
+        "execution": "when_false"
+      },
+      "plan_listing": "skip_when_false",
+      "evidence": {
+        "test_files": [
+          "test/audit_2027_01_01_branch_coverage.sh"
+        ],
+        "instances": [
+          "fgumi_runall_cohort_S1",
+          "fgumi_runall_cohort_S3"
+        ]
+      }
+    },
+    "fgumi_dedup_bwamem3": {
+      "when": "config.with_umi && config.aligner == \"bwamem3\" && !config.skip_deduplication",
+      "atoms": [
+        "config.aligner == \"bwamem3\"",
+        "config.skip_deduplication",
+        "config.with_umi"
+      ],
+      "input_groups": false,
+      "optional_any": false,
+      "default": {
+        "when_true_samples": [],
+        "when_false_samples": [
+          "S1",
+          "S2"
+        ],
+        "execution": "when_false"
+      },
+      "plan_listing": "skip_when_false",
+      "evidence": {
+        "test_files": [
+          "test/audit_2027_01_01_branch_coverage.sh"
+        ],
+        "instances": [
+          "fgumi_dedup_bwamem3_cohort_S1"
+        ]
+      }
+    },
+    "fgumi_sort_bwamem3": {
+      "when": "config.with_umi && config.aligner == \"bwamem3\" && !config.skip_deduplication",
+      "atoms": [
+        "config.aligner == \"bwamem3\"",
+        "config.skip_deduplication",
+        "config.with_umi"
+      ],
+      "input_groups": false,
+      "optional_any": false,
+      "default": {
+        "when_true_samples": [],
+        "when_false_samples": [
+          "S1",
+          "S2"
+        ],
+        "execution": "when_false"
+      },
+      "plan_listing": "skip_when_false",
+      "evidence": {
+        "test_files": [
+          "test/audit_2027_01_01_branch_coverage.sh"
+        ],
+        "instances": [
+          "fgumi_sort_bwamem3_cohort_S1"
+        ]
+      }
+    },
+    "fgumi_sort_bwamem3_nodedup": {
+      "when": "config.with_umi && config.aligner == \"bwamem3\" && config.skip_deduplication",
+      "atoms": [
+        "config.aligner == \"bwamem3\"",
+        "config.skip_deduplication",
+        "config.with_umi"
+      ],
+      "input_groups": false,
+      "optional_any": false,
+      "default": {
+        "when_true_samples": [],
+        "when_false_samples": [
+          "S1",
+          "S2"
+        ],
+        "execution": "when_false"
+      },
+      "plan_listing": "skip_when_false",
+      "evidence": {
+        "test_files": [
+          "test/audit_2027_01_01_branch_coverage.sh"
+        ],
+        "instances": [
+          "fgumi_sort_bwamem3_nodedup_cohort_S1"
+        ]
+      }
+    },
+    "widen_targets_cpg_panels": {
+      "when": "config.run_targeted_sequencing && config.target_panels_manifest != \"\" && !((config.aligner == \"bwameth\" && (config.taps || config.illumina_5base)) || config.aligner == \"bwamem\" || (config.aligner == \"bwamem3\" && (config.taps || config.illumina_5base)))",
+      "atoms": [
+        "config.aligner == \"bwamem\"",
+        "config.aligner == \"bwamem3\"",
+        "config.aligner == \"bwameth\"",
+        "config.illumina_5base",
+        "config.run_targeted_sequencing",
+        "config.taps",
+        "config.target_panels_manifest != \"\""
+      ],
+      "input_groups": false,
+      "optional_any": false,
+      "default": {
+        "when_true_samples": [],
+        "when_false_samples": [
+          "S1",
+          "S2"
+        ],
+        "execution": "when_false"
+      },
+      "plan_listing": "skip_when_false",
+      "evidence": {
+        "test_files": [
+          "test/audit_fixes.sh"
+        ],
+        "instances": [
+          "widen_targets_cpg_panels"
+        ]
+      }
+    },
+    "filter_bedgraph_panels": {
+      "when": "config.run_targeted_sequencing && config.target_panels_manifest != \"\"",
+      "atoms": [
+        "config.run_targeted_sequencing",
+        "config.target_panels_manifest != \"\""
+      ],
+      "input_groups": false,
+      "optional_any": true,
+      "default": {
+        "when_true_samples": [],
+        "when_false_samples": [
+          "S1",
+          "S2"
+        ],
+        "execution": "when_false"
+      },
+      "plan_listing": "skip_when_false",
+      "evidence": {
+        "test_files": [
+          "test/audit_fixes.sh",
+          "test/run.sh"
+        ],
+        "instances": [
+          "filter_bedgraph_panels_cohort_S1"
+        ]
+      }
+    },
+    "filter_cov_panels": {
+      "when": "config.run_targeted_sequencing && config.target_panels_manifest != \"\" && (config.aligner == \"bismark\" || config.aligner == \"bismark_hisat\")",
+      "atoms": [
+        "config.aligner == \"bismark\"",
+        "config.aligner == \"bismark_hisat\"",
+        "config.run_targeted_sequencing",
+        "config.target_panels_manifest != \"\""
+      ],
+      "input_groups": false,
+      "optional_any": true,
+      "default": {
+        "when_true_samples": [],
+        "when_false_samples": [
+          "S1",
+          "S2"
+        ],
+        "execution": "when_false"
+      },
+      "plan_listing": "skip_when_false",
+      "evidence": {
+        "test_files": [
+          "test/audit_fixes.sh"
+        ],
+        "instances": [
+          "filter_cov_panels_cohort_S1"
+        ]
+      }
+    },
+    "picard_collecthsmetrics_panels": {
+      "when": "config.run_targeted_sequencing && config.collecthsmetrics && config.target_panels_manifest != \"\"",
+      "atoms": [
+        "config.collecthsmetrics",
+        "config.run_targeted_sequencing",
+        "config.target_panels_manifest != \"\""
+      ],
+      "input_groups": false,
+      "optional_any": true,
+      "default": {
+        "when_true_samples": [],
+        "when_false_samples": [
+          "S1",
+          "S2"
+        ],
+        "execution": "when_false"
+      },
+      "plan_listing": "skip_when_false",
+      "evidence": {
+        "test_files": [
+          "test/audit_fixes.sh"
+        ],
+        "instances": [
+          "picard_collecthsmetrics_panels_cohort_S1"
+        ]
+      }
+    },
+    "target_panels_multiqc_config": {
+      "when": "config.run_targeted_sequencing && config.collecthsmetrics && config.target_panels_manifest != \"\"",
+      "atoms": [
+        "config.collecthsmetrics",
+        "config.run_targeted_sequencing",
+        "config.target_panels_manifest != \"\""
+      ],
+      "input_groups": false,
+      "optional_any": false,
+      "default": {
+        "when_true_samples": [],
+        "when_false_samples": [
+          "S1",
+          "S2"
+        ],
+        "execution": "when_false"
+      },
+      "plan_listing": "skip_when_false",
+      "evidence": {
+        "test_files": [
+          "test/run.sh"
+        ],
+        "instances": [
+          "target_panels_multiqc_config"
+        ]
+      }
+    },
+    "targeted_panels_methylation_summary": {
+      "when": "config.run_targeted_sequencing && config.target_panels_manifest != \"\" && (config.run_methylation_summary || config.control_contigs != \"\") && !((config.aligner == \"bismark\" || config.aligner == \"bismark_hisat\") && config.nomeseq) && !(config.methyl_kit && !(config.aligner == \"bismark\" || config.aligner == \"bismark_hisat\") && !(config.taps || config.illumina_5base || config.aligner == \"bwamem\"))",
+      "atoms": [
+        "config.aligner == \"bismark\"",
+        "config.aligner == \"bismark_hisat\"",
+        "config.aligner == \"bwamem\"",
+        "config.control_contigs != \"\"",
+        "config.illumina_5base",
+        "config.methyl_kit",
+        "config.nomeseq",
+        "config.run_methylation_summary",
+        "config.run_targeted_sequencing",
+        "config.taps",
+        "config.target_panels_manifest != \"\""
+      ],
+      "input_groups": false,
+      "optional_any": false,
+      "default": {
+        "when_true_samples": [],
+        "when_false_samples": [
+          "S1",
+          "S2"
+        ],
+        "execution": "when_false"
+      },
+      "plan_listing": "skip_when_false",
+      "evidence": {
+        "test_files": [
+          "test/audit_fixes.sh"
+        ],
+        "instances": [
+          "targeted_panels_methylation_summary_cohort_S1"
+        ]
+      }
+    },
+    "bismark_unmapped": {
+      "when": "config.unmapped && (config.aligner == \"bismark\" || config.aligner == \"bismark_hisat\") && {meta.endedness} != 'SE'",
+      "atoms": [
+        "config.aligner == \"bismark\"",
+        "config.aligner == \"bismark_hisat\"",
+        "config.unmapped",
+        "{meta.endedness} != \"SE\""
+      ],
+      "input_groups": false,
+      "optional_any": false,
+      "default": {
+        "when_true_samples": [],
+        "when_false_samples": [
+          "S1",
+          "S2"
+        ],
+        "execution": "when_false"
+      },
+      "plan_listing": "absent",
+      "evidence": {
+        "test_files": [
+          "test/audit_fixes.sh"
+        ],
+        "instances": [
+          "bismark_unmapped_cohort_S1"
+        ]
+      }
+    },
+    "bismark_unmapped_se": {
+      "when": "config.unmapped && config.single_end_mode && {meta.endedness} == 'SE' && (config.aligner == \"bismark\" || config.aligner == \"bismark_hisat\")",
+      "atoms": [
+        "config.aligner == \"bismark\"",
+        "config.aligner == \"bismark_hisat\"",
+        "config.single_end_mode",
+        "config.unmapped",
+        "{meta.endedness} == \"SE\""
+      ],
+      "input_groups": false,
+      "optional_any": false,
+      "default": {
+        "when_true_samples": [],
+        "when_false_samples": [
+          "S1",
+          "S2"
+        ],
+        "execution": "when_false"
+      },
+      "plan_listing": "absent",
+      "evidence": {
+        "test_files": [
+          "test/audit_fixes.sh"
+        ],
+        "instances": [
+          "bismark_unmapped_se_cohort_S3"
+        ]
+      }
+    },
+    "targeted_methylation_summary_rastair2": {
+      "when": "config.run_targeted_sequencing && config.target_regions_file != \"\" && config.taps_caller == \"rastair2\" && ((config.aligner == \"bwameth\" && (config.taps || config.illumina_5base)) || config.aligner == \"bwamem\" || (config.aligner == \"bwamem3\" && (config.taps || config.illumina_5base))) && (config.run_methylation_summary || config.control_contigs != \"\")",
+      "atoms": [
+        "config.aligner == \"bwamem\"",
+        "config.aligner == \"bwamem3\"",
+        "config.aligner == \"bwameth\"",
+        "config.control_contigs != \"\"",
+        "config.illumina_5base",
+        "config.run_methylation_summary",
+        "config.run_targeted_sequencing",
+        "config.taps",
+        "config.taps_caller == \"rastair2\"",
+        "config.target_regions_file != \"\""
+      ],
+      "input_groups": false,
+      "optional_any": false,
+      "default": {
+        "when_true_samples": [],
+        "when_false_samples": [
+          "S1",
+          "S2"
+        ],
+        "execution": "when_false"
+      },
+      "plan_listing": "skip_when_false",
+      "evidence": {
+        "test_files": [
+          "test/audit_fixes.sh"
+        ],
+        "instances": [
+          "targeted_methylation_summary_rastair2_cohort_S1"
+        ]
+      }
+    },
+    "multiqc_versions": {
+      "when": null,
+      "atoms": [],
+      "input_groups": false,
+      "optional_any": false,
+      "default": {
+        "when_true_samples": [
+          "S1",
+          "S2"
+        ],
+        "when_false_samples": [],
+        "execution": "run"
+      },
+      "plan_listing": "run",
+      "evidence": {
+        "test_files": [
+          "test/audit_2026_12_30_branch_coverage.sh",
+          "test/audit_2026_12_31_p3.sh"
+        ],
+        "instances": [
+          "multiqc_versions"
+        ]
+      }
+    },
+    "multiqc": {
+      "when": "!config.skip_multiqc && (config.aligner == \"bismark\" || config.aligner == \"bismark_hisat\")",
+      "atoms": [
+        "config.aligner == \"bismark\"",
+        "config.aligner == \"bismark_hisat\"",
+        "config.skip_multiqc"
+      ],
+      "input_groups": false,
+      "optional_any": true,
+      "default": {
+        "when_true_samples": [
+          "S1",
+          "S2"
+        ],
+        "when_false_samples": [],
+        "execution": "run"
+      },
+      "plan_listing": "run",
+      "evidence": {
+        "test_files": [
+          "test/audit_2026_12_31_p3.sh",
+          "test/audit_2027_01_01_p4.sh",
+          "test/audit_fixes.sh",
+          "test/g4_audit_fixes.sh"
+        ],
+        "instances": [
+          "multiqc"
+        ]
+      }
+    },
+    "multiqc_bwameth": {
+      "when": "!config.skip_multiqc && config.aligner == \"bwameth\"",
+      "atoms": [
+        "config.aligner == \"bwameth\"",
+        "config.skip_multiqc"
+      ],
+      "input_groups": false,
+      "optional_any": true,
+      "default": {
+        "when_true_samples": [],
+        "when_false_samples": [
+          "S1",
+          "S2"
+        ],
+        "execution": "when_false"
+      },
+      "plan_listing": "skip_when_false",
+      "evidence": {
+        "test_files": [
+          "test/audit_2026_12_22_optional_any.sh",
+          "test/audit_2026_12_31_p2.sh",
+          "test/audit_2026_12_31_p3.sh",
+          "test/audit_2027_01_01_p4.sh"
+        ],
+        "instances": [
+          "multiqc_bwameth"
+        ]
+      }
+    },
+    "multiqc_bwamem": {
+      "when": "!config.skip_multiqc && config.aligner == \"bwamem\"",
+      "atoms": [
+        "config.aligner == \"bwamem\"",
+        "config.skip_multiqc"
+      ],
+      "input_groups": false,
+      "optional_any": true,
+      "default": {
+        "when_true_samples": [],
+        "when_false_samples": [
+          "S1",
+          "S2"
+        ],
+        "execution": "when_false"
+      },
+      "plan_listing": "skip_when_false",
+      "evidence": {
+        "test_files": [
+          "test/audit_2026_12_22_optional_any.sh",
+          "test/audit_2026_12_31_p3.sh",
+          "test/audit_2027_01_01_p4.sh"
+        ],
+        "instances": [
+          "multiqc_bwamem"
+        ]
+      }
+    },
+    "multiqc_bwamem3": {
+      "when": "!config.skip_multiqc && config.aligner == \"bwamem3\"",
+      "atoms": [
+        "config.aligner == \"bwamem3\"",
+        "config.skip_multiqc"
+      ],
+      "input_groups": false,
+      "optional_any": true,
+      "default": {
+        "when_true_samples": [],
+        "when_false_samples": [
+          "S1",
+          "S2"
+        ],
+        "execution": "when_false"
+      },
+      "plan_listing": "skip_when_false",
+      "evidence": {
+        "test_files": [
+          "test/audit_2026_12_22_optional_any.sh",
+          "test/audit_2026_12_31_p3.sh",
+          "test/audit_2027_01_01_p4.sh"
+        ],
+        "instances": [
+          "multiqc_bwamem3"
+        ]
+      }
+    }
+  }
+}
