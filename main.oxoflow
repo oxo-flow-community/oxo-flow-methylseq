@@ -3419,24 +3419,33 @@ time_limit = "4h"
 [rules.environment]
 conda = "envs/samtools.lock.yml"
 
-# 6e. samtools flagstat of the sorted alignment BAM (upstream:
-#     SAMTOOLS_FLAGSTAT, label process_single)
+# 6e. samtools flagstat of the pre-deduplication sorted alignment BAM
+#     (upstream: SAMTOOLS_FLAGSTAT inside BAM_SORT_STATS_SAMTOOLS for
+#     bwameth/bwamem; the UMI route BAM_DEDUP_UMI_FGUMI runs it on the final
+#     deduplicated BAM; label process_single)
 [[rules]]
 name = "samtools_flagstat"
 input = [
-    # UMI-deduplicated final BAM, or the sorted alignment
-    "{config.out_dir}/{config.aligner}/deduplicated/{sample}.markdup.sorted.bam",
+    # Sorted alignment (pre-deduplication; also covers skip_dedup/rrbs),
+    # or the final UMI-deduplicated BAM (the UMI route produces no sorted
+    # alignment)
     "{config.out_dir}/{config.aligner}/alignments/{sample}.sorted.bam",
+    "{config.out_dir}/{config.aligner}/deduplicated/{sample}.markdup.sorted.bam",
 ]
 optional = "any"
 output = ["{config.out_dir}/{config.aligner}/alignments/samtools_stats/{sample}.flagstat"]
-description = "Run samtools flagstat on the final BAM"
+description = "Run samtools flagstat on the pre-deduplication sorted alignment BAM (final BAM on the UMI route)"
 when = "config.aligner == \"bwameth\" || config.aligner == \"bwamem\""
 depends_on = ["config_guard"]
 shell = """
+set -euo pipefail
+rm -f "{output[0]}" {sample}.flagstat || { echo "error: samtools flagstat: could not clear stale outputs for sample {sample}" >&2; exit 1; }
 bam="{input[0]}"
-[ ! -f "$bam" ] && bam="{input[1]}"
-rm -f {sample}.flagstat
+if [ ! -f "$bam" ]; then bam="{input[1]}"; fi
+if [ ! -f "$bam" ]; then
+    echo "error: samtools flagstat failed for sample {sample}: no input BAM" >&2
+    exit 1
+fi
 if ! samtools \\
     flagstat \\
     --threads {threads} \\
@@ -3458,26 +3467,43 @@ time_limit = "4h"
 [rules.environment]
 conda = "envs/samtools.lock.yml"
 
-# 6f. samtools stats of the sorted alignment BAM (upstream: SAMTOOLS_STATS,
-#     label process_single)
+# 6f. samtools stats of the pre-deduplication sorted alignment BAM with the
+#     reference (upstream: SAMTOOLS_STATS inside BAM_SORT_STATS_SAMTOOLS for
+#     bwameth/bwamem; BAM_DEDUP_UMI_FGUMI runs it on the final UMI-deduplicated
+#     BAM; --reference comes from ch_fasta_fai; label process_single)
 [[rules]]
 name = "samtools_stats"
 input = [
-    "{config.out_dir}/{config.aligner}/deduplicated/{sample}.markdup.sorted.bam",
+    # Sorted alignment (pre-deduplication; also covers skip_dedup/rrbs),
+    # or the final UMI-deduplicated BAM (the UMI route produces no sorted
+    # alignment)
     "{config.out_dir}/{config.aligner}/alignments/{sample}.sorted.bam",
+    "{config.out_dir}/{config.aligner}/deduplicated/{sample}.markdup.sorted.bam",
+    "refs/FastaRef/reference.fa",
 ]
 optional = "any"
 output = ["{config.out_dir}/{config.aligner}/alignments/samtools_stats/{sample}.stats"]
-description = "Run samtools stats on the final BAM"
+description = "Run samtools stats on the pre-deduplication sorted alignment BAM with --reference (final BAM on the UMI route)"
 when = "config.aligner == \"bwameth\" || config.aligner == \"bwamem\""
-depends_on = ["config_guard"]
+depends_on = ["samtools_faidx", "config_guard"]
 shell = """
+set -euo pipefail
+rm -f "{output[0]}" {sample}.stats || { echo "error: samtools stats: could not clear stale outputs for sample {sample}" >&2; exit 1; }
 bam="{input[0]}"
-[ ! -f "$bam" ] && bam="{input[1]}"
-rm -f {sample}.stats
+if [ ! -f "$bam" ]; then bam="{input[1]}"; fi
+if [ ! -f "$bam" ]; then
+    echo "error: samtools stats failed for sample {sample}: no input BAM" >&2
+    exit 1
+fi
+ref="{input[2]}"
+if [ ! -f "$ref" ]; then
+    echo "error: samtools stats failed for sample {sample}: no reference FASTA" >&2
+    exit 1
+fi
 if ! samtools \\
     stats \\
     --threads {threads} \\
+    --reference "$ref" \\
     "$bam" \\
     > {sample}.stats; then
     echo "error: samtools stats failed for sample {sample}" >&2
@@ -3496,24 +3522,35 @@ time_limit = "4h"
 [rules.environment]
 conda = "envs/samtools.lock.yml"
 
-# 6g. samtools idxstats of the sorted alignment BAM (upstream:
-#     SAMTOOLS_IDXSTATS, label process_single; bwamem branch only)
+# 6g. samtools idxstats of the pre-deduplication sorted alignment BAM
+#     (upstream: SAMTOOLS_IDXSTATS inside BAM_SORT_STATS_SAMTOOLS on the
+#     bwamem route; both bwameth and bwamem UMI routes run it on the final
+#     fgumi-deduplicated BAM via BAM_DEDUP_UMI_FGUMI; non-UMI bwameth does not
+#     emit idxstats upstream; label process_single)
 [[rules]]
 name = "samtools_idxstats"
 input = [
-    "{config.out_dir}/bwamem/deduplicated/{sample}.markdup.sorted.bam",
-    "{config.out_dir}/bwamem/alignments/{sample}.sorted.bam",
+    # Sorted alignment (bwamem pre-deduplication; also covers skip_dedup/rrbs),
+    # or the final UMI-deduplicated BAM (the UMI route produces no sorted
+    # alignment)
+    "{config.out_dir}/{config.aligner}/alignments/{sample}.sorted.bam",
+    "{config.out_dir}/{config.aligner}/deduplicated/{sample}.markdup.sorted.bam",
 ]
 optional = "any"
 output = ["{config.out_dir}/{config.aligner}/alignments/samtools_stats/{sample}.idxstats"]
-description = "Run samtools idxstats on the final bwamem BAM"
-when = "config.aligner == \"bwamem\""
+description = "Run samtools idxstats on the pre-deduplication sorted alignment BAM (bwamem; final BAM on the bwameth/bwamem UMI route)"
+when = "config.aligner == \"bwamem\" || (config.aligner == \"bwameth\" && config.with_umi && !config.skip_deduplication)"
 depends_on = ["config_guard"]
 shell = """
+set -euo pipefail
+rm -f "{output[0]}" {sample}.idxstats || { echo "error: samtools idxstats: could not clear stale outputs for sample {sample}" >&2; exit 1; }
 bam="{input[0]}"
-[ ! -f "$bam" ] && bam="{input[1]}"
+if [ ! -f "$bam" ]; then bam="{input[1]}"; fi
+if [ ! -f "$bam" ]; then
+    echo "error: samtools idxstats failed for sample {sample}: no input BAM" >&2
+    exit 1
+fi
 # Note: --threads value represents *additional* CPUs (total = 1 + --threads)
-rm -f {sample}.idxstats
 if ! samtools \\
     idxstats \\
     --threads $(({threads} - 1)) \\
@@ -3550,9 +3587,14 @@ description = "Run samtools flagstat on the final bwa-mem3 BAM"
 when = "config.aligner == \"bwamem3\""
 depends_on = ["config_guard"]
 shell = """
+set -euo pipefail
+rm -f "{output[0]}" {sample}.flagstat || { echo "error: samtools flagstat: could not clear stale outputs for sample {sample}" >&2; exit 1; }
 bam="{input[0]}"
-[ ! -f "$bam" ] && bam="{input[1]}"
-rm -f {sample}.flagstat
+if [ ! -f "$bam" ]; then bam="{input[1]}"; fi
+if [ ! -f "$bam" ]; then
+    echo "error: samtools flagstat failed for sample {sample}: no input BAM" >&2
+    exit 1
+fi
 if ! samtools \\
     flagstat \\
     --threads {threads} \\
@@ -3589,9 +3631,18 @@ description = "Run samtools stats on the final bwa-mem3 BAM"
 when = "config.aligner == \"bwamem3\""
 depends_on = ["samtools_faidx", "config_guard"]
 shell = """
+set -euo pipefail
+rm -f "{output[0]}" {sample}.stats || { echo "error: samtools stats: could not clear stale outputs for sample {sample}" >&2; exit 1; }
 bam="{input[0]}"
-[ ! -f "$bam" ] && bam="{input[1]}"
-rm -f {sample}.stats
+if [ ! -f "$bam" ]; then bam="{input[1]}"; fi
+if [ ! -f "$bam" ]; then
+    echo "error: samtools stats failed for sample {sample}: no input BAM" >&2
+    exit 1
+fi
+if [ ! -f "{input[2]}" ]; then
+    echo "error: samtools stats failed for sample {sample}: no reference FASTA" >&2
+    exit 1
+fi
 if ! samtools \\
     stats \\
     --threads {threads} \\
@@ -3627,10 +3678,15 @@ description = "Run samtools idxstats on the final bwa-mem3 BAM"
 when = "config.aligner == \"bwamem3\""
 depends_on = ["config_guard"]
 shell = """
+set -euo pipefail
+rm -f "{output[0]}" {sample}.idxstats || { echo "error: samtools idxstats: could not clear stale outputs for sample {sample}" >&2; exit 1; }
 bam="{input[0]}"
-[ ! -f "$bam" ] && bam="{input[1]}"
+if [ ! -f "$bam" ]; then bam="{input[1]}"; fi
+if [ ! -f "$bam" ]; then
+    echo "error: samtools idxstats failed for sample {sample}: no input BAM" >&2
+    exit 1
+fi
 # Note: --threads value represents *additional* CPUs (total = 1 + --threads)
-rm -f {sample}.idxstats
 if ! samtools \\
     idxstats \\
     --threads $(({threads} - 1)) \\
@@ -4622,12 +4678,6 @@ if [ "${OXO_CFG_COMPREHENSIVE}" = "true" ]; then mode=comprehensive; fi
 "$root/bin/bismark_move_calls.sh" "$mode" "$prefix" "$calls_dir/methylation_calls" "$SCRATCH/extractor.log"
 """
 
-# 8b. MethylDackel extract on the bwameth BAM, CpG contexts (upstream:
-#     METHYLDACKEL_EXTRACT, label process_medium; active on the bwameth
-#     branch when TAPS is off). The methylKit and all-contexts variants are
-#     separate gated rules (7c/7d) because oxo-flow validates every declared
-#     output.
-
 [rules.envvars]
 OXO_CFG_COMPREHENSIVE = "{config.comprehensive}"
 OXO_CFG_IGNORE_3PRIME_R1 = "{config.ignore_3prime_r1}"
@@ -4635,6 +4685,13 @@ OXO_CFG_IGNORE_R1 = "{config.ignore_r1}"
 OXO_CFG_METH_CUTOFF = "{config.meth_cutoff}"
 OXO_CFG_NOMESEQ = "{config.nomeseq}"
 OXO_CFG_OUT_DIR = "{config.out_dir}"
+
+# 8b. MethylDackel extract on the bwameth BAM, CpG contexts (upstream:
+#     METHYLDACKEL_EXTRACT, label process_medium; active on the bwameth
+#     branch when TAPS is off). The methylKit and all-contexts variants are
+#     separate gated rules because oxo-flow validates every declared output;
+#     --methylKit suppresses bedGraph output, so the bedGraph rules are gated
+#     on !methyl_kit exactly like upstream's single METHYLDACKEL_EXTRACT.
 
 [[rules]]
 name = "methyldackel_extract"
@@ -4644,30 +4701,50 @@ input = [
     "refs/FastaRef/reference.fa",
     "refs/FastaRef/reference.fa.fai",
 ]
-output = ["{config.out_dir}/methyldackel/{sample}.markdup.sorted_CpG.bedGraph"]
+output = [
+    "{config.out_dir}/methyldackel/{sample}.markdup.sorted_CpG.bedGraph",
+]
 description = "Extract CpG methylation with MethylDackel extract from the bwameth alignments"
-when = "config.aligner == \"bwameth\" && !(config.taps || config.illumina_5base) && !config.all_contexts"
+when = "config.aligner == \"bwameth\" && !(config.taps || config.illumina_5base) && !config.all_contexts && !config.methyl_kit"
 depends_on = ["samtools_faidx", "config_guard"]
 shell = """
 set -euo pipefail
 root=$PWD
 SCRATCH=$(mktemp -d "${TMPDIR:-/tmp}/methyldackel_extract.{sample}.XXXXXX") || exit 1
 trap 'rm -rf "$SCRATCH"' EXIT
+# Clear this sample's stale MethylDackel extract outputs in every format
+# and context (exact paths; never glob across samples).
+for ctx in CpG CHG CHH; do
+    rm -f "${OXO_CFG_OUT_DIR}/methyldackel/{sample}.markdup.sorted_${ctx}.bedGraph" "${OXO_CFG_OUT_DIR}/methyldackel/{sample}.markdup.sorted_${ctx}.methylKit"
+done
 case "{input[0]}" in /*) bam_abs="{input[0]}" ;; *) bam_abs="$root/{input[0]}" ;; esac
 case "{input[1]}" in /*) bai_abs="{input[1]}" ;; *) bai_abs="$root/{input[1]}" ;; esac
 case "{input[2]}" in /*) ref_abs="{input[2]}" ;; *) ref_abs="$root/{input[2]}" ;; esac
+if [ ! -f "$bam_abs" ]; then
+    echo "error: methyldackel_extract failed for sample {sample}: no input BAM" >&2
+    exit 1
+fi
+if [ ! -f "$bai_abs" ]; then
+    echo "error: methyldackel_extract failed for sample {sample}: no input BAI" >&2
+    exit 1
+fi
+if [ ! -f "$ref_abs" ]; then
+    echo "error: methyldackel_extract failed for sample {sample}: no reference FASTA" >&2
+    exit 1
+fi
 # Private per-sample scratch: never write beside the shared input BAM.
 ln -sf "$bam_abs" "$SCRATCH/{sample}.markdup.sorted.bam"
 ln -sf "$bai_abs" "$SCRATCH/{sample}.markdup.sorted.bam.bai"
-# The CHG/CHH bedGraphs belong to the all_contexts rule; clear stale copies
-# from an earlier all_contexts run.
-rm -f "${OXO_CFG_OUT_DIR}/methyldackel/{sample}.markdup.sorted_CHG.bedGraph" "${OXO_CFG_OUT_DIR}/methyldackel/{sample}.markdup.sorted_CHH.bedGraph"
-args=""
-if [ "${OXO_CFG_MERGE_CONTEXT}" = "true" ]; then args="$args --mergeContext"; fi
-if [ "${OXO_CFG_IGNORE_FLAGS}" = "true" ]; then args="$args --ignoreFlags"; fi
-if [ "${OXO_CFG_MIN_DEPTH}" -gt 0 ]; then args="$args --minDepth ${OXO_CFG_MIN_DEPTH}"; fi
-( cd "$SCRATCH" && MethylDackel extract $args "$ref_abs" "{sample}.markdup.sorted.bam" )
-mv "$SCRATCH/{sample}.markdup.sorted_CpG.bedGraph" "{output[0]}" || { echo "error: MethylDackel wrote no CpG bedGraph for sample {sample}" >&2; exit 1; }
+args=()
+if [ "${OXO_CFG_MERGE_CONTEXT}" = "true" ]; then args+=(--mergeContext); fi
+if [ "${OXO_CFG_IGNORE_FLAGS}" = "true" ]; then args+=(--ignoreFlags); fi
+if [ "${OXO_CFG_MIN_DEPTH}" -gt 0 ]; then args+=(--minDepth "${OXO_CFG_MIN_DEPTH}"); fi
+( cd "$SCRATCH" && MethylDackel extract ${args[@]+"${args[@]}"} "$ref_abs" "{sample}.markdup.sorted.bam" )
+if [ ! -s "$SCRATCH/{sample}.markdup.sorted_CpG.bedGraph" ]; then
+    echo "error: MethylDackel wrote no CpG bedGraph for sample {sample}" >&2
+    exit 1
+fi
+mv "$SCRATCH/{sample}.markdup.sorted_CpG.bedGraph" "{output[0]}" || { echo "error: could not publish the CpG bedGraph for sample {sample}" >&2; exit 1; }
 """
 
 [rules.resources]
@@ -4678,14 +4755,14 @@ time_limit = "8h"
 [rules.environment]
 conda = "envs/methyldackel.lock.yml"
 
-# 8c. MethylDackel extract with --CHG --CHH (upstream ext.args with
-#     all_contexts; mutually exclusive with 7b)
-
 [rules.envvars]
 OXO_CFG_IGNORE_FLAGS = "{config.ignore_flags}"
 OXO_CFG_MERGE_CONTEXT = "{config.merge_context}"
 OXO_CFG_MIN_DEPTH = "{config.min_depth}"
 OXO_CFG_OUT_DIR = "{config.out_dir}"
+
+# 8c. MethylDackel extract with --CHG --CHH (upstream ext.args with
+#     all_contexts; mutually exclusive with 8b; not run with methyl_kit)
 
 [[rules]]
 name = "methyldackel_extract_allcontexts"
@@ -4701,27 +4778,57 @@ output = [
     "{config.out_dir}/methyldackel/{sample}.markdup.sorted_CHH.bedGraph",
 ]
 description = "Extract CpG/CHG/CHH methylation with MethylDackel extract from the bwameth alignments (all_contexts)"
-when = "config.aligner == \"bwameth\" && !(config.taps || config.illumina_5base) && config.all_contexts"
+when = "config.aligner == \"bwameth\" && !(config.taps || config.illumina_5base) && config.all_contexts && !config.methyl_kit"
 depends_on = ["samtools_faidx", "config_guard"]
 shell = """
 set -euo pipefail
 root=$PWD
 SCRATCH=$(mktemp -d "${TMPDIR:-/tmp}/methyldackel_extract_allcontexts.{sample}.XXXXXX") || exit 1
 trap 'rm -rf "$SCRATCH"' EXIT
+# Clear this sample's stale MethylDackel extract outputs in every format
+# and context (exact paths; never glob across samples).
+for ctx in CpG CHG CHH; do
+    rm -f "${OXO_CFG_OUT_DIR}/methyldackel/{sample}.markdup.sorted_${ctx}.bedGraph" "${OXO_CFG_OUT_DIR}/methyldackel/{sample}.markdup.sorted_${ctx}.methylKit"
+done
 case "{input[0]}" in /*) bam_abs="{input[0]}" ;; *) bam_abs="$root/{input[0]}" ;; esac
 case "{input[1]}" in /*) bai_abs="{input[1]}" ;; *) bai_abs="$root/{input[1]}" ;; esac
 case "{input[2]}" in /*) ref_abs="{input[2]}" ;; *) ref_abs="$root/{input[2]}" ;; esac
+if [ ! -f "$bam_abs" ]; then
+    echo "error: methyldackel_extract_allcontexts failed for sample {sample}: no input BAM" >&2
+    exit 1
+fi
+if [ ! -f "$bai_abs" ]; then
+    echo "error: methyldackel_extract_allcontexts failed for sample {sample}: no input BAI" >&2
+    exit 1
+fi
+if [ ! -f "$ref_abs" ]; then
+    echo "error: methyldackel_extract_allcontexts failed for sample {sample}: no reference FASTA" >&2
+    exit 1
+fi
 # Private per-sample scratch: never write beside the shared input BAM.
 ln -sf "$bam_abs" "$SCRATCH/{sample}.markdup.sorted.bam"
 ln -sf "$bai_abs" "$SCRATCH/{sample}.markdup.sorted.bam.bai"
-args="--CHG --CHH"
-if [ "${OXO_CFG_MERGE_CONTEXT}" = "true" ]; then args="$args --mergeContext"; fi
-if [ "${OXO_CFG_IGNORE_FLAGS}" = "true" ]; then args="$args --ignoreFlags"; fi
-if [ "${OXO_CFG_MIN_DEPTH}" -gt 0 ]; then args="$args --minDepth ${OXO_CFG_MIN_DEPTH}"; fi
-( cd "$SCRATCH" && MethylDackel extract $args "$ref_abs" "{sample}.markdup.sorted.bam" )
-mv "$SCRATCH/{sample}.markdup.sorted_CpG.bedGraph" "{output[0]}" || { echo "error: MethylDackel wrote no CpG bedGraph for sample {sample}" >&2; exit 1; }
-mv "$SCRATCH/{sample}.markdup.sorted_CHG.bedGraph" "{output[1]}" || { echo "error: MethylDackel wrote no CHG bedGraph for sample {sample}" >&2; exit 1; }
-mv "$SCRATCH/{sample}.markdup.sorted_CHH.bedGraph" "{output[2]}" || { echo "error: MethylDackel wrote no CHH bedGraph for sample {sample}" >&2; exit 1; }
+args=()
+args+=(--CHG --CHH)
+if [ "${OXO_CFG_MERGE_CONTEXT}" = "true" ]; then args+=(--mergeContext); fi
+if [ "${OXO_CFG_IGNORE_FLAGS}" = "true" ]; then args+=(--ignoreFlags); fi
+if [ "${OXO_CFG_MIN_DEPTH}" -gt 0 ]; then args+=(--minDepth "${OXO_CFG_MIN_DEPTH}"); fi
+( cd "$SCRATCH" && MethylDackel extract ${args[@]+"${args[@]}"} "$ref_abs" "{sample}.markdup.sorted.bam" )
+if [ ! -s "$SCRATCH/{sample}.markdup.sorted_CpG.bedGraph" ]; then
+    echo "error: MethylDackel wrote no CpG bedGraph for sample {sample}" >&2
+    exit 1
+fi
+mv "$SCRATCH/{sample}.markdup.sorted_CpG.bedGraph" "{output[0]}" || { echo "error: could not publish the CpG bedGraph for sample {sample}" >&2; exit 1; }
+if [ ! -s "$SCRATCH/{sample}.markdup.sorted_CHG.bedGraph" ]; then
+    echo "error: MethylDackel wrote no CHG bedGraph for sample {sample}" >&2
+    exit 1
+fi
+mv "$SCRATCH/{sample}.markdup.sorted_CHG.bedGraph" "{output[1]}" || { echo "error: could not publish the CHG bedGraph for sample {sample}" >&2; exit 1; }
+if [ ! -s "$SCRATCH/{sample}.markdup.sorted_CHH.bedGraph" ]; then
+    echo "error: MethylDackel wrote no CHH bedGraph for sample {sample}" >&2
+    exit 1
+fi
+mv "$SCRATCH/{sample}.markdup.sorted_CHH.bedGraph" "{output[2]}" || { echo "error: could not publish the CHH bedGraph for sample {sample}" >&2; exit 1; }
 """
 
 [rules.resources]
@@ -4732,15 +4839,15 @@ time_limit = "8h"
 [rules.environment]
 conda = "envs/methyldackel.lock.yml"
 
-# 8d. MethylDackel extract with --methylKit (upstream ext.args with
-#     methyl_kit). Runs in addition to 7b/7c — the tool produces only
-#     *.methylKit files when the flag is given, so the bedGraph comes from
-#     the flag-free run.
-
 [rules.envvars]
 OXO_CFG_IGNORE_FLAGS = "{config.ignore_flags}"
 OXO_CFG_MERGE_CONTEXT = "{config.merge_context}"
 OXO_CFG_MIN_DEPTH = "{config.min_depth}"
+OXO_CFG_OUT_DIR = "{config.out_dir}"
+
+# 8d. MethylDackel extract with --methylKit, CpG only (upstream ext.args
+#     with methyl_kit; the tool emits only *.methylKit files with that flag,
+#     so the bedGraph and methylKit runs are separate gated rules)
 
 [[rules]]
 name = "methyldackel_extract_methylkit"
@@ -4750,27 +4857,51 @@ input = [
     "refs/FastaRef/reference.fa",
     "refs/FastaRef/reference.fa.fai",
 ]
-output = ["{config.out_dir}/methyldackel/{sample}.markdup.sorted_CpG.methylKit"]
-description = "Produce the MethylKit table with MethylDackel extract (methyl_kit)"
-when = "config.aligner == \"bwameth\" && !(config.taps || config.illumina_5base) && config.methyl_kit"
+output = [
+    "{config.out_dir}/methyldackel/{sample}.markdup.sorted_CpG.methylKit",
+]
+description = "Produce the CpG MethylKit table with MethylDackel extract (bwameth, methyl_kit)"
+when = "config.aligner == \"bwameth\" && !(config.taps || config.illumina_5base) && config.methyl_kit && !config.all_contexts"
 depends_on = ["samtools_faidx", "config_guard"]
 shell = """
 set -euo pipefail
 root=$PWD
 SCRATCH=$(mktemp -d "${TMPDIR:-/tmp}/methyldackel_extract_methylkit.{sample}.XXXXXX") || exit 1
 trap 'rm -rf "$SCRATCH"' EXIT
+# Clear this sample's stale MethylDackel extract outputs in every format
+# and context (exact paths; never glob across samples).
+for ctx in CpG CHG CHH; do
+    rm -f "${OXO_CFG_OUT_DIR}/methyldackel/{sample}.markdup.sorted_${ctx}.bedGraph" "${OXO_CFG_OUT_DIR}/methyldackel/{sample}.markdup.sorted_${ctx}.methylKit"
+done
 case "{input[0]}" in /*) bam_abs="{input[0]}" ;; *) bam_abs="$root/{input[0]}" ;; esac
 case "{input[1]}" in /*) bai_abs="{input[1]}" ;; *) bai_abs="$root/{input[1]}" ;; esac
 case "{input[2]}" in /*) ref_abs="{input[2]}" ;; *) ref_abs="$root/{input[2]}" ;; esac
+if [ ! -f "$bam_abs" ]; then
+    echo "error: methyldackel_extract_methylkit failed for sample {sample}: no input BAM" >&2
+    exit 1
+fi
+if [ ! -f "$bai_abs" ]; then
+    echo "error: methyldackel_extract_methylkit failed for sample {sample}: no input BAI" >&2
+    exit 1
+fi
+if [ ! -f "$ref_abs" ]; then
+    echo "error: methyldackel_extract_methylkit failed for sample {sample}: no reference FASTA" >&2
+    exit 1
+fi
+# Private per-sample scratch: never write beside the shared input BAM.
 ln -sf "$bam_abs" "$SCRATCH/{sample}.markdup.sorted.bam"
 ln -sf "$bai_abs" "$SCRATCH/{sample}.markdup.sorted.bam.bai"
-args="--methylKit"
-if [ "${OXO_CFG_ALL_CONTEXTS}" = "true" ]; then args="$args --CHG --CHH"; fi
-if [ "${OXO_CFG_MERGE_CONTEXT}" = "true" ]; then args="$args --mergeContext"; fi
-if [ "${OXO_CFG_IGNORE_FLAGS}" = "true" ]; then args="$args --ignoreFlags"; fi
-if [ "${OXO_CFG_MIN_DEPTH}" -gt 0 ]; then args="$args --minDepth ${OXO_CFG_MIN_DEPTH}"; fi
-( cd "$SCRATCH" && MethylDackel extract $args "$ref_abs" "{sample}.markdup.sorted.bam" )
-mv "$SCRATCH/{sample}.markdup.sorted_CpG.methylKit" "{output[0]}" || { echo "error: MethylDackel wrote no CpG methylKit table for sample {sample}" >&2; exit 1; }
+args=()
+if [ "${OXO_CFG_MERGE_CONTEXT}" = "true" ]; then args+=(--mergeContext); fi
+if [ "${OXO_CFG_IGNORE_FLAGS}" = "true" ]; then args+=(--ignoreFlags); fi
+args+=(--methylKit)
+if [ "${OXO_CFG_MIN_DEPTH}" -gt 0 ]; then args+=(--minDepth "${OXO_CFG_MIN_DEPTH}"); fi
+( cd "$SCRATCH" && MethylDackel extract ${args[@]+"${args[@]}"} "$ref_abs" "{sample}.markdup.sorted.bam" )
+if [ ! -s "$SCRATCH/{sample}.markdup.sorted_CpG.methylKit" ]; then
+    echo "error: MethylDackel wrote no CpG methylKit table for sample {sample}" >&2
+    exit 1
+fi
+mv "$SCRATCH/{sample}.markdup.sorted_CpG.methylKit" "{output[0]}" || { echo "error: could not publish the CpG methylKit table for sample {sample}" >&2; exit 1; }
 """
 
 [rules.resources]
@@ -4781,13 +4912,99 @@ time_limit = "8h"
 [rules.environment]
 conda = "envs/methyldackel.lock.yml"
 
-# 8e. MethylDackel mbias (upstream: METHYLDACKEL_MBIAS, label process_low)
-
 [rules.envvars]
-OXO_CFG_ALL_CONTEXTS = "{config.all_contexts}"
 OXO_CFG_IGNORE_FLAGS = "{config.ignore_flags}"
 OXO_CFG_MERGE_CONTEXT = "{config.merge_context}"
 OXO_CFG_MIN_DEPTH = "{config.min_depth}"
+OXO_CFG_OUT_DIR = "{config.out_dir}"
+
+# 8d1. MethylDackel extract with --methylKit --CHG --CHH: all context
+#      methylKit tables (upstream METHYLDACKEL_EXTRACT publishes every
+#      *.methylKit file; the tool writes CpG, CHG and CHH tables)
+
+[[rules]]
+name = "methyldackel_extract_methylkit_allcontexts"
+input = [
+    "{config.out_dir}/bwameth/deduplicated/{sample}.markdup.sorted.bam",
+    "{config.out_dir}/bwameth/deduplicated/{sample}.markdup.sorted.bam.bai",
+    "refs/FastaRef/reference.fa",
+    "refs/FastaRef/reference.fa.fai",
+]
+output = [
+    "{config.out_dir}/methyldackel/{sample}.markdup.sorted_CpG.methylKit",
+    "{config.out_dir}/methyldackel/{sample}.markdup.sorted_CHG.methylKit",
+    "{config.out_dir}/methyldackel/{sample}.markdup.sorted_CHH.methylKit",
+]
+description = "Produce CpG/CHG/CHH MethylKit tables with MethylDackel extract (bwameth, methyl_kit, all_contexts)"
+when = "config.aligner == \"bwameth\" && !(config.taps || config.illumina_5base) && config.methyl_kit && config.all_contexts"
+depends_on = ["samtools_faidx", "config_guard"]
+shell = """
+set -euo pipefail
+root=$PWD
+SCRATCH=$(mktemp -d "${TMPDIR:-/tmp}/methyldackel_extract_methylkit_allcontexts.{sample}.XXXXXX") || exit 1
+trap 'rm -rf "$SCRATCH"' EXIT
+# Clear this sample's stale MethylDackel extract outputs in every format
+# and context (exact paths; never glob across samples).
+for ctx in CpG CHG CHH; do
+    rm -f "${OXO_CFG_OUT_DIR}/methyldackel/{sample}.markdup.sorted_${ctx}.bedGraph" "${OXO_CFG_OUT_DIR}/methyldackel/{sample}.markdup.sorted_${ctx}.methylKit"
+done
+case "{input[0]}" in /*) bam_abs="{input[0]}" ;; *) bam_abs="$root/{input[0]}" ;; esac
+case "{input[1]}" in /*) bai_abs="{input[1]}" ;; *) bai_abs="$root/{input[1]}" ;; esac
+case "{input[2]}" in /*) ref_abs="{input[2]}" ;; *) ref_abs="$root/{input[2]}" ;; esac
+if [ ! -f "$bam_abs" ]; then
+    echo "error: methyldackel_extract_methylkit_allcontexts failed for sample {sample}: no input BAM" >&2
+    exit 1
+fi
+if [ ! -f "$bai_abs" ]; then
+    echo "error: methyldackel_extract_methylkit_allcontexts failed for sample {sample}: no input BAI" >&2
+    exit 1
+fi
+if [ ! -f "$ref_abs" ]; then
+    echo "error: methyldackel_extract_methylkit_allcontexts failed for sample {sample}: no reference FASTA" >&2
+    exit 1
+fi
+# Private per-sample scratch: never write beside the shared input BAM.
+ln -sf "$bam_abs" "$SCRATCH/{sample}.markdup.sorted.bam"
+ln -sf "$bai_abs" "$SCRATCH/{sample}.markdup.sorted.bam.bai"
+args=()
+args+=(--CHG --CHH)
+if [ "${OXO_CFG_MERGE_CONTEXT}" = "true" ]; then args+=(--mergeContext); fi
+if [ "${OXO_CFG_IGNORE_FLAGS}" = "true" ]; then args+=(--ignoreFlags); fi
+args+=(--methylKit)
+if [ "${OXO_CFG_MIN_DEPTH}" -gt 0 ]; then args+=(--minDepth "${OXO_CFG_MIN_DEPTH}"); fi
+( cd "$SCRATCH" && MethylDackel extract ${args[@]+"${args[@]}"} "$ref_abs" "{sample}.markdup.sorted.bam" )
+if [ ! -s "$SCRATCH/{sample}.markdup.sorted_CpG.methylKit" ]; then
+    echo "error: MethylDackel wrote no CpG methylKit table for sample {sample}" >&2
+    exit 1
+fi
+mv "$SCRATCH/{sample}.markdup.sorted_CpG.methylKit" "{output[0]}" || { echo "error: could not publish the CpG methylKit table for sample {sample}" >&2; exit 1; }
+if [ ! -s "$SCRATCH/{sample}.markdup.sorted_CHG.methylKit" ]; then
+    echo "error: MethylDackel wrote no CHG methylKit table for sample {sample}" >&2
+    exit 1
+fi
+mv "$SCRATCH/{sample}.markdup.sorted_CHG.methylKit" "{output[1]}" || { echo "error: could not publish the CHG methylKit table for sample {sample}" >&2; exit 1; }
+if [ ! -s "$SCRATCH/{sample}.markdup.sorted_CHH.methylKit" ]; then
+    echo "error: MethylDackel wrote no CHH methylKit table for sample {sample}" >&2
+    exit 1
+fi
+mv "$SCRATCH/{sample}.markdup.sorted_CHH.methylKit" "{output[2]}" || { echo "error: could not publish the CHH methylKit table for sample {sample}" >&2; exit 1; }
+"""
+
+[rules.resources]
+threads = 6
+memory = "36G"
+time_limit = "8h"
+
+[rules.environment]
+conda = "envs/methyldackel.lock.yml"
+
+[rules.envvars]
+OXO_CFG_IGNORE_FLAGS = "{config.ignore_flags}"
+OXO_CFG_MERGE_CONTEXT = "{config.merge_context}"
+OXO_CFG_MIN_DEPTH = "{config.min_depth}"
+OXO_CFG_OUT_DIR = "{config.out_dir}"
+
+# 8e. MethylDackel mbias (upstream: METHYLDACKEL_MBIAS, label process_low)
 
 [[rules]]
 name = "methyldackel_mbias"
@@ -4827,17 +5044,17 @@ time_limit = "4h"
 [rules.environment]
 conda = "envs/methyldackel.lock.yml"
 
-# 8f. MethylDackel extract on the bwamem3 final BAM, CpG contexts (upstream
-#     METHYLDACKEL_EXTRACT; active when the run is not on the TAPS route).
-#     The final BAM is <sample>.markdup.sorted.bam after deduplication, or
-#     <sample>.sorted.bam with skip_deduplication/rrbs. Upstream names the
-#     call files after that BAM; the port stages a canonical
-#     <sample>.markdup.sorted.bam symlink so the call-file names stay stable
-#     across dedup modes (documented deviation).
-
 [rules.envvars]
 OXO_CFG_ALL_CONTEXTS = "{config.all_contexts}"
 OXO_CFG_IGNORE_FLAGS = "{config.ignore_flags}"
+
+# 8f. MethylDackel extract on the bwamem3 final BAM, CpG contexts
+#     (upstream METHYLDACKEL_EXTRACT; active when the run is not on the TAPS
+#     route). The final BAM is <sample>.markdup.sorted.bam after
+#     deduplication, or <sample>.sorted.bam with skip_deduplication/rrbs.
+#     Upstream names the call files after that BAM; the port stages a
+#     canonical <sample>.markdup.sorted.bam symlink so the call-file names stay
+#     stable across dedup modes (documented deviation).
 
 [[rules]]
 name = "methyldackel_extract_bwamem3"
@@ -4850,15 +5067,22 @@ input = [
     "refs/FastaRef/reference.fa.fai",
 ]
 optional = "any"
-output = ["{config.out_dir}/methyldackel/{sample}.markdup.sorted_CpG.bedGraph"]
+output = [
+    "{config.out_dir}/methyldackel/{sample}.markdup.sorted_CpG.bedGraph",
+]
 description = "Extract CpG methylation with MethylDackel extract from the bwamem3 alignments"
-when = "config.aligner == \"bwamem3\" && !(config.taps || config.illumina_5base) && !config.all_contexts"
+when = "config.aligner == \"bwamem3\" && !(config.taps || config.illumina_5base) && !config.all_contexts && !config.methyl_kit"
 depends_on = ["samtools_faidx", "config_guard"]
 shell = """
 set -euo pipefail
 root=$PWD
 SCRATCH=$(mktemp -d "${TMPDIR:-/tmp}/methyldackel_extract_bwamem3.{sample}.XXXXXX") || exit 1
 trap 'rm -rf "$SCRATCH"' EXIT
+# Clear this sample's stale MethylDackel extract outputs in every format
+# and context (exact paths; never glob across samples).
+for ctx in CpG CHG CHH; do
+    rm -f "${OXO_CFG_OUT_DIR}/methyldackel/{sample}.markdup.sorted_${ctx}.bedGraph" "${OXO_CFG_OUT_DIR}/methyldackel/{sample}.markdup.sorted_${ctx}.methylKit"
+done
 bam="{input[0]}"; bai="{input[1]}"
 if [ ! -f "$bam" ]; then
     bam="{input[2]}"; bai="{input[3]}"
@@ -4866,17 +5090,31 @@ fi
 case "$bam" in /*) bam_abs="$bam" ;; *) bam_abs="$root/$bam" ;; esac
 case "$bai" in /*) bai_abs="$bai" ;; *) bai_abs="$root/$bai" ;; esac
 case "{input[4]}" in /*) ref_abs="{input[4]}" ;; *) ref_abs="$root/{input[4]}" ;; esac
-# Private per-rule scratch with canonical staged names keeps MethylDackel
-# output names stable without sharing symlinks across concurrent rules.
+if [ ! -f "$bam_abs" ]; then
+    echo "error: methyldackel_extract_bwamem3 failed for sample {sample}: no input BAM" >&2
+    exit 1
+fi
+if [ ! -f "$bai_abs" ]; then
+    echo "error: methyldackel_extract_bwamem3 failed for sample {sample}: no input BAI" >&2
+    exit 1
+fi
+if [ ! -f "$ref_abs" ]; then
+    echo "error: methyldackel_extract_bwamem3 failed for sample {sample}: no reference FASTA" >&2
+    exit 1
+fi
+# Private per-sample scratch: never write beside the shared input BAM.
 ln -sf "$bam_abs" "$SCRATCH/{sample}.markdup.sorted.bam"
 ln -sf "$bai_abs" "$SCRATCH/{sample}.markdup.sorted.bam.bai"
-rm -f "${OXO_CFG_OUT_DIR}/methyldackel/{sample}.markdup.sorted_CHG.bedGraph" "${OXO_CFG_OUT_DIR}/methyldackel/{sample}.markdup.sorted_CHH.bedGraph"
-args=""
-if [ "${OXO_CFG_MERGE_CONTEXT}" = "true" ]; then args="$args --mergeContext"; fi
-if [ "${OXO_CFG_IGNORE_FLAGS}" = "true" ]; then args="$args --ignoreFlags"; fi
-if [ "${OXO_CFG_MIN_DEPTH}" -gt 0 ]; then args="$args --minDepth ${OXO_CFG_MIN_DEPTH}"; fi
-( cd "$SCRATCH" && MethylDackel extract $args "$ref_abs" "{sample}.markdup.sorted.bam" )
-mv "$SCRATCH/{sample}.markdup.sorted_CpG.bedGraph" "{output[0]}" || { echo "error: MethylDackel wrote no CpG bedGraph for sample {sample}" >&2; exit 1; }
+args=()
+if [ "${OXO_CFG_MERGE_CONTEXT}" = "true" ]; then args+=(--mergeContext); fi
+if [ "${OXO_CFG_IGNORE_FLAGS}" = "true" ]; then args+=(--ignoreFlags); fi
+if [ "${OXO_CFG_MIN_DEPTH}" -gt 0 ]; then args+=(--minDepth "${OXO_CFG_MIN_DEPTH}"); fi
+( cd "$SCRATCH" && MethylDackel extract ${args[@]+"${args[@]}"} "$ref_abs" "{sample}.markdup.sorted.bam" )
+if [ ! -s "$SCRATCH/{sample}.markdup.sorted_CpG.bedGraph" ]; then
+    echo "error: MethylDackel wrote no CpG bedGraph for sample {sample}" >&2
+    exit 1
+fi
+mv "$SCRATCH/{sample}.markdup.sorted_CpG.bedGraph" "{output[0]}" || { echo "error: could not publish the CpG bedGraph for sample {sample}" >&2; exit 1; }
 """
 
 [rules.resources]
@@ -4887,13 +5125,13 @@ time_limit = "8h"
 [rules.environment]
 conda = "envs/methyldackel.lock.yml"
 
-# 8g. MethylDackel extract with --CHG --CHH on the bwamem3 final BAM
-
 [rules.envvars]
 OXO_CFG_IGNORE_FLAGS = "{config.ignore_flags}"
 OXO_CFG_MERGE_CONTEXT = "{config.merge_context}"
 OXO_CFG_MIN_DEPTH = "{config.min_depth}"
 OXO_CFG_OUT_DIR = "{config.out_dir}"
+
+# 8g. MethylDackel extract with --CHG --CHH on the bwamem3 final BAM
 
 [[rules]]
 name = "methyldackel_extract_allcontexts_bwamem3"
@@ -4911,14 +5149,19 @@ output = [
     "{config.out_dir}/methyldackel/{sample}.markdup.sorted_CHG.bedGraph",
     "{config.out_dir}/methyldackel/{sample}.markdup.sorted_CHH.bedGraph",
 ]
-description = "Extract CpG/CHG/CHH methylation from the bwamem3 alignments (all_contexts)"
-when = "config.aligner == \"bwamem3\" && !(config.taps || config.illumina_5base) && config.all_contexts"
+description = "Extract CpG/CHG/CHH methylation with MethylDackel extract from the bwamem3 alignments (all_contexts)"
+when = "config.aligner == \"bwamem3\" && !(config.taps || config.illumina_5base) && config.all_contexts && !config.methyl_kit"
 depends_on = ["samtools_faidx", "config_guard"]
 shell = """
 set -euo pipefail
 root=$PWD
 SCRATCH=$(mktemp -d "${TMPDIR:-/tmp}/methyldackel_extract_allcontexts_bwamem3.{sample}.XXXXXX") || exit 1
 trap 'rm -rf "$SCRATCH"' EXIT
+# Clear this sample's stale MethylDackel extract outputs in every format
+# and context (exact paths; never glob across samples).
+for ctx in CpG CHG CHH; do
+    rm -f "${OXO_CFG_OUT_DIR}/methyldackel/{sample}.markdup.sorted_${ctx}.bedGraph" "${OXO_CFG_OUT_DIR}/methyldackel/{sample}.markdup.sorted_${ctx}.methylKit"
+done
 bam="{input[0]}"; bai="{input[1]}"
 if [ ! -f "$bam" ]; then
     bam="{input[2]}"; bai="{input[3]}"
@@ -4926,16 +5169,42 @@ fi
 case "$bam" in /*) bam_abs="$bam" ;; *) bam_abs="$root/$bam" ;; esac
 case "$bai" in /*) bai_abs="$bai" ;; *) bai_abs="$root/$bai" ;; esac
 case "{input[4]}" in /*) ref_abs="{input[4]}" ;; *) ref_abs="$root/{input[4]}" ;; esac
+if [ ! -f "$bam_abs" ]; then
+    echo "error: methyldackel_extract_allcontexts_bwamem3 failed for sample {sample}: no input BAM" >&2
+    exit 1
+fi
+if [ ! -f "$bai_abs" ]; then
+    echo "error: methyldackel_extract_allcontexts_bwamem3 failed for sample {sample}: no input BAI" >&2
+    exit 1
+fi
+if [ ! -f "$ref_abs" ]; then
+    echo "error: methyldackel_extract_allcontexts_bwamem3 failed for sample {sample}: no reference FASTA" >&2
+    exit 1
+fi
+# Private per-sample scratch: never write beside the shared input BAM.
 ln -sf "$bam_abs" "$SCRATCH/{sample}.markdup.sorted.bam"
 ln -sf "$bai_abs" "$SCRATCH/{sample}.markdup.sorted.bam.bai"
-args="--CHG --CHH"
-if [ "${OXO_CFG_MERGE_CONTEXT}" = "true" ]; then args="$args --mergeContext"; fi
-if [ "${OXO_CFG_IGNORE_FLAGS}" = "true" ]; then args="$args --ignoreFlags"; fi
-if [ "${OXO_CFG_MIN_DEPTH}" -gt 0 ]; then args="$args --minDepth ${OXO_CFG_MIN_DEPTH}"; fi
-( cd "$SCRATCH" && MethylDackel extract $args "$ref_abs" "{sample}.markdup.sorted.bam" )
-mv "$SCRATCH/{sample}.markdup.sorted_CpG.bedGraph" "{output[0]}" || { echo "error: MethylDackel wrote no CpG bedGraph for sample {sample}" >&2; exit 1; }
-mv "$SCRATCH/{sample}.markdup.sorted_CHG.bedGraph" "{output[1]}" || { echo "error: MethylDackel wrote no CHG bedGraph for sample {sample}" >&2; exit 1; }
-mv "$SCRATCH/{sample}.markdup.sorted_CHH.bedGraph" "{output[2]}" || { echo "error: MethylDackel wrote no CHH bedGraph for sample {sample}" >&2; exit 1; }
+args=()
+args+=(--CHG --CHH)
+if [ "${OXO_CFG_MERGE_CONTEXT}" = "true" ]; then args+=(--mergeContext); fi
+if [ "${OXO_CFG_IGNORE_FLAGS}" = "true" ]; then args+=(--ignoreFlags); fi
+if [ "${OXO_CFG_MIN_DEPTH}" -gt 0 ]; then args+=(--minDepth "${OXO_CFG_MIN_DEPTH}"); fi
+( cd "$SCRATCH" && MethylDackel extract ${args[@]+"${args[@]}"} "$ref_abs" "{sample}.markdup.sorted.bam" )
+if [ ! -s "$SCRATCH/{sample}.markdup.sorted_CpG.bedGraph" ]; then
+    echo "error: MethylDackel wrote no CpG bedGraph for sample {sample}" >&2
+    exit 1
+fi
+mv "$SCRATCH/{sample}.markdup.sorted_CpG.bedGraph" "{output[0]}" || { echo "error: could not publish the CpG bedGraph for sample {sample}" >&2; exit 1; }
+if [ ! -s "$SCRATCH/{sample}.markdup.sorted_CHG.bedGraph" ]; then
+    echo "error: MethylDackel wrote no CHG bedGraph for sample {sample}" >&2
+    exit 1
+fi
+mv "$SCRATCH/{sample}.markdup.sorted_CHG.bedGraph" "{output[1]}" || { echo "error: could not publish the CHG bedGraph for sample {sample}" >&2; exit 1; }
+if [ ! -s "$SCRATCH/{sample}.markdup.sorted_CHH.bedGraph" ]; then
+    echo "error: MethylDackel wrote no CHH bedGraph for sample {sample}" >&2
+    exit 1
+fi
+mv "$SCRATCH/{sample}.markdup.sorted_CHH.bedGraph" "{output[2]}" || { echo "error: could not publish the CHH bedGraph for sample {sample}" >&2; exit 1; }
 """
 
 [rules.resources]
@@ -4946,12 +5215,13 @@ time_limit = "8h"
 [rules.environment]
 conda = "envs/methyldackel.lock.yml"
 
-# 8h. MethylDackel methylKit table on the bwamem3 final BAM
-
 [rules.envvars]
 OXO_CFG_IGNORE_FLAGS = "{config.ignore_flags}"
 OXO_CFG_MERGE_CONTEXT = "{config.merge_context}"
 OXO_CFG_MIN_DEPTH = "{config.min_depth}"
+OXO_CFG_OUT_DIR = "{config.out_dir}"
+
+# 8h. MethylDackel methylKit table (CpG) on the bwamem3 final BAM
 
 [[rules]]
 name = "methyldackel_extract_methylkit_bwamem3"
@@ -4964,15 +5234,22 @@ input = [
     "refs/FastaRef/reference.fa.fai",
 ]
 optional = "any"
-output = ["{config.out_dir}/methyldackel/{sample}.markdup.sorted_CpG.methylKit"]
-description = "Produce the MethylKit table from the bwamem3 alignments"
-when = "config.aligner == \"bwamem3\" && !(config.taps || config.illumina_5base) && config.methyl_kit"
+output = [
+    "{config.out_dir}/methyldackel/{sample}.markdup.sorted_CpG.methylKit",
+]
+description = "Produce the CpG MethylKit table with MethylDackel extract (bwamem3, methyl_kit)"
+when = "config.aligner == \"bwamem3\" && !(config.taps || config.illumina_5base) && config.methyl_kit && !config.all_contexts"
 depends_on = ["samtools_faidx", "config_guard"]
 shell = """
 set -euo pipefail
 root=$PWD
 SCRATCH=$(mktemp -d "${TMPDIR:-/tmp}/methyldackel_extract_methylkit_bwamem3.{sample}.XXXXXX") || exit 1
 trap 'rm -rf "$SCRATCH"' EXIT
+# Clear this sample's stale MethylDackel extract outputs in every format
+# and context (exact paths; never glob across samples).
+for ctx in CpG CHG CHH; do
+    rm -f "${OXO_CFG_OUT_DIR}/methyldackel/{sample}.markdup.sorted_${ctx}.bedGraph" "${OXO_CFG_OUT_DIR}/methyldackel/{sample}.markdup.sorted_${ctx}.methylKit"
+done
 bam="{input[0]}"; bai="{input[1]}"
 if [ ! -f "$bam" ]; then
     bam="{input[2]}"; bai="{input[3]}"
@@ -4980,15 +5257,32 @@ fi
 case "$bam" in /*) bam_abs="$bam" ;; *) bam_abs="$root/$bam" ;; esac
 case "$bai" in /*) bai_abs="$bai" ;; *) bai_abs="$root/$bai" ;; esac
 case "{input[4]}" in /*) ref_abs="{input[4]}" ;; *) ref_abs="$root/{input[4]}" ;; esac
+if [ ! -f "$bam_abs" ]; then
+    echo "error: methyldackel_extract_methylkit_bwamem3 failed for sample {sample}: no input BAM" >&2
+    exit 1
+fi
+if [ ! -f "$bai_abs" ]; then
+    echo "error: methyldackel_extract_methylkit_bwamem3 failed for sample {sample}: no input BAI" >&2
+    exit 1
+fi
+if [ ! -f "$ref_abs" ]; then
+    echo "error: methyldackel_extract_methylkit_bwamem3 failed for sample {sample}: no reference FASTA" >&2
+    exit 1
+fi
+# Private per-sample scratch: never write beside the shared input BAM.
 ln -sf "$bam_abs" "$SCRATCH/{sample}.markdup.sorted.bam"
 ln -sf "$bai_abs" "$SCRATCH/{sample}.markdup.sorted.bam.bai"
-args="--methylKit"
-if [ "${OXO_CFG_ALL_CONTEXTS}" = "true" ]; then args="$args --CHG --CHH"; fi
-if [ "${OXO_CFG_MERGE_CONTEXT}" = "true" ]; then args="$args --mergeContext"; fi
-if [ "${OXO_CFG_IGNORE_FLAGS}" = "true" ]; then args="$args --ignoreFlags"; fi
-if [ "${OXO_CFG_MIN_DEPTH}" -gt 0 ]; then args="$args --minDepth ${OXO_CFG_MIN_DEPTH}"; fi
-( cd "$SCRATCH" && MethylDackel extract $args "$ref_abs" "{sample}.markdup.sorted.bam" )
-mv "$SCRATCH/{sample}.markdup.sorted_CpG.methylKit" "{output[0]}" || { echo "error: MethylDackel wrote no CpG methylKit table for sample {sample}" >&2; exit 1; }
+args=()
+if [ "${OXO_CFG_MERGE_CONTEXT}" = "true" ]; then args+=(--mergeContext); fi
+if [ "${OXO_CFG_IGNORE_FLAGS}" = "true" ]; then args+=(--ignoreFlags); fi
+args+=(--methylKit)
+if [ "${OXO_CFG_MIN_DEPTH}" -gt 0 ]; then args+=(--minDepth "${OXO_CFG_MIN_DEPTH}"); fi
+( cd "$SCRATCH" && MethylDackel extract ${args[@]+"${args[@]}"} "$ref_abs" "{sample}.markdup.sorted.bam" )
+if [ ! -s "$SCRATCH/{sample}.markdup.sorted_CpG.methylKit" ]; then
+    echo "error: MethylDackel wrote no CpG methylKit table for sample {sample}" >&2
+    exit 1
+fi
+mv "$SCRATCH/{sample}.markdup.sorted_CpG.methylKit" "{output[0]}" || { echo "error: could not publish the CpG methylKit table for sample {sample}" >&2; exit 1; }
 """
 
 [rules.resources]
@@ -4999,13 +5293,105 @@ time_limit = "8h"
 [rules.environment]
 conda = "envs/methyldackel.lock.yml"
 
-# 8i. MethylDackel mbias on the bwamem3 final BAM
-
 [rules.envvars]
-OXO_CFG_ALL_CONTEXTS = "{config.all_contexts}"
 OXO_CFG_IGNORE_FLAGS = "{config.ignore_flags}"
 OXO_CFG_MERGE_CONTEXT = "{config.merge_context}"
 OXO_CFG_MIN_DEPTH = "{config.min_depth}"
+OXO_CFG_OUT_DIR = "{config.out_dir}"
+
+# 8h1. MethylDackel methylKit tables (CpG/CHG/CHH) on the bwamem3
+#      final BAM
+
+[[rules]]
+name = "methyldackel_extract_methylkit_allcontexts_bwamem3"
+input = [
+    "{config.out_dir}/bwamem3/deduplicated/{sample}.markdup.sorted.bam",
+    "{config.out_dir}/bwamem3/deduplicated/{sample}.markdup.sorted.bam.bai",
+    "{config.out_dir}/bwamem3/alignments/{sample}.sorted.bam",
+    "{config.out_dir}/bwamem3/alignments/{sample}.sorted.bam.bai",
+    "refs/FastaRef/reference.fa",
+    "refs/FastaRef/reference.fa.fai",
+]
+optional = "any"
+output = [
+    "{config.out_dir}/methyldackel/{sample}.markdup.sorted_CpG.methylKit",
+    "{config.out_dir}/methyldackel/{sample}.markdup.sorted_CHG.methylKit",
+    "{config.out_dir}/methyldackel/{sample}.markdup.sorted_CHH.methylKit",
+]
+description = "Produce CpG/CHG/CHH MethylKit tables with MethylDackel extract (bwamem3, methyl_kit, all_contexts)"
+when = "config.aligner == \"bwamem3\" && !(config.taps || config.illumina_5base) && config.methyl_kit && config.all_contexts"
+depends_on = ["samtools_faidx", "config_guard"]
+shell = """
+set -euo pipefail
+root=$PWD
+SCRATCH=$(mktemp -d "${TMPDIR:-/tmp}/methyldackel_extract_methylkit_allcontexts_bwamem3.{sample}.XXXXXX") || exit 1
+trap 'rm -rf "$SCRATCH"' EXIT
+# Clear this sample's stale MethylDackel extract outputs in every format
+# and context (exact paths; never glob across samples).
+for ctx in CpG CHG CHH; do
+    rm -f "${OXO_CFG_OUT_DIR}/methyldackel/{sample}.markdup.sorted_${ctx}.bedGraph" "${OXO_CFG_OUT_DIR}/methyldackel/{sample}.markdup.sorted_${ctx}.methylKit"
+done
+bam="{input[0]}"; bai="{input[1]}"
+if [ ! -f "$bam" ]; then
+    bam="{input[2]}"; bai="{input[3]}"
+fi
+case "$bam" in /*) bam_abs="$bam" ;; *) bam_abs="$root/$bam" ;; esac
+case "$bai" in /*) bai_abs="$bai" ;; *) bai_abs="$root/$bai" ;; esac
+case "{input[4]}" in /*) ref_abs="{input[4]}" ;; *) ref_abs="$root/{input[4]}" ;; esac
+if [ ! -f "$bam_abs" ]; then
+    echo "error: methyldackel_extract_methylkit_allcontexts_bwamem3 failed for sample {sample}: no input BAM" >&2
+    exit 1
+fi
+if [ ! -f "$bai_abs" ]; then
+    echo "error: methyldackel_extract_methylkit_allcontexts_bwamem3 failed for sample {sample}: no input BAI" >&2
+    exit 1
+fi
+if [ ! -f "$ref_abs" ]; then
+    echo "error: methyldackel_extract_methylkit_allcontexts_bwamem3 failed for sample {sample}: no reference FASTA" >&2
+    exit 1
+fi
+# Private per-sample scratch: never write beside the shared input BAM.
+ln -sf "$bam_abs" "$SCRATCH/{sample}.markdup.sorted.bam"
+ln -sf "$bai_abs" "$SCRATCH/{sample}.markdup.sorted.bam.bai"
+args=()
+args+=(--CHG --CHH)
+if [ "${OXO_CFG_MERGE_CONTEXT}" = "true" ]; then args+=(--mergeContext); fi
+if [ "${OXO_CFG_IGNORE_FLAGS}" = "true" ]; then args+=(--ignoreFlags); fi
+args+=(--methylKit)
+if [ "${OXO_CFG_MIN_DEPTH}" -gt 0 ]; then args+=(--minDepth "${OXO_CFG_MIN_DEPTH}"); fi
+( cd "$SCRATCH" && MethylDackel extract ${args[@]+"${args[@]}"} "$ref_abs" "{sample}.markdup.sorted.bam" )
+if [ ! -s "$SCRATCH/{sample}.markdup.sorted_CpG.methylKit" ]; then
+    echo "error: MethylDackel wrote no CpG methylKit table for sample {sample}" >&2
+    exit 1
+fi
+mv "$SCRATCH/{sample}.markdup.sorted_CpG.methylKit" "{output[0]}" || { echo "error: could not publish the CpG methylKit table for sample {sample}" >&2; exit 1; }
+if [ ! -s "$SCRATCH/{sample}.markdup.sorted_CHG.methylKit" ]; then
+    echo "error: MethylDackel wrote no CHG methylKit table for sample {sample}" >&2
+    exit 1
+fi
+mv "$SCRATCH/{sample}.markdup.sorted_CHG.methylKit" "{output[1]}" || { echo "error: could not publish the CHG methylKit table for sample {sample}" >&2; exit 1; }
+if [ ! -s "$SCRATCH/{sample}.markdup.sorted_CHH.methylKit" ]; then
+    echo "error: MethylDackel wrote no CHH methylKit table for sample {sample}" >&2
+    exit 1
+fi
+mv "$SCRATCH/{sample}.markdup.sorted_CHH.methylKit" "{output[2]}" || { echo "error: could not publish the CHH methylKit table for sample {sample}" >&2; exit 1; }
+"""
+
+[rules.resources]
+threads = 6
+memory = "36G"
+time_limit = "8h"
+
+[rules.environment]
+conda = "envs/methyldackel.lock.yml"
+
+[rules.envvars]
+OXO_CFG_IGNORE_FLAGS = "{config.ignore_flags}"
+OXO_CFG_MERGE_CONTEXT = "{config.merge_context}"
+OXO_CFG_MIN_DEPTH = "{config.min_depth}"
+OXO_CFG_OUT_DIR = "{config.out_dir}"
+
+# 8i. MethylDackel mbias on the bwamem3 final BAM
 
 [[rules]]
 name = "methyldackel_mbias_bwamem3"
@@ -5052,6 +5438,10 @@ time_limit = "4h"
 [rules.environment]
 conda = "envs/methyldackel.lock.yml"
 
+[rules.envvars]
+OXO_CFG_ALL_CONTEXTS = "{config.all_contexts}"
+OXO_CFG_IGNORE_FLAGS = "{config.ignore_flags}"
+
 # ---------------------------------------------------------------------------
 # 9. TAPS conversion (upstream: BAM_TAPS_CONVERSION — rastair 0.8, or
 #    rastair 2.2.0 with taps_caller = "rastair2"). Active on the rastair
@@ -5063,10 +5453,6 @@ conda = "envs/methyldackel.lock.yml"
 # ---------------------------------------------------------------------------
 # 9a. rastair 0.8 mbias (upstream: RASTAIR_MBIAS, label process_medium;
 #     bwameth branch with TAPS/5-Base data)
-
-[rules.envvars]
-OXO_CFG_ALL_CONTEXTS = "{config.all_contexts}"
-OXO_CFG_IGNORE_FLAGS = "{config.ignore_flags}"
 
 [[rules]]
 name = "rastair_mbias_bwameth"
@@ -7684,6 +8070,7 @@ output = [
     "{config.out_dir}/controls/alignments/{sample}.controls_align_report.txt",
     "{config.out_dir}/controls/methylation_calls/{sample}.controls.CX_report.txt.gz",
     "{config.out_dir}/controls/methylation_calls/{sample}.controls.cytosine_context_summary.txt",
+    "{config.out_dir}/controls/methylation_calls/{sample}.controls_splitting_report.txt",
 ]
 description = "Align the spike-in control reads with Bismark and call every context (--CX)"
 when = "config.control_fasta != \"\" && (config.aligner == \"bismark\" || config.aligner == \"bismark_hisat\") && !config.nomeseq && !(config.aligner == \"bismark\" && (config.taps || config.illumina_5base))"
@@ -7694,6 +8081,9 @@ root=$PWD
 SCRATCH=$(mktemp -d "${TMPDIR:-/tmp}/control_bismark_calls.{sample}.XXXXXX")
 trap 'rm -rf "$SCRATCH"' EXIT
 mkdir -p "$SCRATCH"
+out_dir="${OXO_CFG_OUT_DIR}/controls"
+# Clear this sample's stale control outputs before the rerun.
+rm -f "$out_dir/alignments/{sample}.controls_align_report.txt" "$out_dir/methylation_calls/{sample}.controls.CX_report.txt.gz" "$out_dir/methylation_calls/{sample}.controls.cytosine_context_summary.txt" "$out_dir/methylation_calls/{sample}.controls_splitting_report.txt"
 # ---------------------------------------------------------------- reads
 se=true
 if [ -f "{input[1]}" ] || [ -f "{input[4]}" ] || [ -f "{input[6]}" ]; then se=false; fi
@@ -7716,43 +8106,53 @@ else
 fi
 case "$r1" in /*) ;; *) r1="$root/$r1" ;; esac
 if [ -n "$r2" ]; then case "$r2" in /*) ;; *) r2="$root/$r2" ;; esac; fi
+if [ ! -f "$r1" ]; then
+    echo "error: the control alignment has no input reads" >&2
+    exit 1
+fi
+if [ "$se" != true ] && [ ! -f "$r2" ]; then
+    echo "error: the control alignment has no input R2 reads" >&2
+    exit 1
+fi
 # ---------------------------------------------------------------- args
 # The controls are small jobs: no combined index, no hisat2 splice sites, no
 # --unmapped/--local (upstream's controls branch), but the library presets
 # and the control_reads --upto slice still apply. --minins/--maxins are
 # paired-end only (upstream gates them on !meta.single_end).
-args="--bowtie2"
-non_directional=false
+align_args=(--bowtie2)
 if [ "${OXO_CFG_SINGLE_CELL}" = "true" ] || [ "${OXO_CFG_NON_DIRECTIONAL}" = "true" ] || [ "${OXO_CFG_ZYMO}" = "true" ]; then
-    non_directional=true
-    args="$args --non_directional"
+    align_args+=(--non_directional)
 fi
-[ "${OXO_CFG_PBAT}" = "true" ] && args="$args --pbat"
-[ "${OXO_CFG_RELAX_MISMATCHES}" = "true" ] && args="$args --score_min L,0,-${OXO_CFG_NUM_MISMATCHES}"
+if [ "${OXO_CFG_PBAT}" = "true" ]; then align_args+=(--pbat); fi
+if [ "${OXO_CFG_RELAX_MISMATCHES}" = "true" ]; then align_args+=(--score_min "L,0,-${OXO_CFG_NUM_MISMATCHES}"); fi
 if [ "$se" != true ]; then
-    [ -n "${OXO_CFG_MININS}" ] && args="$args --minins ${OXO_CFG_MININS}"
+    if [ -n "${OXO_CFG_MININS}" ]; then align_args+=(--minins "${OXO_CFG_MININS}"); fi
     if [ -n "${OXO_CFG_MAXINS}" ]; then
-        args="$args --maxins ${OXO_CFG_MAXINS}"
+        align_args+=(--maxins "${OXO_CFG_MAXINS}")
     elif [ "${OXO_CFG_EM_SEQ}" = "true" ]; then
-        args="$args --maxins 1000"
+        align_args+=(--maxins 1000)
     fi
 fi
-[ "${OXO_CFG_CONTROL_READS}" != "0" ] && args="$args --upto ${OXO_CFG_CONTROL_READS}"
+if [ "${OXO_CFG_CONTROL_READS}" != "0" ]; then align_args+=(--upto "${OXO_CFG_CONTROL_READS}"); fi
 ( cd "$SCRATCH" && if [ "$se" = true ]; then
-    bismark "$r1" --genome "$root/refs/ControlBismarkIndex" --bam --prefix {sample}.controls $args
+    bismark "$r1" --genome "$root/refs/ControlBismarkIndex" --bam --prefix "{sample}.controls" ${align_args[@]+"${align_args[@]}"}
 else
-    bismark -1 "$r1" -2 "$r2" --genome "$root/refs/ControlBismarkIndex" --bam --prefix {sample}.controls $args
+    bismark -1 "$r1" -2 "$r2" --genome "$root/refs/ControlBismarkIndex" --bam --prefix "{sample}.controls" ${align_args[@]+"${align_args[@]}"}
 fi )
 if [ "$se" = true ]; then
     report=$(find "$SCRATCH" -maxdepth 1 -name '*_SE_report.txt' -print -quit)
 else
     report=$(find "$SCRATCH" -maxdepth 1 -name '*_PE_report.txt' -print -quit)
 fi
-if [ -z "$report" ]; then
+if [ -z "$report" ] || [ ! -s "$report" ]; then
     echo "error: the control alignment wrote no Bismark report" >&2
     exit 1
 fi
 bam=$(find "$SCRATCH" -maxdepth 1 -name '*.bam' -print -quit)
+if [ -z "$bam" ] || [ ! -f "$bam" ]; then
+    echo "error: the control alignment wrote no BAM" >&2
+    exit 1
+fi
 bam_name=$(basename "$bam")
 # ------------------------------------------------- controlReadsWarning
 awk -F '\t' -v control_reads="${OXO_CFG_CONTROL_READS}" '
@@ -7769,61 +8169,91 @@ awk -F '\t' -v control_reads="${OXO_CFG_CONTROL_READS}" '
     }
 ' "$report"
 # ------------------------------------------------- extract and call
-ignore=""
-if [ "$se" != true ] && [ "${OXO_CFG_NO_OVERLAP}" = "true" ]; then
-    ignore="$ignore --no_overlap"
-fi
+# Upstream BISMARK_METHYLATIONEXTRACTOR shared ext.args
+# (conf/modules/bismark_methylationextractor.config), plus meta.controls --CX.
+# Order mirrors the upstream config list; SE omits the paired-end overlap and
+# R2 ignore options exactly like the meta.single_end gating there.
+ext_args=()
+if [ "${OXO_CFG_COMPREHENSIVE}" = "true" ]; then ext_args+=(--comprehensive); fi
+if [ -n "${OXO_CFG_METH_CUTOFF}" ]; then ext_args+=(--cutoff "${OXO_CFG_METH_CUTOFF}"); fi
+if [ "${OXO_CFG_NOMESEQ}" = "true" ]; then ext_args+=(--CX); fi
+if [ "${OXO_CFG_IGNORE_R1}" -gt 0 ]; then ext_args+=(--ignore "${OXO_CFG_IGNORE_R1}"); fi
+if [ "${OXO_CFG_IGNORE_3PRIME_R1}" -gt 0 ]; then ext_args+=(--ignore_3prime "${OXO_CFG_IGNORE_3PRIME_R1}"); fi
 if [ "$se" != true ]; then
+    if [ "${OXO_CFG_NO_OVERLAP}" = "true" ]; then
+        ext_args+=(--no_overlap)
+    else
+        ext_args+=(--include_overlap)
+    fi
     presets=false
     if [ "${OXO_CFG_SKIP_TRIMMING_PRESETS}" != "true" ] && { [ "${OXO_CFG_PBAT}" = "true" ] || [ "${OXO_CFG_SINGLE_CELL}" = "true" ] || [ "${OXO_CFG_ZYMO}" = "true" ] || [ "${OXO_CFG_EM_SEQ}" = "true" ] || [ "${OXO_CFG_ACCEL}" = "true" ]; }; then
         presets=true
     fi
     r2_5p=false; r2_3p=false
     if [ "${OXO_CFG_SKIP_TRIMMING}" != "true" ]; then
-        { [ "${OXO_CFG_CLIP_R2}" -gt 0 ] || [ "$presets" = true ] || [ "${OXO_CFG_RRBS}" = "true" ]; } && r2_5p=true
-        { [ "${OXO_CFG_THREE_PRIME_CLIP_R2}" -gt 0 ] || [ "$presets" = true ] || [ "${OXO_CFG_RRBS}" = "true" ]; } && r2_3p=true
+        if [ "${OXO_CFG_CLIP_R2}" -gt 0 ] || [ "$presets" = true ] || [ "${OXO_CFG_RRBS}" = "true" ]; then r2_5p=true; fi
+        if [ "${OXO_CFG_THREE_PRIME_CLIP_R2}" -gt 0 ] || [ "$presets" = true ] || [ "${OXO_CFG_RRBS}" = "true" ]; then r2_3p=true; fi
     fi
     ignore_r2="${OXO_CFG_IGNORE_R2}"
-    [ -z "$ignore_r2" ] && { if [ "$r2_5p" = true ]; then ignore_r2=0; else ignore_r2=2; fi; }
+    if [ -z "$ignore_r2" ]; then
+        if [ "$r2_5p" = true ]; then ignore_r2=0; else ignore_r2=2; fi
+    fi
     ignore_3prime_r2="${OXO_CFG_IGNORE_3PRIME_R2}"
-    [ -z "$ignore_3prime_r2" ] && { if [ "$r2_3p" = true ]; then ignore_3prime_r2=0; else ignore_3prime_r2=2; fi; }
-    [ "$ignore_r2" -gt 0 ] && ignore="$ignore --ignore_r2 $ignore_r2"
-    [ "$ignore_3prime_r2" -gt 0 ] && ignore="$ignore --ignore_3prime_r2 $ignore_3prime_r2"
+    if [ -z "$ignore_3prime_r2" ]; then
+        if [ "$r2_3p" = true ]; then ignore_3prime_r2=0; else ignore_3prime_r2=2; fi
+    fi
+    if [ "$ignore_r2" -gt 0 ]; then ext_args+=(--ignore_r2 "$ignore_r2"); fi
+    if [ "$ignore_3prime_r2" -gt 0 ]; then ext_args+=(--ignore_3prime_r2 "$ignore_3prime_r2"); fi
 fi
-se_flag=""
-[ "$se" = true ] && se_flag="-s"
-( cd "$SCRATCH" && bismark_methylation_extractor \
-    --CX \
-    --bedGraph \
-    --counts \
-    --gzip \
-    $se_flag \
-    $ignore \
-    "$bam_name" )
+# Spike-in controls: every context, for their CHG and CHH methylation
+ext_args+=(--CX)
+seq_flag="-p"
+if [ "$se" = true ]; then seq_flag="-s"; fi
+if ! ( cd "$SCRATCH" && bismark_methylation_extractor "$bam_name" --bedGraph --counts --gzip --report "$seq_flag" ${ext_args[@]+"${ext_args[@]}"} ); then
+    echo "error: the control methylation extractor failed for sample {sample}" >&2
+    exit 1
+fi
 prefix={sample}.controls
 cov=$(find "$SCRATCH" -maxdepth 1 -name '*.bismark.cov.gz' -print -quit)
-if [ -z "$cov" ]; then
+if [ -z "$cov" ] || [ ! -s "$cov" ]; then
     echo "error: the control methylation extractor wrote no coverage file" >&2
     exit 1
 fi
 # GNU mv errors when source and destination are the same file (the extractor
 # may already use the canonical controls name); skip the redundant rename.
 if [ "$cov" != "$SCRATCH/$prefix.bismark.cov.gz" ]; then
-    mv "$cov" "$SCRATCH/$prefix.bismark.cov.gz"
+    mv "$cov" "$SCRATCH/$prefix.bismark.cov.gz" || { echo "error: could not stage the control coverage file for sample {sample}" >&2; exit 1; }
+fi
+splitting=$(find "$SCRATCH" -maxdepth 1 -name '*_splitting_report.txt' -print -quit)
+if [ -z "$splitting" ] || [ ! -s "$splitting" ]; then
+    echo "error: the control methylation extractor wrote no splitting report for sample {sample}" >&2
+    exit 1
 fi
 # coverage2cytosine without a Bismark index uses the staged FASTA folder
 mkdir -p "$SCRATCH/tmp"
 ln -sf "$root/refs/ControlBismarkIndex/control.fa" "$SCRATCH/tmp/reference.fa"
-( cd "$SCRATCH" && coverage2cytosine \
+if ! ( cd "$SCRATCH" && coverage2cytosine \
     "$prefix.bismark.cov.gz" \
     --genome tmp \
     --output "$prefix" \
     --gzip \
-    --CX )
-mkdir -p "${OXO_CFG_OUT_DIR}"/controls/alignments "${OXO_CFG_OUT_DIR}"/controls/methylation_calls
-mv "$report" "{output[0]}"
-mv "$SCRATCH/$prefix.CX_report.txt.gz" "{output[1]}"
-mv "$SCRATCH/$prefix.cytosine_context_summary.txt" "{output[2]}"
+    --CX ); then
+    echo "error: coverage2cytosine failed for control sample {sample}" >&2
+    exit 1
+fi
+if [ ! -s "$SCRATCH/$prefix.CX_report.txt.gz" ]; then
+    echo "error: the control coverage2cytosine wrote no CX report for sample {sample}" >&2
+    exit 1
+fi
+if [ ! -s "$SCRATCH/$prefix.cytosine_context_summary.txt" ]; then
+    echo "error: the control coverage2cytosine wrote no cytosine context summary for sample {sample}" >&2
+    exit 1
+fi
+mkdir -p "$out_dir/alignments" "$out_dir/methylation_calls"
+mv "$report" "{output[0]}" || { echo "error: could not publish the control alignment report for sample {sample}" >&2; exit 1; }
+mv "$SCRATCH/$prefix.CX_report.txt.gz" "{output[1]}" || { echo "error: could not publish the control CX report for sample {sample}" >&2; exit 1; }
+mv "$SCRATCH/$prefix.cytosine_context_summary.txt" "{output[2]}" || { echo "error: could not publish the control context summary for sample {sample}" >&2; exit 1; }
+mv "$splitting" "{output[3]}" || { echo "error: could not publish the control splitting report for sample {sample}" >&2; exit 1; }
 """
 
 [rules.resources]
@@ -7844,10 +8274,15 @@ conda = "envs/bismark.lock.yml"
 [rules.envvars]
 OXO_CFG_ACCEL = "{config.accel}"
 OXO_CFG_CLIP_R2 = "{config.clip_r2}"
+OXO_CFG_COMPREHENSIVE = "{config.comprehensive}"
 OXO_CFG_CONTROL_READS = "{config.control_reads}"
 OXO_CFG_EM_SEQ = "{config.em_seq}"
+OXO_CFG_IGNORE_3PRIME_R1 = "{config.ignore_3prime_r1}"
 OXO_CFG_IGNORE_3PRIME_R2 = "{config.ignore_3prime_r2}"
+OXO_CFG_IGNORE_R1 = "{config.ignore_r1}"
 OXO_CFG_IGNORE_R2 = "{config.ignore_r2}"
+OXO_CFG_METH_CUTOFF = "{config.meth_cutoff}"
+OXO_CFG_NOMESEQ = "{config.nomeseq}"
 OXO_CFG_MAXINS = "{config.maxins}"
 OXO_CFG_MININS = "{config.minins}"
 OXO_CFG_NO_OVERLAP = "{config.no_overlap}"
@@ -10130,6 +10565,7 @@ expand_inputs = [
     { pattern = "{config.out_dir}/trimgalore/logs/{sample}.fastq.gz_trimming_report.json", variables = { sample = "config.samples_list" } },
     { pattern = "{config.out_dir}/bwameth/alignments/samtools_stats/{sample}.flagstat", variables = { sample = "config.samples_list" } },
     { pattern = "{config.out_dir}/bwameth/alignments/samtools_stats/{sample}.stats", variables = { sample = "config.samples_list" } },
+    { pattern = "{config.out_dir}/bwameth/alignments/samtools_stats/{sample}.idxstats", variables = { sample = "config.samples_list" } },
     { pattern = "{config.out_dir}/pipeline_info/nf_core_methylseq_software_mqc_versions.yml", variables = {} },
 ]
 output = [
@@ -10184,6 +10620,7 @@ sample_rel=(
     "trimgalore/logs/${s}.fastq.gz_trimming_report.json"
     "bwameth/alignments/samtools_stats/${s}.flagstat"
     "bwameth/alignments/samtools_stats/${s}.stats"
+    "bwameth/alignments/samtools_stats/${s}.idxstats"
 )
     for rel in "${sample_rel[@]}"; do
         stage_file "$out_dir_abs/$rel" || exit 1

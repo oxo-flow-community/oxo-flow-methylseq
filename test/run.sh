@@ -1795,15 +1795,16 @@ STUB
 make_stub "$SB/stubs/bismark_methylation_extractor" <<'STUB'
 #!/usr/bin/env bash
 printf 'extractor %s\n' "$*" >> "$STUB_LOG"
-for last; do :; done
-[ -f "$last" ] || { echo "missing BAM argument: $last" >&2; exit 1; }
-: > S3.controls.bismark.cov.gz
+bam=$1
+[ -f "$bam" ] || { echo "missing BAM argument: $bam" >&2; exit 1; }
+printf 'CG\n' | gzip > S3.controls.bismark.cov.gz
+printf 'splitting report\n' > S3.controls.bismark_bt2_splitting_report.txt
 STUB
 make_stub "$SB/stubs/coverage2cytosine" <<'STUB'
 #!/usr/bin/env bash
 printf 'cov2cyt %s\n' "$*" >> "$STUB_LOG"
-: > S3.controls.CX_report.txt.gz
-: > S3.controls.cytosine_context_summary.txt
+printf 'CX\n' | gzip > S3.controls.CX_report.txt.gz
+printf 'summary\n' > S3.controls.cytosine_context_summary.txt
 STUB
 ( cd "$SB" && PATH="$SB/stubs:$PATH" STUB_LOG="$SB/calls.log" bash "$TMPDIR_TEST/reg-l15-control.sh" ) \
     > "$TMPDIR_TEST/reg-l15-control.log" 2>&1 \
@@ -1833,15 +1834,16 @@ STUB
 make_stub "$SB/stubs/bismark_methylation_extractor" <<'STUB'
 #!/usr/bin/env bash
 printf 'extractor %s\n' "$*" >> "$STUB_LOG"
-for last; do :; done
-[ -f "$last" ] || { echo "missing BAM argument: $last" >&2; exit 1; }
-: > S1.controls.bismark.cov.gz
+bam=$1
+[ -f "$bam" ] || { echo "missing BAM argument: $bam" >&2; exit 1; }
+printf 'CG\n' | gzip > S1.controls.bismark.cov.gz
+printf 'splitting report\n' > S1.controls.bismark_bt2_pe_splitting_report.txt
 STUB
 make_stub "$SB/stubs/coverage2cytosine" <<'STUB'
 #!/usr/bin/env bash
 printf 'cov2cyt %s\n' "$*" >> "$STUB_LOG"
-: > S1.controls.CX_report.txt.gz
-: > S1.controls.cytosine_context_summary.txt
+printf 'CX\n' | gzip > S1.controls.CX_report.txt.gz
+printf 'summary\n' > S1.controls.cytosine_context_summary.txt
 STUB
 ( cd "$SB" && PATH="$SB/stubs:$PATH" STUB_LOG="$SB/calls.log" bash "$TMPDIR_TEST/reg-control-pe.sh" ) \
     > "$TMPDIR_TEST/reg-control-pe.log" 2>&1 \
@@ -1880,8 +1882,12 @@ make_se_variant .phase3-audit-se.oxoflow aligner=bismark
 make_se_variant .phase3-audit-se-comp.oxoflow comprehensive=true
 make_variant .phase3-audit-md-bwameth.oxoflow aligner=bwameth all_contexts=false methyl_kit=true
 make_variant .phase3-audit-md-bwameth-all.oxoflow aligner=bwameth all_contexts=true
+make_variant .phase3-audit-md-bwameth-bedgraph.oxoflow aligner=bwameth
+make_variant .phase3-audit-md-bwameth-mk-all.oxoflow aligner=bwameth all_contexts=true methyl_kit=true
 make_variant .phase3-audit-md-bwamem3.oxoflow aligner=bwamem3 all_contexts=false methyl_kit=true
 make_variant .phase3-audit-md-bwamem3-all.oxoflow aligner=bwamem3 all_contexts=true
+make_variant .phase3-audit-md-bwamem3-bedgraph.oxoflow aligner=bwamem3
+make_variant .phase3-audit-md-bwamem3-mk-all.oxoflow aligner=bwamem3 all_contexts=true methyl_kit=true
 make_variant .phase3-audit-target-bismark.oxoflow run_targeted_sequencing=true \
     target_regions_file=test/fixtures/refs/targets.bed collecthsmetrics=true
 make_variant .phase3-audit-target-bwameth.oxoflow aligner=bwameth all_contexts=true \
@@ -1894,8 +1900,9 @@ for variant in bismark bwameth bwamem bwamem3 bwamem3-picard umi-bwameth targete
     "$OXO" debug ".phase3-w40-$variant.oxoflow" > "$TMPDIR_TEST/w40-$variant.debug" 2>&1 \
         || fail "debug failed for the W40 $variant branch variant"
 done
-for variant in comp se se-comp md-bwameth md-bwameth-all md-bwamem3 md-bwamem3-all \
-               target-bismark target-bwameth target-bwamem3; do
+for variant in comp se se-comp md-bwameth md-bwameth-all md-bwameth-bedgraph \
+               md-bwameth-mk-all md-bwamem3 md-bwamem3-all md-bwamem3-bedgraph \
+               md-bwamem3-mk-all target-bismark target-bwameth target-bwamem3; do
     "$OXO" debug ".phase3-audit-$variant.oxoflow" > "$TMPDIR_TEST/check-audit-$variant.debug" 2>&1 \
         || fail "debug failed for the audit $variant branch variant"
 done
@@ -1925,8 +1932,10 @@ SAMPLE = {
     "bismark_methylationextractor", "bismark_methylationextractor_comprehensive",
     "bismark_methylationextractor_se", "bismark_methylationextractor_se_comprehensive",
     "methyldackel_extract", "methyldackel_extract_allcontexts", "methyldackel_extract_methylkit",
+    "methyldackel_extract_methylkit_allcontexts",
     "methyldackel_mbias", "methyldackel_extract_bwamem3",
     "methyldackel_extract_allcontexts_bwamem3", "methyldackel_extract_methylkit_bwamem3",
+    "methyldackel_extract_methylkit_allcontexts_bwamem3",
     "methyldackel_mbias_bwamem3",
     "riker_multi", "riker_multi_se", "methurator_gtestimator", "methurator_plot",
     "control_bismark_calls", "methylation_summary", "methylsieve_collate",
@@ -2140,5 +2149,8 @@ echo "==> audit 2026-12-30: branch-coverage tests for preseq/multiqc/config flag
 
 echo "==> audit 2026-12-31: P1/P2 scientific audit fixes"
 . test/audit_2026_12_31_p1.sh
+
+echo "==> audit 2026-12-31 P2 (deferred findings): samtools routing, MethylDackel contexts, control extractor opts"
+. test/audit_2026_12_31_p2.sh
 
 echo "PASS"

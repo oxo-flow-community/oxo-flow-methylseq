@@ -329,10 +329,10 @@ Representative deliverables under `out_dir` (default `results/`):
 | Bismark alignment / dedup | `results/bismark/alignments/<sample>_1_val_1_bismark_bt2_pe.bam` + `alignments/logs/*_PE_report.txt`; `results/bismark/deduplicated/*.deduplicated.bam` + `deduplicated/logs/*.deduplication_report.txt`; SE names use `_trimmed_bismark_bt2` |
 | Bismark methylation calls | `results/bismark/methylation_calls/methylation_calls/{CpG,CHG,CHH}_{OT,OB,CTOT,CTOB}_*.txt.gz` (split default); `comprehensive = true` writes `*_context_*.txt.gz`; `bedGraph/*.bedGraph.gz`, `methylation_coverage/*.bismark.cov.gz`, `mbias/*.M-bias.txt`, `splitting_report/*.txt` |
 | Bismark reports / MultiQC | `results/bismark/reports/<sample>_*_report.html`; `results/bismark/summary/bismark_summary_report.{html,txt}`; `results/multiqc/bismark/multiqc_report.html` + `multiqc_data/`; `results/pipeline_info/nf_core_methylseq_software_mqc_versions.yml` |
-| bwameth / BWA-MEM / bwa-mem3 | `results/<aligner>/alignments/<sample>*.bam`; dedup under `results/<aligner>/deduplicated/` (`picard_metrics/*.metrics.txt`; bwa-mem3 `dupblaster/` + `mako` / Picard metrics); `alignments/samtools_stats/{flagstat,stats,idxstats}`; MultiQC under `results/multiqc/<aligner>/` |
-| MethylDackel (bwameth / bwa-mem3 non-TAPS) | `results/methyldackel/<sample>.markdup.sorted_CpG.bedGraph` (+ `_CHG`/`_CHH` with `all_contexts`, `*.methylKit`, `mbias/<sample>.mbias.txt`) |
+| bwameth / BWA-MEM / bwa-mem3 | `results/<aligner>/alignments/<sample>*.bam`; dedup under `results/<aligner>/deduplicated/` (`picard_metrics/*.metrics.txt`; bwa-mem3 `dupblaster/` + `mako` / Picard metrics); `alignments/samtools_stats/{flagstat,stats,idxstats}` (flagstat/stats on the pre-dedup sorted alignment for non-UMI bwameth/bwamem, `samtools stats --reference <fasta>`; idxstats on bwamem's pre-dedup alignment and on the final UMI-deduplicated BAM for bwameth/bwamem; final BAM for bwamem3); MultiQC under `results/multiqc/<aligner>/` |
+| MethylDackel (bwameth / bwa-mem3 non-TAPS) | `results/methyldackel/<sample>.markdup.sorted_CpG.bedGraph` (+ `_CHG`/`_CHH` with `all_contexts`), `mbias/<sample>.mbias.txt`; with `methyl_kit` instead `_CpG.methylKit` (+ `_CHG`/`_CHH` with `all_contexts`); `--mergeContext`, `--ignoreFlags`, `--minDepth` apply to both |
 | TAPS / 5-Base calls | rastair 0.8: `results/rastair/call/<sample>.rastair_call.txt`, `mbias/`, `mbiasparser/`, `methylkit/`; rastair 2: `results/rastair2/call/<sample>.{vcf.gz,bed.gz}` + tabix, `mbias/<sample>.{mbias.html,cutoffs.txt}`, `bcftools_stats/`, `summary/<sample>/`; Bismark 5-Base/TAPS uses the Bismark call/report paths |
-| Optional QC | `results/<aligner>/qualimap/bamqc/<sample>/`; `results/<aligner>/preseq/<sample>.lc_extrap.txt` (+ `log/`); `results/riker/<sample>.*.txt`; `results/methurator/summaries/<sample>.yml` + `plots/<sample>/`; `results/methylsieve/<sample>/` and `regions/<sample>/`; `results/methylation_summary/<sample>/`; `results/controls/alignments/` and `methylation_calls/` |
+| Optional QC | `results/<aligner>/qualimap/bamqc/<sample>/`; `results/<aligner>/preseq/<sample>.lc_extrap.txt` (+ `log/`); `results/riker/<sample>.*.txt`; `results/methurator/summaries/<sample>.yml` + `plots/<sample>/`; `results/methylsieve/<sample>/` and `regions/<sample>/`; `results/methylation_summary/<sample>/`; `results/controls/alignments/` and `results/controls/methylation_calls/` |
 | Targeted / panels | `results/targeted/widened_targets.bed` + `target_issues.txt`; filtered `*.targeted.bedGraph` beside calls and `*.targeted.cov` under methylation coverage; `results/enrichment_metrics/<sample>.CollectHsMetrics.coverage_metrics`; panels under `results/targeted/panels/{widened,bedgraph,coverage,enrichment_metrics,methylation_summary}/...` plus `panels.tsv` and `multiqc_config_target_panels.yml` |
 | UMI / unmapped / extras | `results/umi/<sample>.checked`; `results/fgumi/` intermediates; `results/<aligner>/deduplicated/fgumi_metrics/*.metrics.txt`; `results/bismark/alignments/unmapped/<sample>/`; `results/bismark/coverage2cytosine/` (when `cytosine_report`/`nomeseq`) |
 
@@ -424,7 +424,7 @@ values. Scope notes:
 | `merge_context` | false | bool; MethylDackel `--mergeContext` |
 | `min_depth` | 0 | int; MethylDackel `--minDepth` (0 = tool default) |
 | `ignore_flags` | false | bool; MethylDackel `--ignoreFlags` |
-| `methyl_kit` | false | bool; also emit MethylDackel `*.methylKit` output |
+| `methyl_kit` | false | bool; emit MethylDackel `*.methylKit` tables instead of bedGraph (`all_contexts` adds the CHG and CHH tables) |
 
 ### Library presets, trimming, skipping and MultiQC
 
@@ -648,13 +648,13 @@ covers the gated/optional branches that were absent from the earlier tests:
 | DUPBLASTER | `dupblaster` | dupblaster 0.3.1 | default bwa-mem3 dedup: `--single-end-strategy strand-aware/picard-exact`, sequencing-duplicate detection off unless `dupblaster_sequencing_duplicates`, level-1 compression, `--tmp-dir <mktemp dir>` |
 | MAKO | `mako` | fg-mako 0.1.8 | coordinate sort + BAI of the dupblaster-marked BAM (`--write-index --max-memory 256M --tmp-dir <mktemp dir>`) |
 | SAMTOOLS_INDEX_ALIGNMENTS | `samtools_index_alignment` | samtools 1.25 | index of the sorted alignment BAM (bwameth/bwamem) |
-| SAMTOOLS_FLAGSTAT | `samtools_flagstat` | samtools 1.25 | identical command; 4 CPUs (5.0.0 resource change) |
-| SAMTOOLS_STATS | `samtools_stats` | samtools 1.25 | identical command |
-| SAMTOOLS_IDXSTATS | `samtools_idxstats` | samtools 1.25 | bwamem branch; `--threads cpus-1` as upstream |
+| SAMTOOLS_FLAGSTAT | `samtools_flagstat` | samtools 1.25 | identical command on the pre-deduplication sorted alignment BAM for bwameth/bwamem (or the final UMI-deduplicated BAM on the UMI route); 4 CPUs (5.0.0 resource change) |
+| SAMTOOLS_STATS | `samtools_stats` | samtools 1.25 | identical command with `--reference <fasta>` as upstream, on the pre-deduplication sorted alignment BAM for bwameth/bwamem (or the final UMI-deduplicated BAM on the UMI route) |
+| SAMTOOLS_IDXSTATS | `samtools_idxstats` | samtools 1.25 | bwamem (pre-dedup sorted alignment BAM) and UMI bwameth/bwamem (final fgumi-deduplicated BAM); `--threads cpus-1` as upstream; non-UMI bwameth has no idxstats upstream and none is planned |
 | PICARD_MARKDUPLICATES | `picard_markduplicates` / `picard_markduplicates_bwamem` | picard 3.5.0 | identical args; metrics file is now `*.markdup.sorted.metrics.txt` (5.0.0 naming; was `*.MarkDuplicates.metrics.txt`); -Xmx = 0.8 x memory; per-sample `--TMP_DIR <mktemp dir>` |
 | PICARD_ADDORREPLACEREADGROUPS | `picard_addorreplacereadgroups` | picard 3.5.0 | identical args; upstream does not publish this BAM — the port declares it so the DAG can consume it |
 | SAMTOOLS_INDEX_DEDUPLICATED | `samtools_index_deduplicated` / `samtools_index_deduplicated_bwamem` | samtools 1.25 | index of the deduplicated BAM |
-| METHYLDACKEL_EXTRACT | `methyldackel_extract` (+ `_allcontexts`, `_methylkit`) | methyldackel 0.6.1 | same flags (CHG/CHH, mergeContext, ignoreFlags, minDepth, methylKit); the methylKit table and the all-contexts bedGraphs are separate gated rules |
+| METHYLDACKEL_EXTRACT | `methyldackel_extract` / `methyldackel_extract_allcontexts` / `methyldackel_extract_methylkit` / `methyldackel_extract_methylkit_allcontexts` / `methyldackel_extract_bwamem3` / `methyldackel_extract_allcontexts_bwamem3` / `methyldackel_extract_methylkit_bwamem3` / `methyldackel_extract_methylkit_allcontexts_bwamem3` | methyldackel 0.6.1 | same flags and order (CHG/CHH, mergeContext, ignoreFlags, methylKit, minDepth); `--methylKit` suppresses bedGraph output, so the bedGraph rules are gated on `!methyl_kit` and the methylKit rules on `methyl_kit`, each split into CpG and all-contexts (`_CpG`, `_CHG`, `_CHH`) gated rules; stale outputs in every context/format are cleared before each run |
 | METHYLDACKEL_MBIAS | `methyldackel_mbias` | methyldackel 0.6.1 | identical command |
 | RASTAIR_MBIAS | `rastair_mbias_bwameth` / `rastair_mbias_bwamem` / `rastair_mbias_bwamem3` | rastair 0.8.2 | active with taps/illumina_5base on bwameth/bwamem3 and always on bwamem; skipped when `trim_OT`/`trim_OB` are given |
 | RASTAIR_MBIASPARSER | `rastair_mbiasparser` | rastair 0.8.2, r-base 4.4.0 | plot_mbias.R + parse_mbias.R |
@@ -678,7 +678,7 @@ covers the gated/optional branches that were absent from the earlier tests:
 | METHYLSIEVE_REGIONS + SELECT_REGION_PAIRS | `methylsieve_regions` | methylsieve 0.3.0, samtools 1.25 | one run per panel BED and control contig: `samtools view -F 0xD04 -M -L <bed>` names, `samtools view -P -L <bed> -F 0xD00 -N names` collated; zero templates warns and skips; no `--control-contig` for regions |
 | METHYLSIEVE_SUMMARY | folded into `methylsieve` / `methylsieve_regions` | gawk 5.3.1, gzip 1.15 | vendored `methylsieve_summary.sh` (`-r region -k panel\|control`) writes the conversion table and CpG M-bias line graph per run |
 | METHYLATION_SUMMARY | `methylation_summary` / `targeted_panels_methylation_summary` | gawk 5.3.1, gzip 1.15 | vendored `methylation_summary.sh` with `-f bedgraph\|rastair\|rastair2`, `-n bismark\|methyldackel\|rastair[2]`, `-c control_contigs`, `-l panel -H` for panels; outputs `*_generalstats/_beta_hist/_contigs/_controls_generalstats_mqc.tsv` |
-| FASTQ_CONTROLS_BISMARK | `control_bismark_genomepreparation` + `control_bismark_calls` | bismark 3.6.0 | one control index, then per sample Bismark `--upto control_reads`, `--CX` extraction and `coverage2cytosine --CX`; `*.controls.CX_report.txt.gz` + alignment report feed the summary; low-read warning |
+| FASTQ_CONTROLS_BISMARK | `control_bismark_genomepreparation` + `control_bismark_calls` | bismark 3.6.0 | one control index, then per sample Bismark `--upto control_reads`, and the shared `BISMARK_METHYLATIONEXTRACTOR` module options (`--bedGraph --counts --gzip --report -s\|-p` plus `--comprehensive`, `--cutoff`, `--ignore`, `--ignore_3prime`, PE `--no_overlap`/`--include_overlap`, `--ignore_r2` and the 3' R2 ignore with the same auto defaults, and `--CX` for `meta.controls`), then `coverage2cytosine --CX`; `*.controls.CX_report.txt.gz` + `*.controls.cytosine_context_summary.txt` (and the published canonical `*.controls_splitting_report.txt`) + alignment report; the CX report and alignment report feed the summary; low-read warning |
 | CONTROL CONTIG CHECK | `control_contigs_check` | coreutils 9.5 | fails before work when a name is absent from a generated FASTA index; upstream warns when no index exists |
 | FGUMI_EXTRACT / FGUMI_FASTQ | `fgumi_extract` / `fgumi_fastq` / `fgumi_fastq_se` | fgumi 0.9.0, gzip 1.14 | read structures or read-name UMIs, UMI-stripped FASTQs fed to Trim Galore; `--annotate-read-names` for Bismark |
 | FGUMI_ZIPPER / SORT / DEDUP | `fgumi_zipper` / `fgumi_sort_template` / `fgumi_dedup` / `fgumi_sort_coordinate` | fgumi 0.9.0 | zipper copies UMIs onto bwameth/bwamem alignments, template sort, `dedup --strategy --include-unmapped --include-non-pf-reads`, coordinate sort + index |
@@ -732,8 +732,14 @@ limitation — never a silent claim of parity.
    pre-dedup bytes under the deduplicated name (upstream passes the
    alignment BAM directly).
 10. **MethylDackel `--methylKit`** — the tool emits only `*.methylKit` files
-    with that flag, so `methyldackel_extract_methylkit` is a separate gated
-    rule in addition to the bedGraph run.
+    with that flag, so upstream's single `METHYLDACKEL_EXTRACT` is split into
+    gated bedGraph (on `!methyl_kit`) and methylKit (on `methyl_kit`) rules,
+    each further split into CpG and all-contexts rules because oxo-flow
+    declares every output. Output names and flag order follow upstream; the
+    all-contexts methylKit tables are `_CpG`, `_CHG` and `_CHH`.
+    With `--methylKit` the bedGraph outputs are not produced, so the
+    `methylation_summary` bedGraph reader has no MethylDackel calls in that
+    mode (as upstream).
 11. **MultiQC per aligner** — one `multiqc` rule per aligner branch;
     conditional extras (QualiMap dirs, preseq logs, HsMetrics/Picard
     metrics) are staged in-shell when they exist.
@@ -814,8 +820,13 @@ limitation — never a silent claim of parity.
 32. **Spike-in control implementation** — `control_bismark_genomepreparation`
     + `control_bismark_calls` consolidate upstream's control subworkflow so
     intermediate BAM/coverage stay out of the published tree;
-    `control_contigs` is checked against the FASTA index whenever one is
-    built (upstream otherwise warns).
+    `control_bismark_calls` runs the shared `BISMARK_METHYLATIONEXTRACTOR`
+    flags (`--comprehensive`, `--cutoff`, `--ignore`, `--ignore_3prime`,
+    paired-end overlap and R2 ignore options, `--report`, `--CX`) and
+    publishes the extractor splitting report under the canonical
+    `{sample}.controls_splitting_report.txt` name (upstream
+    `controls.*_splitting_report.txt`); `control_contigs` is checked against
+    the FASTA index whenever one is built (upstream otherwise warns).
 33. **methylsieve file layout** — metrics are published under
     `results/methylsieve/<sample>/` and
     `results/methylsieve/regions/<sample>/`; the masked BAM is discarded;
