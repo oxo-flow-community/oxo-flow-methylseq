@@ -342,8 +342,8 @@ STUB
 
 echo "==> executed optional-any branches: samtools_stats, samtools_flagstat_bwamem3, samtools_stats_bwamem3"
 run_samtools_metric_rule samtools_stats "aligner=bwameth" \
-    "results/bwameth/deduplicated/S1.markdup.sorted.bam" \
-    "results/bwameth/alignments/samtools_stats/S1.stats" 0
+    "results/bwameth/alignments/S1.sorted.bam" \
+    "results/bwameth/alignments/samtools_stats/S1.stats" 1
 run_samtools_metric_rule samtools_flagstat_bwamem3 "aligner=bwamem3" \
     "results/bwamem3/deduplicated/S1.markdup.sorted.bam" \
     "results/bwamem3/alignments/samtools_stats/S1.flagstat" 0
@@ -351,7 +351,7 @@ run_samtools_metric_rule samtools_stats_bwamem3 "aligner=bwamem3" \
     "results/bwamem3/deduplicated/S1.markdup.sorted.bam" \
     "results/bwamem3/alignments/samtools_stats/S1.stats" 1
 
-echo "==> executed optional-any branch: samtools_idxstats (bwamem candidates, rerun, failure)"
+echo "==> executed optional-any branch: samtools_idxstats (bwamem pre-dedup/fallback candidates, rerun, failure)"
 make_variant .phase3-audit-opt-idx.oxoflow aligner=bwamem
 expanded_instance samtools_idxstats samtools_idxstats_cohort_S1 \
     .phase3-audit-opt-idx.oxoflow "$TMPDIR_TEST/opt-idx.sh"
@@ -385,22 +385,22 @@ awk -F '\t' '$1 == "chr1" && $2 == 1000 && $3 == 10 && $4 == 1 { ok = 1 } END { 
 awk -F '\t' '$1 == "*" && $2 == 0 && $3 == 0 && $4 == 1 { ok = 1 } END { exit ok ? 0 : 1 }' \
     "$IDX_OUT" || fail "samtools_idxstats dropped the unplaced * row"
 [ ! -e "$SB/S1.idxstats" ] || fail "samtools_idxstats left its cwd output behind"
-grep -q '^samtools idxstats --threads 0 results/bwamem/deduplicated/S1.markdup.sorted.bam$' \
-    "$SB/calls.log" || fail "samtools_idxstats did not select the deduplicated bwamem BAM with --threads 0"
+grep -q '^samtools idxstats --threads 0 results/bwamem/alignments/S1.sorted.bam$' \
+    "$SB/calls.log" || fail "samtools_idxstats did not select the pre-deduplication bwamem alignment BAM with --threads 0"
 ( cd "$SB" && PATH="$SB/stubs:$PATH" STUB_LOG="$SB/calls.log" STUB_TAG=2000 \
     bash "$TMPDIR_TEST/opt-idx.sh" ) > "$TMPDIR_TEST/opt-idx-rerun.log" 2>&1 \
     || { cat "$TMPDIR_TEST/opt-idx-rerun.log" >&2; fail "samtools_idxstats rerun failed"; }
 awk -F '\t' '$1 == "chr1" && $2 == 2000 && $3 == 10 && $4 == 1 { ok = 1 } END { exit ok ? 0 : 1 }' \
     "$IDX_OUT" || fail "samtools_idxstats rerun did not replace the stale published rows"
-rm -f "$SB/results/bwamem/deduplicated/S1.markdup.sorted.bam" "$IDX_OUT"
+rm -f "$SB/results/bwamem/alignments/S1.sorted.bam" "$IDX_OUT"
 : > "$SB/calls.log"
 ( cd "$SB" && PATH="$SB/stubs:$PATH" STUB_LOG="$SB/calls.log" \
     bash "$TMPDIR_TEST/opt-idx.sh" ) > "$TMPDIR_TEST/opt-idx-fallback.log" 2>&1 \
-    || { cat "$TMPDIR_TEST/opt-idx-fallback.log" >&2; fail "samtools_idxstats alignment-BAM fallback failed"; }
-grep -q '^samtools idxstats --threads 0 results/bwamem/alignments/S1.sorted.bam$' \
-    "$SB/calls.log" || fail "samtools_idxstats did not fall back to the alignments BAM"
-[ -s "$IDX_OUT" ] || fail "samtools_idxstats did not publish the alignment-BAM idxstats"
-rm -f "$SB/results/bwamem/alignments/S1.sorted.bam" "$IDX_OUT"
+    || { cat "$TMPDIR_TEST/opt-idx-fallback.log" >&2; fail "samtools_idxstats deduplicated-BAM fallback failed"; }
+grep -q '^samtools idxstats --threads 0 results/bwamem/deduplicated/S1.markdup.sorted.bam$' \
+    "$SB/calls.log" || fail "samtools_idxstats did not fall back to the deduplicated BAM (UMI route)"
+[ -s "$IDX_OUT" ] || fail "samtools_idxstats did not publish the deduplicated-BAM idxstats"
+rm -f "$SB/results/bwamem/deduplicated/S1.markdup.sorted.bam" "$IDX_OUT"
 if ( cd "$SB" && PATH="$SB/stubs:$PATH" STUB_LOG="$SB/calls.log" \
     bash "$TMPDIR_TEST/opt-idx.sh" ) > "$TMPDIR_TEST/opt-idx-missing.log" 2>&1; then
     fail "samtools_idxstats accepted a missing BAM"
@@ -408,7 +408,7 @@ fi
 grep -q 'samtools idxstats failed for sample S1' "$TMPDIR_TEST/opt-idx-missing.log" \
     || fail "samtools_idxstats missing-input error lacks detail"
 [ ! -e "$IDX_OUT" ] || fail "samtools_idxstats published output for a missing BAM"
-printf 'DEDUP-BAM\n' > "$SB/results/bwamem/deduplicated/S1.markdup.sorted.bam"
+printf 'ALIGN-BAM\n' > "$SB/results/bwamem/alignments/S1.sorted.bam"
 printf 'stale cwd\n' > "$SB/S1.idxstats"
 if ( cd "$SB" && PATH="$SB/stubs:$PATH" STUB_LOG="$SB/calls.log" STUB_FAIL=1 \
     bash "$TMPDIR_TEST/opt-idx.sh" ) > "$TMPDIR_TEST/opt-idx-fail.log" 2>&1; then

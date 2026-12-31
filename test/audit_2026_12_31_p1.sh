@@ -35,7 +35,7 @@ echo "==> audit 2026-12-31 P1-1: bwameth + illumina_5base routes to rastair, not
 make_variant .phase3-p1-bwameth-5base.oxoflow aligner=bwameth illumina_5base=true
 "$OXO" dry-run .phase3-p1-bwameth-5base.oxoflow --samples first:1 \
     > "$TMPDIR_TEST/p1-bwameth-5base.plan" 2>&1
-for r in methyldackel_extract methyldackel_extract_allcontexts methyldackel_extract_methylkit methyldackel_mbias; do
+for r in methyldackel_extract methyldackel_extract_allcontexts methyldackel_extract_methylkit methyldackel_extract_methylkit_allcontexts methyldackel_mbias; do
     p1_assert_off "$TMPDIR_TEST/p1-bwameth-5base.plan" "$r" \
         "aligner=bwameth illumina_5base=true still plans $r"
 done
@@ -48,7 +48,7 @@ make_variant .phase3-p1-bwameth-5base-all.oxoflow aligner=bwameth illumina_5base
     all_contexts=true methyl_kit=true
 "$OXO" dry-run .phase3-p1-bwameth-5base-all.oxoflow --samples first:1 \
     > "$TMPDIR_TEST/p1-bwameth-5base-all.plan" 2>&1
-for r in methyldackel_extract methyldackel_extract_allcontexts methyldackel_extract_methylkit methyldackel_mbias; do
+for r in methyldackel_extract methyldackel_extract_allcontexts methyldackel_extract_methylkit methyldackel_extract_methylkit_allcontexts methyldackel_mbias; do
     p1_assert_off "$TMPDIR_TEST/p1-bwameth-5base-all.plan" "$r" \
         "aligner=bwameth illumina_5base=true all_contexts/methyl_kit still plans $r"
 done
@@ -72,7 +72,7 @@ text = open(src, encoding="utf-8").read()
 old = 'when = "config.aligner == \\"bwameth\\" && !(config.taps || config.illumina_5base)'
 new = 'when = "config.aligner == \\"bwameth\\" && !config.taps'
 count = text.count(old)
-assert count == 4, f"expected 4 bwameth MethylDackel whens, found {count}"
+assert count == 5, f"expected 5 bwameth MethylDackel whens, found {count}"
 open(dst, "w", encoding="utf-8").write(text.replace(old, new))
 PY
 "$OXO" dry-run .phase3-p1-mut-bwameth5.oxoflow --samples first:1 \
@@ -553,7 +553,8 @@ for block in parts[1:]:
         rules[name.group(1)] = block
 
 for name in ("methyldackel_extract", "methyldackel_extract_allcontexts",
-             "methyldackel_extract_methylkit", "methyldackel_mbias"):
+             "methyldackel_extract_methylkit",
+             "methyldackel_extract_methylkit_allcontexts", "methyldackel_mbias"):
     when = re.search(r'^when = "(.*)"$', rules[name], re.M).group(1)
     assert '!(config.taps || config.illumina_5base)' in when, f"{name}: 5-base not excluded"
     assert 'config.aligner == \\"bwameth\\"' in when, f"{name}: not gated on bwameth"

@@ -2039,9 +2039,9 @@ grep -q 'methylation_summary.sh failed' "$TMPDIR_TEST/a7-r2sum-fail.log" \
 # MethyDackel private scratch: no shared cwd symlinks, no write beside the
 # input BAM, concurrent samples safe, stale CHG/CHH cleared on CpG-only runs.
 expanded_instance methyldackel_extract methyldackel_extract_cohort_S1 \
-    .phase3-audit-md-bwameth.oxoflow "$TMPDIR_TEST/a7-md-s1.sh"
+    .phase3-audit-md-bwameth-bedgraph.oxoflow "$TMPDIR_TEST/a7-md-s1.sh"
 expanded_instance methyldackel_extract methyldackel_extract_cohort_S2 \
-    .phase3-audit-md-bwameth.oxoflow "$TMPDIR_TEST/a7-md-s2.sh"
+    .phase3-audit-md-bwameth-bedgraph.oxoflow "$TMPDIR_TEST/a7-md-s2.sh"
 SB="$TMPDIR_TEST/a7-md-sb"
 mkdir -p "$SB/results/bwameth/deduplicated" "$SB/results/methyldackel" \
     "$SB/refs/FastaRef" "$SB/tmp" "$SB/stubs"
@@ -2099,7 +2099,7 @@ grep -q 'METHYL_OK=S1' "$SB/s1.log" && grep -q 'METHYL_OK=S2' "$SB/s2.log" \
 
 # MethyDackel bwamem3 branch: canonical staged symlink lives in scratch, not cwd
 expanded_instance methyldackel_extract_bwamem3 methyldackel_extract_bwamem3_cohort_S1 \
-    .phase3-audit-md-bwamem3.oxoflow "$TMPDIR_TEST/a7-md3.sh"
+    .phase3-audit-md-bwamem3-bedgraph.oxoflow "$TMPDIR_TEST/a7-md3.sh"
 SB="$TMPDIR_TEST/a7-md3-sb"
 mkdir -p "$SB/results/bwamem3/deduplicated" "$SB/results/methyldackel" \
     "$SB/refs/FastaRef" "$SB/tmp" "$SB/stubs"
