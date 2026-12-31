@@ -273,7 +273,7 @@ oxo-flow run main.oxoflow -j 8 --arg unmapped=true
 
 `target_panels_manifest` is a TSV with a `panel<TAB>bed` header (a
 `panel,bed` CSV header is also accepted); panel names are unique and use
-only `[A-Za-z0-9._-]`, and every BED must exist and be non-empty (validated
+only `[A-Za-z0-9_-]`, and every BED must exist and be non-empty (validated
 by `config_guard`). `target_regions_file` and `target_panels_manifest` are
 mutually exclusive. `run_methylsieve = true` applies only to the rastair
 (TAPS/5-Base) route.
@@ -462,7 +462,7 @@ values. Scope notes:
 | `run_targeted_sequencing` | false | bool; run targeted filtering (single BED or panel manifest), optional HsMetrics/summary |
 | `bamqc_regions_file` | (empty) | path; GFF/BED regions for QualiMap `--gff`; requires `run_qualimap` |
 | `target_regions_file` | (empty) | path; single-panel target BED; mutually exclusive with `target_panels_manifest` |
-| `target_panels_manifest` | (empty) | path; TSV with `panel<TAB>bed` header (or `panel,bed`), unique panel names `[A-Za-z0-9._-]`, existing non-empty BEDs; mutually exclusive with `target_regions_file` |
+| `target_panels_manifest` | (empty) | path; TSV with `panel<TAB>bed` header (or `panel,bed`), unique panel names `[A-Za-z0-9_-]`, existing non-empty BEDs; mutually exclusive with `target_regions_file` |
 | `collecthsmetrics` | false | bool; run Picard CollectHsMetrics (single panel or per manifest panel) |
 | `run_riker` | false | bool; run riker alignment/insert-size/WGS/GC-bias (and hybcap when targets exist) metrics |
 | `run_methurator` | false | bool; run methurator saturation estimate and plot |
@@ -633,6 +633,7 @@ covers the gated/optional branches that were absent from the earlier tests:
 | BWAMEM3 downstream | `methyldackel_*_bwamem3`, `rastair_*_bwamem3`, `rastair2_*_bwamem3`, `samtools_*_bwamem3`, `qualimap_bamqc_bwamem3`, `preseq_lcextrap_bwamem3` | as their upstream tools | final BAM is the deduplicated `*.markdup.sorted.bam` or, with `skip_deduplication`/`rrbs`, `*.sorted.bam`; MethylDackel files use canonical `*.markdup.sorted_*` names in both modes (deviation) |
 | BISMARK_DEDUPLICATE | `bismark_deduplicate` / `bismark_deduplicate_se` | bismark 3.6.0 | identical command plus `--parallel min(cpus, 8)` (5.0.0 BGZF decode/encode threads); `-s`/`-p`; skipped with `skip_deduplication`/`rrbs` like upstream (the alignment BAM is staged canonically instead; see deviation 9 and the `bismark_stage_skipdedup` rules) |
 | SAMTOOLS_SORT | `samtools_sort` | samtools 1.25, htslib 1.25 | upstream prefix `${sample}.deduplicated.sorted`; takes the SE deduplicated BAM when the sample is single-end |
+| SAMTOOLS_SORT_PRESEQ | `samtools_sort_preseq` | samtools 1.25, htslib 1.25 | sorts the raw pre-deduplication Bismark alignment BAM (upstream prefix `${sample}.preseq.sorted`) for preseq; skipped with `skip_deduplication` or `rrbs` without UMI, where preseq uses the final sorted alignment BAM |
 | SAMTOOLS_INDEX | `samtools_index` | samtools 1.25 | identical command |
 | BISMARK_METHYLATIONEXTRACTOR | `bismark_methylationextractor` / `_se` (+ `_comprehensive` variants) | bismark 3.6.0 | identical 5.0.0 command on the deduplicated BAM; no `--multicore`/`--buffer_size`; split `CpG_OT`/`CpG_OB`/... calls by default, merged `*_context_*` files with `comprehensive = true`; R2 ignore auto (0 when Trim Galore handles the end, else 2); `--CX` for `nomeseq`; single-end uses `-s` and drops the R2 flags |
 | BISMARK_COVERAGE2CYTOSINE | `bismark_coverage2cytosine` / `_nomeseq` | bismark 3.6.0 | off by default; `cytosine_report` writes `{sample}.CpG_report.txt.gz` + `{sample}.cytosine_context_summary.txt` (Bismark 3.6.0 has no CpG `.cov.gz`); `nomeseq` writes the `NOMe.CpG`/`NOMe.GpC` report + cov files and the summary; takes the SE coverage file when the sample is single-end |
@@ -664,7 +665,7 @@ covers the gated/optional branches that were absent from the earlier tests:
 | RASTAIR2_SUMMARY | `rastair2_summary` | gawk 5.3.1, gzip 1.15 | upstream `methylation_summary.sh -f rastair2 -n rastair2`; General Statistics, CpG distribution and per-contig MultiQC custom content |
 | RASTAIR_METHYLKIT | `rastair_methylkit` | rastair 0.8.2 | `rastair_call_to_methylkit.sh \| gzip` |
 | QUALIMAP_BAMQC | `qualimap_bamqc` / `qualimap_bamqc_alt` | qualimap 2.3 | `-p non-strand-specific`, `--gff` with `bamqc_regions_file`, per-sample `_JAVA_OPTIONS` tmpdir, `--java-mem-size` = 0.8 x effective memory (36G -> 29491M, same as before); `--collect-overlap-pairs` only for paired-end samples |
-| PRESEQ_LCEXTRAP | `preseq_lcextrap` / `preseq_lcextrap_alt` / `preseq_lcextrap_bwamem3` | preseq 3.2.0 | `-verbose -bam`, `-pe` only for paired-end samples (Bismark/HISAT2, bwameth/bwamem, and bwamem3 with deduplicated-BAM fallback); the `*.command.log` is preseq's own stderr. Upstream 5.0.0 now runs preseq on the pre-deduplication Bismark BAM; the port still uses the final (deduplicated) BAM (documented deviation below) |
+| PRESEQ_LCEXTRAP | `preseq_lcextrap` / `preseq_lcextrap_alt` / `preseq_lcextrap_bwamem3` | preseq 3.2.0 | `-verbose -bam`, `-pe` only for paired-end samples (Bismark/HISAT2, bwameth/bwamem, and bwamem3 with deduplicated-BAM fallback); the `*.command.log` is preseq's own stderr. Like upstream 5.0.0, the Bismark route runs preseq on the sorted pre-deduplication alignment BAM (`samtools_sort_preseq`), or on the final sorted alignment BAM when deduplication is skipped (`skip_deduplication` / `rrbs` without UMI) |
 | PICARD_CREATESEQUENCEDICTIONARY | `picard_createsequencedictionary` | picard 3.4.0 | runs only when `collecthsmetrics` is requested, like upstream; targeted env |
 | PICARD_BEDTOINTERVALLIST | `picard_bedtointervallist` | picard 3.4.0 | output named `target_regions.intervallist` (fixed name; see deviations); targeted env |
 | WIDEN_TARGETS_CPG | `widen_targets_cpg` | bedtools 2.31.1, gawk 5.3.1 | vendored upstream `widen_targets_cpg.sh`: widens target edges that cut a CpG, reports skipped/clipped targets |
@@ -858,6 +859,14 @@ limitation — never a silent claim of parity.
     present) and its optional `--solve` re-solves and compares. The
     lockfiles target Linux x86_64; other platforms can recreate
     environments from `envs/upstream/*.yaml`.
+39. **Preseq pre-deduplication BAM publication** — upstream
+    `SAMTOOLS_SORT_PRESEQ` keeps its sorted pre-deduplication Bismark
+    alignment BAM only in the Nextflow work directory (publishDir
+    disabled); the port publishes it as
+    `results/bismark/alignments/<sample>.preseq.sorted.bam` because every
+    declared oxo-flow output is published. Preseq consumes it exactly as
+    upstream does; with `skip_deduplication` or `rrbs` (without UMI) the
+    rule is skipped and preseq uses the final sorted alignment BAM.
 
 ## Source
 

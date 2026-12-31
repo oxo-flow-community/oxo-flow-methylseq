@@ -8,7 +8,7 @@
 echo "==> audit 1: panel/control label normalisation collisions (config_guard)"
 printf 'panel\tbed\nA-B\ttest/fixtures/refs/panel_a.bed\nA_B\ttest/fixtures/refs/panel_b.bed\n' > "$TMPDIR_TEST/a1-collide1.tsv"
 printf 'panel\tbed\nPanelA\ttest/fixtures/refs/panel_a.bed\npanela\ttest/fixtures/refs/panel_b.bed\n' > "$TMPDIR_TEST/a1-collide2.tsv"
-printf 'panel\tbed\nA-B\ttest/fixtures/refs/panel_a.bed\nA.B\ttest/fixtures/refs/panel_b.bed\n' > "$TMPDIR_TEST/a1-collide3.tsv"
+printf 'panel\tbed\nA--B\ttest/fixtures/refs/panel_a.bed\nA__B\ttest/fixtures/refs/panel_b.bed\n' > "$TMPDIR_TEST/a1-collide3.tsv"
 printf 'panel\tbed\npanel-1\ttest/fixtures/refs/panel_a.bed\npanel_2\ttest/fixtures/refs/panel_b.bed\n' > "$TMPDIR_TEST/a1-distinct.tsv"
 guard_run panel-collide1 'panels collide after sanitisation' run_targeted_sequencing=true \
     "target_panels_manifest=$TMPDIR_TEST/a1-collide1.tsv"

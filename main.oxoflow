@@ -401,7 +401,7 @@ target_regions_file = ""
 # header and one row per panel (replaces upstream's comma-separated
 # --target_regions_file list, whose variable length oxo-flow's static rule
 # outputs cannot express). Panel names are unique, use only letters, digits,
-# '.', '_' and '-', and become the per-panel file labels; each BED must exist
+# '_' and '-', and become the per-panel file labels; each BED must exist
 # and be non-empty. Requires run_targeted_sequencing = true and excludes
 # target_regions_file. Per-panel files are published under
 # results/targeted/panels/<stage>/<sample>/ and aggregated into declared
@@ -528,7 +528,7 @@ fi
 # Bismark's 5-Base/TAPS mode only takes paired-end directional libraries.
 if [ "$bismark_5base" = true ]; then
     unsupported=""
-    for option in non_directional pbat zymo single_cell rrbs nomeseq em_seq accel local_alignment relax_mismatches; do
+    for option in non_directional pbat zymo single_cell rrbs nomeseq em_seq accel local_alignment relax_mismatches with_umi; do
         value=""
         case "$option" in
             non_directional) value="${OXO_CFG_NON_DIRECTIONAL}" ;;
@@ -541,6 +541,7 @@ if [ "$bismark_5base" = true ]; then
             accel) value="${OXO_CFG_ACCEL}" ;;
             local_alignment) value="${OXO_CFG_LOCAL_ALIGNMENT}" ;;
             relax_mismatches) value="${OXO_CFG_RELAX_MISMATCHES}" ;;
+            with_umi) value="${OXO_CFG_WITH_UMI}" ;;
         esac
         if [ "$value" = "true" ]; then
             unsupported="$unsupported --$option"
@@ -705,8 +706,8 @@ if [ -n "${OXO_CFG_TARGET_PANELS_MANIFEST}" ]; then
         if [ -z "$panel" ] || [ -z "$bed" ]; then
             fail "target_panels_manifest '$manifest' line $line_no must hold both a panel name and a BED path."
         fi
-        if ! printf '%s\n' "$panel" | grep -Eq '^[A-Za-z0-9._-]+$'; then
-            fail "target_panels_manifest panel '$panel' (line $line_no) may only use letters, digits, '.', '_' and '-'."
+        if ! printf '%s\n' "$panel" | grep -Eq '^[A-Za-z0-9_-]+$'; then
+            fail "target_panels_manifest panel '$panel' (line $line_no) may only use letters, digits, '_' and '-'."
         fi
         if printf '%s\n' "$seen_names" | grep -qxF -- "$panel"; then
             fail "target_panels_manifest lists panel '$panel' more than once."
@@ -715,7 +716,7 @@ if [ -n "${OXO_CFG_TARGET_PANELS_MANIFEST}" ]; then
 $panel"
         panel_key=$(sanitize_label "$panel")
         if printf '%s\n' "$seen_sanitized" | grep -qxF -- "$panel_key"; then
-            fail "target_panels_manifest panels collide after sanitisation at '$panel' (normalised label '$panel_key'): panel names must differ by more than case, '.', '-' and '_'."
+            fail "target_panels_manifest panels collide after sanitisation at '$panel' (normalised label '$panel_key'): panel names must differ by more than case, '-' and '_'."
         fi
         seen_sanitized="$seen_sanitized
 $panel_key"
@@ -820,6 +821,21 @@ else
         warn "umi_read_structure and umi_dedup_strategy only apply with with_umi = true; they are ignored."
     fi
 fi
+# bwa-mem3 takes inline UMIs after trimming, so 5' clipping would remove them
+# (upstream utils_nfcore_methylseq_pipeline five_prime_clip guard).
+five_prime_clip=false
+if [ "${OXO_CFG_SKIP_TRIMMING}" != "true" ]; then
+    if [ "${OXO_CFG_CLIP_R1}" -gt 0 ] || [ "${OXO_CFG_CLIP_R2}" -gt 0 ]; then
+        five_prime_clip=true
+    elif [ "${OXO_CFG_SKIP_TRIMMING_PRESETS}" != "true" ]; then
+        if [ "${OXO_CFG_PBAT}" = "true" ] || [ "${OXO_CFG_SINGLE_CELL}" = "true" ] || [ "${OXO_CFG_ACCEL}" = "true" ] || [ "${OXO_CFG_ZYMO}" = "true" ] || [ "${OXO_CFG_EM_SEQ}" = "true" ]; then
+            five_prime_clip=true
+        fi
+    fi
+fi
+if [ "${OXO_CFG_WITH_UMI}" = "true" ] && [ "${OXO_CFG_ALIGNER}" = "bwamem3" ] && [ -n "${OXO_CFG_UMI_READ_STRUCTURE}" ] && [ "$five_prime_clip" = true ]; then
+    fail "--with_umi with --aligner bwamem3 takes inline UMIs from the reads after trimming, so 5' clipping (--clip_r1, --clip_r2 or a library preset) would remove them. Use --skip_trimming_presets without --clip_r1/--clip_r2, and skip the clipped bases in --umi_read_structure instead, e.g. '8M10S+T 8M10S+T'."
+fi
 # riker needs the FASTA index and a final BAM on every aligner.
 if [ "${OXO_CFG_RUN_RIKER}" = "true" ] && [ "${OXO_CFG_ALIGNER}" = "bismark" ] && [ "$bismark_5base" = true ]; then
     warn "run_riker on the Bismark 5-Base/TAPS route reports from the final BAM; riker's alignment metrics do not model the 5-Base chemistry."
@@ -878,6 +894,8 @@ OXO_CFG_ALIGNER = "{config.aligner}"
 OXO_CFG_BAMQC_REGIONS_FILE = "{config.bamqc_regions_file}"
 OXO_CFG_BISMARK_INDEX = "{config.bismark_index}"
 OXO_CFG_BWAMEM3_INDEX = "{config.bwamem3_index}"
+OXO_CFG_CLIP_R1 = "{config.clip_r1}"
+OXO_CFG_CLIP_R2 = "{config.clip_r2}"
 OXO_CFG_COLLECTHSMETRICS = "{config.collecthsmetrics}"
 OXO_CFG_COMBINED_INDEX = "{config.combined_index}"
 OXO_CFG_CONTROL_CONTIGS = "{config.control_contigs}"
@@ -915,6 +933,8 @@ OXO_CFG_RUN_RIKER = "{config.run_riker}"
 OXO_CFG_RUN_TARGETED_SEQUENCING = "{config.run_targeted_sequencing}"
 OXO_CFG_SINGLE_CELL = "{config.single_cell}"
 OXO_CFG_SKIP_DEDUPLICATION = "{config.skip_deduplication}"
+OXO_CFG_SKIP_TRIMMING = "{config.skip_trimming}"
+OXO_CFG_SKIP_TRIMMING_PRESETS = "{config.skip_trimming_presets}"
 OXO_CFG_SLAMSEQ = "{config.slamseq}"
 OXO_CFG_TAPS = "{config.taps}"
 OXO_CFG_TAPS_CALLER = "{config.taps_caller}"
@@ -4626,7 +4646,7 @@ input = [
 ]
 output = ["{config.out_dir}/methyldackel/{sample}.markdup.sorted_CpG.bedGraph"]
 description = "Extract CpG methylation with MethylDackel extract from the bwameth alignments"
-when = "config.aligner == \"bwameth\" && !config.taps && !config.all_contexts"
+when = "config.aligner == \"bwameth\" && !(config.taps || config.illumina_5base) && !config.all_contexts"
 depends_on = ["samtools_faidx", "config_guard"]
 shell = """
 set -euo pipefail
@@ -4681,7 +4701,7 @@ output = [
     "{config.out_dir}/methyldackel/{sample}.markdup.sorted_CHH.bedGraph",
 ]
 description = "Extract CpG/CHG/CHH methylation with MethylDackel extract from the bwameth alignments (all_contexts)"
-when = "config.aligner == \"bwameth\" && !config.taps && config.all_contexts"
+when = "config.aligner == \"bwameth\" && !(config.taps || config.illumina_5base) && config.all_contexts"
 depends_on = ["samtools_faidx", "config_guard"]
 shell = """
 set -euo pipefail
@@ -4732,7 +4752,7 @@ input = [
 ]
 output = ["{config.out_dir}/methyldackel/{sample}.markdup.sorted_CpG.methylKit"]
 description = "Produce the MethylKit table with MethylDackel extract (methyl_kit)"
-when = "config.aligner == \"bwameth\" && !config.taps && config.methyl_kit"
+when = "config.aligner == \"bwameth\" && !(config.taps || config.illumina_5base) && config.methyl_kit"
 depends_on = ["samtools_faidx", "config_guard"]
 shell = """
 set -euo pipefail
@@ -4779,7 +4799,7 @@ input = [
 ]
 output = ["{config.out_dir}/methyldackel/mbias/{sample}.mbias.txt"]
 description = "Assess methylation bias with MethylDackel mbias (bwameth branch)"
-when = "config.aligner == \"bwameth\" && !config.taps"
+when = "config.aligner == \"bwameth\" && !(config.taps || config.illumina_5base)"
 depends_on = ["samtools_faidx", "config_guard"]
 shell = """
 set -euo pipefail
@@ -5831,8 +5851,12 @@ mkdir -p "$out"
 # Clear stale summary tables before publishing (e.g. after a rerun whose
 # input produced fewer tables).
 ( cd "$out" && rm -rf -- ./* ./.[!.]* )
+control_args=()
+if [ -n "${OXO_CFG_CONTROL_CONTIGS}" ]; then
+    control_args=(-c "${OXO_CFG_CONTROL_CONTIGS}")
+fi
 status=0
-bin/methylation_summary.sh -f rastair2 -n rastair2 -- {sample} "{input[0]}" || status=$?
+bin/methylation_summary.sh -f rastair2 -n rastair2 ${control_args[@]+"${control_args[@]}"} -- {sample} "{input[0]}" || status=$?
 # No covered reference CpG leaves some/all tables unwritten; keep the
 # directory output valid and let MultiQC read whatever was produced.
 for f in {sample}.rastair2_generalstats_mqc.tsv {sample}.rastair2_beta_hist_mqc.tsv {sample}.rastair2_contigs_mqc.tsv; do
@@ -5853,6 +5877,9 @@ time_limit = "4h"
 
 [rules.environment]
 conda = "envs/methylation_summary.lock.yml"
+
+[rules.envvars]
+OXO_CFG_CONTROL_CONTIGS = "{config.control_contigs}"
 
 # ---------------------------------------------------------------------------
 # 10. Coverage to cytosine report (upstream: BISMARK_COVERAGE2CYTOSINE,
@@ -6290,18 +6317,73 @@ time_limit = "8h"
 [rules.environment]
 conda = "envs/qualimap.lock.yml"
 
-# 13c. Preseq lc_extrap on the bismark final BAM (upstream: PRESEQ_LCEXTRAP,
-#      label process_single; -pe for paired-end). The port's *.command.log
-#      is preseq's stderr (upstream copies the whole task stderr).
-
 [rules.envvars]
 OXO_CFG_ALIGNER = "{config.aligner}"
 OXO_CFG_BAMQC_REGIONS_FILE = "{config.bamqc_regions_file}"
 OXO_CFG_OUT_DIR = "{config.out_dir}"
 
+# 13b2. Sort the pre-deduplication Bismark alignment BAM for preseq (upstream
+#       SAMTOOLS_SORT_PRESEQ: prefix <sample>.preseq.sorted, publishDir
+#       disabled). Preseq estimates complexity from duplicate counts, so
+#       Bismark runs it on the raw alignment BAM, not the deduplicated one.
+[[rules]]
+name = "samtools_sort_preseq"
+input = [
+    "{config.out_dir}/bismark/alignments/{sample}_1_val_1_bismark_bt2_pe.bam",
+    "{config.out_dir}/bismark/alignments/{sample}_trimmed_bismark_bt2.bam",
+]
+optional = "any"
+output = ["{config.out_dir}/bismark/alignments/{sample}.preseq.sorted.bam"]
+description = "Sort the pre-deduplication Bismark alignment BAM for preseq (paired-end or single-end)"
+when = "config.run_preseq && (config.aligner == \"bismark\" || config.aligner == \"bismark_hisat\") && !(config.skip_deduplication || (config.rrbs && !config.with_umi))"
+depends_on = ["config_guard"]
+shell = """
+set -euo pipefail
+SCRATCH=$(mktemp -d "${TMPDIR:-/tmp}/samtools_sort_preseq.{sample}.XXXXXX") || exit 1
+trap 'rm -rf "$SCRATCH"' EXIT
+bam="{input[0]}"
+[ "{meta.endedness}" = "SE" ] && bam="{input[1]}"
+if [ ! -f "$bam" ]; then
+    echo "error: samtools sort preseq found no alignment BAM for sample {sample}" >&2
+    exit 1
+fi
+rm -f "{output[0]}" || { echo "error: samtools sort preseq: could not clear the stale output for sample {sample}" >&2; exit 1; }
+if ! samtools cat \\
+    "$bam" \\
+| \\
+samtools sort \\
+    -T "$SCRATCH/{sample}.preseq.sorted" \\
+    --threads {threads} \\
+    -o "$SCRATCH/{sample}.preseq.sorted.bam" \\
+    -; then
+    echo "error: samtools sort preseq failed for sample {sample}" >&2
+    exit 1
+fi
+[ -s "$SCRATCH/{sample}.preseq.sorted.bam" ] || { echo "error: samtools sort preseq wrote no BAM for sample {sample}" >&2; exit 1; }
+mv "$SCRATCH/{sample}.preseq.sorted.bam" "{output[0]}" || { echo "error: could not publish the preseq-sorted BAM for sample {sample}" >&2; exit 1; }
+"""
+
+[rules.resources]
+threads = 6
+memory = "36G"
+time_limit = "8h"
+
+[rules.environment]
+conda = "envs/samtools.lock.yml"
+
+# 13c. Preseq lc_extrap on the Bismark BAM (upstream: PRESEQ_LCEXTRAP,
+#      label process_single; -pe for paired-end). With deduplication,
+#      upstream sorts the raw alignment BAM via SAMTOOLS_SORT_PRESEQ; with
+#      skip_deduplication or rrbs (no UMI) the final sorted alignment BAM is
+#      used (ch_bam). The port's *.command.log is preseq's stderr.
+
 [[rules]]
 name = "preseq_lcextrap"
-input = ["{config.out_dir}/bismark/deduplicated/{sample}.deduplicated.sorted.bam"]
+input = [
+    "{config.out_dir}/bismark/alignments/{sample}.preseq.sorted.bam",
+    "{config.out_dir}/bismark/deduplicated/{sample}.deduplicated.sorted.bam",
+]
+optional = "any"
 output = [
     "{config.out_dir}/bismark/preseq/{sample}.lc_extrap.txt",
     "{config.out_dir}/bismark/preseq/log/{sample}.command.log",
@@ -6315,6 +6397,15 @@ SCRATCH=$(mktemp -d "${TMPDIR:-/tmp}/preseq_lcextrap.{sample}.XXXXXX") || exit 1
 trap 'rm -rf "$SCRATCH"' EXIT
 rm -f "{output[0]}" "{output[1]}" || { echo "error: preseq lc_extrap: could not clear stale outputs for sample {sample}" >&2; exit 1; }
 mkdir -p "$(dirname "{output[0]}")" "$(dirname "{output[1]}")" || { echo "error: preseq lc_extrap: could not create output directories for sample {sample}" >&2; exit 1; }
+# Prefer the pre-deduplication sorted alignment BAM (upstream
+# SAMTOOLS_SORT_PRESEQ); with skip_deduplication/rrbs that rule is skipped
+# and the final sorted alignment BAM is used instead.
+bam="{input[0]}"
+if [ ! -f "$bam" ]; then bam="{input[1]}"; fi
+if [ ! -f "$bam" ]; then
+    echo "error: preseq lc_extrap found no BAM for sample {sample}" >&2
+    exit 1
+fi
 # -pe is paired-end only (upstream meta.single_end)
 pe="-pe"
 if [ "{meta.endedness}" = "SE" ]; then pe=""; fi
@@ -6323,7 +6414,7 @@ preseq \\
     -verbose -bam \\
     $pe \\
     -output "$SCRATCH/{sample}.lc_extrap.txt" \\
-    "{input[0]}" 2> "$SCRATCH/{sample}.command.log" || { echo "error: preseq lc_extrap failed for sample {sample}" >&2; exit 1; }
+    "$bam" 2> "$SCRATCH/{sample}.command.log" || { echo "error: preseq lc_extrap failed for sample {sample}" >&2; exit 1; }
 [ -s "$SCRATCH/{sample}.lc_extrap.txt" ] || { echo "error: preseq wrote no lc_extrap output for sample {sample}" >&2; exit 1; }
 mv "$SCRATCH/{sample}.lc_extrap.txt" "{output[0]}" || { echo "error: preseq wrote no lc_extrap output for sample {sample}" >&2; exit 1; }
 mv "$SCRATCH/{sample}.command.log" "{output[1]}" || { echo "error: preseq wrote no command log for sample {sample}" >&2; exit 1; }
@@ -7335,7 +7426,7 @@ root=$PWD
 SCRATCH=$(mktemp -d "${TMPDIR:-/tmp}/methurator_gtestimator.{sample}.XXXXXX")
 trap 'rm -rf "$SCRATCH"' EXIT
 bam=""
-for cand in "{input[0]}" "{input[2]}" "{input[4]}" "{input[6]}"; do
+for cand in "{input[0]}" "{input[2]}" "{input[4]}" "{input[6]}" "{input[3]}" "{input[5]}" "{input[7]}"; do
     if [ -f "$cand" ]; then bam="$cand"; break; fi
 done
 if [ -z "$bam" ]; then
