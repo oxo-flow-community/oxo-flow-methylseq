@@ -962,17 +962,51 @@ grep -q -- '--upto' "$TMPDIR_TEST/controls.shell" \
 grep -q 'aligned uniquely to the controls' "$TMPDIR_TEST/controls.shell" \
     && grep -q 'too few for reliable control figures' "$TMPDIR_TEST/controls.shell" \
     || fail "the control alignment has no low-read warning"
-# control_fasta outside plain Bismark is a warning, matching upstream 5.0.0
+# control_fasta outside plain Bismark is a warning, matching upstream 5.0.0.
+# Execute the expanded config_guard shell directly (the engine's run log also
+# echoes expanded shell source, which made an unanchored grep vacuously pass)
+# and require a real emitted line starting with "warning: ".
+control_warn_check() {
+    local name=$1 wf=$2 expected=$3
+    local shell="$TMPDIR_TEST/control-warn-$name.sh"
+    local sb="$TMPDIR_TEST/control-warn-$name-sb"
+    expanded_to config_guard "$wf" "$shell" 2>/dev/null
+    mkdir -p "$sb/stubs" "$sb/tmp"
+    if ! ( cd "$sb" && env TMPDIR="$sb/tmp" PATH="$sb/stubs:$PATH" bash "$shell" ) \
+        > "$TMPDIR_TEST/control-warn-$name.log" 2>&1; then
+        return 2
+    fi
+    grep '^warning: ' "$TMPDIR_TEST/control-warn-$name.log" | grep -qF -- "$expected"
+}
 control_warn_run() {
     local name=$1 expected=$2
     shift 2
-    rm -rf .oxo-flow
-    "$OXO" run main.oxoflow --samples first:1 -t config_guard "$@" > "$TMPDIR_TEST/control-warn-$name.log" 2>&1         || fail "config_guard rejected (instead of warning for): $name"
-    grep -q "$expected" "$TMPDIR_TEST/control-warn-$name.log"         || { cat "$TMPDIR_TEST/control-warn-$name.log" >&2; fail "config_guard warning for $name lacks: $expected"; }
+    local wf=".phase3-cw-$name.oxoflow"
+    make_variant "$wf" "$@"
+    if ! control_warn_check "$name" "$wf" "$expected"; then
+        cat "$TMPDIR_TEST/control-warn-$name.log" >&2
+        fail "config_guard warning for $name lacks an emitted warning line: $expected"
+    fi
 }
-control_warn_run taps 'not supported in Bismark' aligner=bismark taps=true control_fasta=test/fixtures/refs/controls.fa
-control_warn_run nome 'mix the cytosine contexts with --nomeseq' nomeseq=true control_fasta=test/fixtures/refs/controls.fa
-control_warn_run bwa 'only applies with --aligner bismark or bismark_hisat' aligner=bwameth control_fasta=test/fixtures/refs/controls.fa
+CONTROL_FA="$REPO_ROOT/test/fixtures/refs/controls.fa"
+control_warn_run taps 'not supported in Bismark' aligner=bismark taps=true "control_fasta=$CONTROL_FA"
+control_warn_run nome 'mix the cytosine contexts with --nomeseq' nomeseq=true "control_fasta=$CONTROL_FA"
+control_warn_run bwa 'only applies with --aligner bismark or bismark_hisat' aligner=bwameth "control_fasta=$CONTROL_FA"
+# Self-check: suppressing the emitted warning (but keeping the expanded shell
+# text, as the engine run log did) must make the checker fail.
+make_variant .phase3-cw-mut.oxoflow aligner=bwameth "control_fasta=$CONTROL_FA"
+python3 - .phase3-cw-mut.oxoflow .phase3-cw-mut-nowarn.oxoflow <<'PY'
+import sys
+src, dst = sys.argv[1:]
+s = open(src, encoding="utf-8").read()
+old = 'warn() { echo "warning: $*" >&2; }'
+assert old in s
+open(dst, "w", encoding="utf-8").write(s.replace(old, 'warn() { :; }', 1))
+PY
+if control_warn_check mut-missing .phase3-cw-mut-nowarn.oxoflow \
+    'only applies with --aligner bismark or bismark_hisat'; then
+    fail "control warning self-check passed without an emitted warning line (vacuous grep)"
+fi
 
 echo "==> Phase 3: UMI / fgumi"
 "$OXO" dry-run main.oxoflow --samples first:1 with_umi=true umi_read_structure='8M+T 8M+T' \
@@ -1928,7 +1962,7 @@ SAMPLE = {
     "samtools_sort", "samtools_sort_alignment", "samtools_sort_preseq",
     "picard_markduplicates", "picard_markduplicates_bwamem", "dupblaster", "mako",
     "picard_markduplicates_bwamem3", "rastair2_mbias_bwameth", "rastair2_mbias_bwamem",
-    "rastair2_mbias_bwamem3", "bismark_report", "bismark_report_se",
+    "rastair2_mbias_bwamem3", "rastair2_summary", "bismark_report", "bismark_report_se",
     "preseq_lcextrap", "preseq_lcextrap_alt", "preseq_lcextrap_bwamem3",
     "picard_addorreplacereadgroups", "picard_collecthsmetrics",
     "picard_collecthsmetrics_alt", "picard_collecthsmetrics_bwamem3",
@@ -2166,5 +2200,8 @@ echo "==> audit 2026-12-31 P2 (deferred findings): samtools routing, MethylDacke
 
 echo "==> audit 2026-12-31 P3: dupblaster predicate, control semantics, MultiQC config/versions, rastair hardening, meth_cutoff"
 . test/audit_2026_12_31_p3.sh
+
+echo "==> audit 2027-01-01 P4: warning-grep vacuity, rastair2_summary scratch, route-aware MultiQC summaries, alignment fallback"
+. test/audit_2027_01_01_p4.sh
 
 echo "PASS"

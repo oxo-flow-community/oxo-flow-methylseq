@@ -5514,7 +5514,11 @@ input = [
     "{config.out_dir}/bwameth/deduplicated/{sample}.markdup.sorted.bam.bai",
     "refs/FastaRef/reference.fa",
     "refs/FastaRef/reference.fa.fai",
+    # Pre-dedup sorted alignment fallback (skip_deduplication / rrbs)
+    "{config.out_dir}/bwameth/alignments/{sample}.sorted.bam",
+    "{config.out_dir}/bwameth/alignments/{sample}.sorted.bam.bai",
 ]
+optional = "any"
 output = ["{config.out_dir}/rastair/mbias/{sample}.rastair_mbias.txt"]
 description = "Assess C->T conversion with rastair 0.8 mbias (TAPS, bwameth branch)"
 when = "(config.taps || config.illumina_5base) && config.aligner == \"bwameth\" && config.taps_caller == \"rastair\" && config.trim_OT == \"\" && config.trim_OB == \"\""
@@ -5525,10 +5529,16 @@ SCRATCH=$(mktemp -d "${TMPDIR:-/tmp}/rastair_mbias_bwameth.{sample}.XXXXXX") || 
 trap 'rm -rf "$SCRATCH"' EXIT
 rm -f "{output[0]}" || { echo "error: rastair mbias: could not clear the stale output for sample {sample}" >&2; exit 1; }
 mkdir -p "$(dirname "{output[0]}")" || { echo "error: rastair mbias: could not create the output directory for sample {sample}" >&2; exit 1; }
+bam="{input[0]}"
+if [ ! -f "$bam" ]; then bam="{input[4]}"; fi
+if [ ! -f "$bam" ]; then
+    echo "error: rastair mbias failed for sample {sample}: no bwameth BAM found ({input[0]} or {input[4]})" >&2
+    exit 1
+fi
 rastair mbias \\
     --threads {threads} \\
     --fasta-file refs/FastaRef/reference.fa \\
-    "{input[0]}" > "$SCRATCH/{sample}.rastair_mbias.txt" || { echo "error: rastair mbias failed for sample {sample}" >&2; exit 1; }
+    "$bam" > "$SCRATCH/{sample}.rastair_mbias.txt" || { echo "error: rastair mbias failed for sample {sample}" >&2; exit 1; }
 # Fail fast instead of propagating an empty file (rastair exits 0 with no
 # stdout when the BAM index yields no intervals — live-verified on a BAM
 # with only unplaced reads).
@@ -5552,7 +5562,11 @@ input = [
     "{config.out_dir}/bwamem/deduplicated/{sample}.markdup.sorted.bam.bai",
     "refs/FastaRef/reference.fa",
     "refs/FastaRef/reference.fa.fai",
+    # Pre-dedup sorted alignment fallback (skip_deduplication / rrbs)
+    "{config.out_dir}/bwamem/alignments/{sample}.sorted.bam",
+    "{config.out_dir}/bwamem/alignments/{sample}.sorted.bam.bai",
 ]
+optional = "any"
 output = ["{config.out_dir}/rastair/mbias/{sample}.rastair_mbias.txt"]
 description = "Assess C->T conversion with rastair 0.8 mbias (TAPS, bwamem branch)"
 when = "config.aligner == \"bwamem\" && config.taps_caller == \"rastair\" && config.trim_OT == \"\" && config.trim_OB == \"\""
@@ -5563,10 +5577,16 @@ SCRATCH=$(mktemp -d "${TMPDIR:-/tmp}/rastair_mbias_bwamem.{sample}.XXXXXX") || e
 trap 'rm -rf "$SCRATCH"' EXIT
 rm -f "{output[0]}" || { echo "error: rastair mbias: could not clear the stale output for sample {sample}" >&2; exit 1; }
 mkdir -p "$(dirname "{output[0]}")" || { echo "error: rastair mbias: could not create the output directory for sample {sample}" >&2; exit 1; }
+bam="{input[0]}"
+if [ ! -f "$bam" ]; then bam="{input[4]}"; fi
+if [ ! -f "$bam" ]; then
+    echo "error: rastair mbias failed for sample {sample}: no bwamem BAM found ({input[0]} or {input[4]})" >&2
+    exit 1
+fi
 rastair mbias \\
     --threads {threads} \\
     --fasta-file refs/FastaRef/reference.fa \\
-    "{input[0]}" > "$SCRATCH/{sample}.rastair_mbias.txt" || { echo "error: rastair mbias failed for sample {sample}" >&2; exit 1; }
+    "$bam" > "$SCRATCH/{sample}.rastair_mbias.txt" || { echo "error: rastair mbias failed for sample {sample}" >&2; exit 1; }
 # Fail fast instead of propagating an empty file (rastair exits 0 with no
 # stdout when the BAM index yields no intervals — live-verified on a BAM
 # with only unplaced reads).
@@ -5688,6 +5708,9 @@ input = [
     "{config.out_dir}/bwameth/deduplicated/{sample}.markdup.sorted.bam",
     "{config.out_dir}/bwameth/deduplicated/{sample}.markdup.sorted.bam.bai",
     "{config.out_dir}/rastair/mbiasparser/{sample}.rastair_mbias_processed.csv",
+    # Pre-dedup sorted alignment fallback (skip_deduplication / rrbs)
+    "{config.out_dir}/bwameth/alignments/{sample}.sorted.bam",
+    "{config.out_dir}/bwameth/alignments/{sample}.sorted.bam.bai",
 ]
 optional = "any"
 output = ["{config.out_dir}/rastair/call/{sample}.rastair_call.txt"]
@@ -5717,12 +5740,18 @@ if [ -z "$trim_OT" ] || [ -z "$trim_OB" ]; then
     echo "error: no rastair trims from the M-bias parser and no trim_OT/trim_OB given" >&2
     exit 1
 fi
+bam="{input[0]}"
+if [ ! -f "$bam" ]; then bam="{input[3]}"; fi
+if [ ! -f "$bam" ]; then
+    echo "error: rastair call failed for sample {sample}: no bwameth BAM found ({input[0]} or {input[3]})" >&2
+    exit 1
+fi
 rastair call \\
     --threads {threads} \\
     --nOT "$trim_OT" \\
     --nOB "$trim_OB" \\
     --fasta-file refs/FastaRef/reference.fa \\
-    "{input[0]}" > "$SCRATCH/{sample}.rastair_call.txt" || { echo "error: rastair call failed for sample {sample}" >&2; exit 1; }
+    "$bam" > "$SCRATCH/{sample}.rastair_call.txt" || { echo "error: rastair call failed for sample {sample}" >&2; exit 1; }
 [ -s "$SCRATCH/{sample}.rastair_call.txt" ] || { echo "error: rastair call produced no output for sample {sample}" >&2; exit 1; }
 mv "$SCRATCH/{sample}.rastair_call.txt" "{output[0]}" || { echo "error: could not publish the rastair call output for sample {sample}" >&2; exit 1; }
 """
@@ -5747,6 +5776,9 @@ input = [
     "{config.out_dir}/bwamem/deduplicated/{sample}.markdup.sorted.bam",
     "{config.out_dir}/bwamem/deduplicated/{sample}.markdup.sorted.bam.bai",
     "{config.out_dir}/rastair/mbiasparser/{sample}.rastair_mbias_processed.csv",
+    # Pre-dedup sorted alignment fallback (skip_deduplication / rrbs)
+    "{config.out_dir}/bwamem/alignments/{sample}.sorted.bam",
+    "{config.out_dir}/bwamem/alignments/{sample}.sorted.bam.bai",
 ]
 optional = "any"
 output = ["{config.out_dir}/rastair/call/{sample}.rastair_call.txt"]
@@ -5776,8 +5808,10 @@ if [ -z "$trim_OT" ] || [ -z "$trim_OB" ]; then
     echo "error: no rastair trims from the M-bias parser and no trim_OT/trim_OB given" >&2
     exit 1
 fi
-if [ ! -f "{input[0]}" ]; then
-    echo "error: rastair call failed for sample {sample}: no input BAM ({input[0]})" >&2
+bam="{input[0]}"
+if [ ! -f "$bam" ]; then bam="{input[3]}"; fi
+if [ ! -f "$bam" ]; then
+    echo "error: rastair call failed for sample {sample}: no bwamem BAM found ({input[0]} or {input[3]})" >&2
     exit 1
 fi
 rastair call \\
@@ -5785,7 +5819,7 @@ rastair call \\
     --nOT "$trim_OT" \\
     --nOB "$trim_OB" \\
     --fasta-file refs/FastaRef/reference.fa \\
-    "{input[0]}" > "$SCRATCH/{sample}.rastair_call.txt" || { echo "error: rastair call failed for sample {sample}" >&2; exit 1; }
+    "$bam" > "$SCRATCH/{sample}.rastair_call.txt" || { echo "error: rastair call failed for sample {sample}" >&2; exit 1; }
 [ -s "$SCRATCH/{sample}.rastair_call.txt" ] || { echo "error: rastair call produced no output for sample {sample}" >&2; exit 1; }
 mv "$SCRATCH/{sample}.rastair_call.txt" "{output[0]}" || { echo "error: could not publish the rastair call output for sample {sample}" >&2; exit 1; }
 """
@@ -5926,7 +5960,11 @@ input = [
     "{config.out_dir}/bwameth/deduplicated/{sample}.markdup.sorted.bam.bai",
     "refs/FastaRef/reference.fa",
     "refs/FastaRef/reference.fa.fai",
+    # Pre-dedup sorted alignment fallback (skip_deduplication / rrbs)
+    "{config.out_dir}/bwameth/alignments/{sample}.sorted.bam",
+    "{config.out_dir}/bwameth/alignments/{sample}.sorted.bam.bai",
 ]
+optional = "any"
 output = [
     "{config.out_dir}/rastair2/mbias/{sample}.mbias.html",
     "{config.out_dir}/rastair2/mbias/{sample}.cutoffs.txt",
@@ -5938,6 +5976,12 @@ shell = """
 set -euo pipefail
 rm -f "{output[0]}" "{output[1]}" || { echo "error: rastair2 mbias: could not clear the stale outputs for sample {sample}" >&2; exit 1; }
 mkdir -p "$(dirname "{output[0]}")" "$(dirname "{output[1]}")" || { echo "error: rastair2 mbias: could not create the output directory for sample {sample}" >&2; exit 1; }
+bam="{input[0]}"
+if [ ! -f "$bam" ]; then bam="{input[4]}"; fi
+if [ ! -f "$bam" ]; then
+    echo "error: rastair2 mbias failed for sample {sample}: no bwameth BAM found ({input[0]} or {input[4]})" >&2
+    exit 1
+fi
 prefix={sample}
 if [ -n "${OXO_CFG_RASTAIR2_MBIAS_REGION}" ]; then
     region="${OXO_CFG_RASTAIR2_MBIAS_REGION}"
@@ -5960,7 +6004,7 @@ rastair per-read \\
     --threads {threads} \\
     --fasta-file refs/FastaRef/reference.fa \\
     --bed "$SCRATCH/per_read.bed.gz" \\
-    "{input[0]}"
+    "$bam"
 reads_with_cpgs=$(gzip -dc "$SCRATCH/per_read.bed.gz" | awk -F '\\t' '!/^#/ && $10 > 0 { n++ } END { print n + 0 }')
 # rastair's QC_report.Rmd calls `zcat`; macOS /usr/bin/zcat is BSD and
 # refuses .gz files, so provide the GNU-compatible behaviour via gzip.
@@ -6026,7 +6070,11 @@ input = [
     "{config.out_dir}/bwamem/deduplicated/{sample}.markdup.sorted.bam.bai",
     "refs/FastaRef/reference.fa",
     "refs/FastaRef/reference.fa.fai",
+    # Pre-dedup sorted alignment fallback (skip_deduplication / rrbs)
+    "{config.out_dir}/bwamem/alignments/{sample}.sorted.bam",
+    "{config.out_dir}/bwamem/alignments/{sample}.sorted.bam.bai",
 ]
+optional = "any"
 output = [
     "{config.out_dir}/rastair2/mbias/{sample}.mbias.html",
     "{config.out_dir}/rastair2/mbias/{sample}.cutoffs.txt",
@@ -6038,6 +6086,12 @@ shell = """
 set -euo pipefail
 rm -f "{output[0]}" "{output[1]}" || { echo "error: rastair2 mbias: could not clear the stale outputs for sample {sample}" >&2; exit 1; }
 mkdir -p "$(dirname "{output[0]}")" "$(dirname "{output[1]}")" || { echo "error: rastair2 mbias: could not create the output directory for sample {sample}" >&2; exit 1; }
+bam="{input[0]}"
+if [ ! -f "$bam" ]; then bam="{input[4]}"; fi
+if [ ! -f "$bam" ]; then
+    echo "error: rastair2 mbias failed for sample {sample}: no bwamem BAM found ({input[0]} or {input[4]})" >&2
+    exit 1
+fi
 prefix={sample}
 if [ -n "${OXO_CFG_RASTAIR2_MBIAS_REGION}" ]; then
     region="${OXO_CFG_RASTAIR2_MBIAS_REGION}"
@@ -6060,7 +6114,7 @@ rastair per-read \\
     --threads {threads} \\
     --fasta-file refs/FastaRef/reference.fa \\
     --bed "$SCRATCH/per_read.bed.gz" \\
-    "{input[0]}"
+    "$bam"
 reads_with_cpgs=$(gzip -dc "$SCRATCH/per_read.bed.gz" | awk -F '\\t' '!/^#/ && $10 > 0 { n++ } END { print n + 0 }')
 # rastair's QC_report.Rmd calls `zcat`; macOS /usr/bin/zcat is BSD and
 # refuses .gz files, so provide the GNU-compatible behaviour via gzip.
@@ -6144,6 +6198,10 @@ mkdir -p "$(dirname "{output[0]}")" "$(dirname "{output[1]}")" || { echo "error:
 bam="{input[0]}"
 if [ ! -f "$bam" ]; then
     bam="{input[2]}"
+fi
+if [ ! -f "$bam" ]; then
+    echo "error: rastair2 mbias failed for sample {sample}: no bwamem3 BAM found ({input[0]} or {input[2]})" >&2
+    exit 1
 fi
 prefix={sample}
 if [ -n "${OXO_CFG_RASTAIR2_MBIAS_REGION}" ]; then
@@ -6245,6 +6303,11 @@ input = [
     "{config.out_dir}/rastair2/mbias/{sample}.cutoffs.txt",
     "refs/FastaRef/reference.fa",
     "refs/FastaRef/reference.fa.fai",
+    # Pre-dedup sorted alignment fallbacks (skip_deduplication / rrbs)
+    "{config.out_dir}/bwameth/alignments/{sample}.sorted.bam",
+    "{config.out_dir}/bwameth/alignments/{sample}.sorted.bam.bai",
+    "{config.out_dir}/bwamem/alignments/{sample}.sorted.bam",
+    "{config.out_dir}/bwamem/alignments/{sample}.sorted.bam.bai",
 ]
 optional = "any"
 output = [
@@ -6263,8 +6326,14 @@ trap 'rm -rf "$SCRATCH"' EXIT
 rm -f "{output[0]}" "{output[1]}" "{output[2]}" "{output[3]}" || { echo "error: rastair2 call: could not clear the stale outputs for sample {sample}" >&2; exit 1; }
 mkdir -p "$(dirname "{output[0]}")" || { echo "error: rastair2 call: could not create the output directory for sample {sample}" >&2; exit 1; }
 case "${OXO_CFG_ALIGNER}" in
-    bwameth) bam="{input[0]}"; bai="{input[1]}" ;;
-    bwamem)  bam="{input[2]}"; bai="{input[3]}" ;;
+    bwameth)
+        bam="{input[0]}"; bai="{input[1]}"
+        if [ ! -f "$bam" ]; then bam="{input[11]}"; bai="{input[12]}"; fi
+        ;;
+    bwamem)
+        bam="{input[2]}"; bai="{input[3]}"
+        if [ ! -f "$bam" ]; then bam="{input[13]}"; bai="{input[14]}"; fi
+        ;;
     bwamem3)
         bam="{input[4]}"; bai="{input[5]}"
         if [ ! -f "$bam" ]; then bam="{input[6]}"; bai="{input[7]}"; fi
@@ -6389,28 +6458,53 @@ when = "config.taps_caller == \"rastair2\" && ((config.aligner == \"bwameth\" &&
 depends_on = ["config_guard"]
 shell = """
 set -euo pipefail
+root=$PWD
+in="{input[0]}"
 out="{output[0]}"
-mkdir -p "$out"
+mkdir -p "$out" || { echo "error: rastair2_summary: could not create the output directory for sample {sample}" >&2; exit 1; }
 # Clear stale summary tables before publishing (e.g. after a rerun whose
 # input produced fewer tables).
-( cd "$out" && rm -rf -- ./* ./.[!.]* )
+( cd "$out" && rm -rf -- ./* ./.[!.]* ) || { echo "error: rastair2_summary: could not clear stale summary tables for sample {sample}" >&2; exit 1; }
+if [ ! -s "$in" ]; then
+    echo "error: rastair2_summary: no rastair 2 CpG BED for sample {sample} ($in)" >&2
+    exit 1
+fi
+case "$in" in
+    /*) in_abs="$in" ;;
+    *)  in_abs="$root/$in" ;;
+esac
+# Per-sample scratch: methylation_summary.sh writes its tables into the
+# current directory; give each concurrent instance a private temp dir so
+# stale sample-prefixed files from an interrupted run in the shared repo
+# root can never be published.
+SCRATCH=$(mktemp -d "${TMPDIR:-/tmp}/rastair2_summary.{sample}.XXXXXX") || { echo "error: rastair2_summary: could not create scratch for sample {sample}" >&2; exit 1; }
+trap 'rm -rf "$SCRATCH"' EXIT
 control_args=()
 if [ -n "${OXO_CFG_CONTROL_CONTIGS}" ]; then
     control_args=(-c "${OXO_CFG_CONTROL_CONTIGS}")
 fi
 status=0
-bin/methylation_summary.sh -f rastair2 -n rastair2 ${control_args[@]+"${control_args[@]}"} -- {sample} "{input[0]}" || status=$?
-# No covered reference CpG leaves some/all tables unwritten; keep the
-# directory output valid and let MultiQC read whatever was produced.
-for f in {sample}.rastair2_generalstats_mqc.tsv {sample}.rastair2_beta_hist_mqc.tsv {sample}.rastair2_contigs_mqc.tsv; do
-    if [ -f "$f" ]; then
-        mv "$f" "$out/" || { echo "error: rastair2_summary: could not publish $f for sample {sample}" >&2; exit 1; }
-    fi
-done
+( cd "$SCRATCH" && "$root/bin/methylation_summary.sh" -f rastair2 -n rastair2 ${control_args[@]+"${control_args[@]}"} -- {sample} "$in_abs" ) || status=$?
 if [ "$status" -ne 0 ]; then
     echo "error: rastair2_summary: methylation_summary.sh failed for sample {sample} (exit $status)" >&2
     exit "$status"
 fi
+# Stage every table the script wrote (a control-contig-only run writes just
+# the contigs table); validate before moving anything, and fail closed when
+# no table was written so a stale/empty result can never pass for a summary.
+tables=()
+for f in "$SCRATCH"/*_mqc.tsv; do
+    [ -f "$f" ] || continue
+    [ -s "$f" ] || { echo "error: rastair2_summary: empty summary table $f for sample {sample}" >&2; exit 1; }
+    tables+=("$f")
+done
+if [ "${#tables[@]}" -eq 0 ]; then
+    echo "error: rastair2_summary: methylation_summary.sh wrote no summary tables for sample {sample}" >&2
+    exit 1
+fi
+for f in "${tables[@]}"; do
+    mv "$f" "$out/" || { echo "error: rastair2_summary: could not publish $(basename "$f") for sample {sample}" >&2; exit 1; }
+done
 """
 
 [rules.resources]
@@ -8563,7 +8657,7 @@ input = [
 optional = "any"
 output = ["{config.out_dir}/methylation_summary/{sample}/"]
 description = "Summarise the methylation calls for MultiQC (General Statistics, beta distribution, per-contig tables)"
-when = "(config.run_methylation_summary || config.control_contigs != \"\" || (config.control_fasta != \"\" && (config.aligner == \"bismark\" || config.aligner == \"bismark_hisat\") && !config.nomeseq && !(config.aligner == \"bismark\" && (config.taps || config.illumina_5base)))) && !(config.taps_caller == \"rastair2\" && (config.taps || config.illumina_5base || config.aligner == \"bwamem\") && !(config.aligner == \"bismark\" && (config.taps || config.illumina_5base))) && !((config.aligner == \"bismark\" || config.aligner == \"bismark_hisat\") && config.nomeseq)"
+when = "(config.run_methylation_summary || config.control_contigs != \"\" || (config.control_fasta != \"\" && (config.aligner == \"bismark\" || config.aligner == \"bismark_hisat\") && !config.nomeseq && !(config.aligner == \"bismark\" && (config.taps || config.illumina_5base)))) && !(config.taps_caller == \"rastair2\" && (config.taps || config.illumina_5base || config.aligner == \"bwamem\") && !(config.aligner == \"bismark\" || config.aligner == \"bismark_hisat\")) && !((config.aligner == \"bismark\" || config.aligner == \"bismark_hisat\") && config.nomeseq) && !(config.methyl_kit && !(config.aligner == \"bismark\" || config.aligner == \"bismark_hisat\") && !(config.taps || config.illumina_5base || config.aligner == \"bwamem\"))"
 depends_on = ["config_guard", "control_contigs_check", "filter_cov_targets", "bedtools_intersect_bwameth", "bedtools_intersect_bwameth_chg", "bedtools_intersect_bwameth_chh", "bedtools_intersect_rastair", "bedtools_intersect_rastair2"]
 shell = """
 set -euo pipefail
@@ -10152,7 +10246,7 @@ name = "targeted_panels_methylation_summary"
 input = []
 output = ["{config.out_dir}/targeted/panels/methylation_summary/{sample}/"]
 description = "Summarise each target panel's filtered calls for MultiQC"
-when = "config.run_targeted_sequencing && config.target_panels_manifest != \"\" && (config.run_methylation_summary || config.control_contigs != \"\") && !((config.aligner == \"bismark\" || config.aligner == \"bismark_hisat\") && config.nomeseq)"
+when = "config.run_targeted_sequencing && config.target_panels_manifest != \"\" && (config.run_methylation_summary || config.control_contigs != \"\") && !((config.aligner == \"bismark\" || config.aligner == \"bismark_hisat\") && config.nomeseq) && !(config.methyl_kit && !(config.aligner == \"bismark\" || config.aligner == \"bismark_hisat\") && !(config.taps || config.illumina_5base || config.aligner == \"bwamem\"))"
 depends_on = ["config_guard", "filter_bedgraph_panels", "filter_cov_panels", "control_contigs_check"]
 shell = """
 set -euo pipefail
@@ -10602,7 +10696,7 @@ output = [
 ]
 description = "Collate all reports with MultiQC (bismark branch)"
 when = "!config.skip_multiqc && (config.aligner == \"bismark\" || config.aligner == \"bismark_hisat\")"
-depends_on = ["config_guard", "riker_multi", "riker_multi_se", "methurator_plot", "methylsieve", "methylsieve_regions", "methylation_summary", "targeted_methylation_summary_rastair2", "targeted_panels_methylation_summary", "picard_collecthsmetrics", "picard_collecthsmetrics_alt", "picard_collecthsmetrics_bwamem3", "picard_collecthsmetrics_panels", "filter_cov_targets", "filter_cov_panels", "bedtools_intersect", "bedtools_intersect_bwameth", "bedtools_intersect_bwameth_chg", "bedtools_intersect_bwameth_chh", "bedtools_intersect_rastair", "bedtools_intersect_rastair2", "filter_bedgraph_panels", "fgumi_extract", "fgumi_fastq", "fgumi_fastq_se", "fgumi_runall", "fgumi_zipper", "fgumi_dedup", "fgumi_dedup_bwamem3", "fgumi_sort_coordinate", "fgumi_sort_bwamem3", "fgumi_sort_bwamem3_nodedup", "bismark_unmapped", "bismark_unmapped_se", "target_panels_multiqc_config"]
+depends_on = ["config_guard", "riker_multi", "riker_multi_se", "methurator_plot", "methylsieve", "methylsieve_regions", "methylation_summary", "rastair2_summary", "bcftools_stats", "targeted_methylation_summary_rastair2", "targeted_panels_methylation_summary", "picard_collecthsmetrics", "picard_collecthsmetrics_alt", "picard_collecthsmetrics_bwamem3", "picard_collecthsmetrics_panels", "filter_cov_targets", "filter_cov_panels", "bedtools_intersect", "bedtools_intersect_bwameth", "bedtools_intersect_bwameth_chg", "bedtools_intersect_bwameth_chh", "bedtools_intersect_rastair", "bedtools_intersect_rastair2", "filter_bedgraph_panels", "fgumi_extract", "fgumi_fastq", "fgumi_fastq_se", "fgumi_runall", "fgumi_zipper", "fgumi_dedup", "fgumi_dedup_bwamem3", "fgumi_sort_coordinate", "fgumi_sort_bwamem3", "fgumi_sort_bwamem3_nodedup", "bismark_unmapped", "bismark_unmapped_se", "target_panels_multiqc_config"]
 # "any": run when at least one branch's files exist — a single-end sample has
 # no paired-end files and vice versa, and skip_* flags remove whole groups
 optional = "any"
@@ -10626,6 +10720,23 @@ stage_file() {
     esac
     ln -sf "$src" "$WORK/$(basename "$src")" || { echo "error: multiqc: could not stage input $src" >&2; return 1; }
     staged=$((staged + 1))
+}
+stage_summary_dir() {
+    local src="$1" link="$2"
+    [ -d "$src" ] || return 0
+    local f n=0
+    for f in "$src"/*_mqc.tsv; do
+        [ -f "$f" ] || continue
+        [ -s "$f" ] || { echo "error: multiqc: summary table $f is empty" >&2; return 1; }
+        n=$((n + 1))
+    done
+    [ "$n" -gt 0 ] || return 0
+    local src_abs="$src"
+    case "$src_abs" in
+        /*) ;;
+        *) src_abs="$PWD/$src_abs" ;;
+    esac
+    ln -sf "$src_abs" "$WORK/$link" || { echo "error: multiqc: could not stage an optional input into the staging directory" >&2; return 1; }
 }
 samples=()
 IFS=',' read -r -a samples <<< "${OXO_CFG_SAMPLES_LIST}"
@@ -10731,9 +10842,21 @@ if [ "${OXO_CFG_CONTROL_FASTA}" != "" ] && { [ "${OXO_CFG_ALIGNER}" = "bismark" 
         summary_active=true
     fi
 fi
+taps_route=false
+if [ "${OXO_CFG_ALIGNER}" != "bismark" ] && [ "${OXO_CFG_ALIGNER}" != "bismark_hisat" ]; then
+    if [ "${OXO_CFG_TAPS}" = "true" ] || [ "${OXO_CFG_ILLUMINA_5BASE}" = "true" ] || [ "${OXO_CFG_ALIGNER}" = "bwamem" ]; then taps_route=true; fi
+fi
+rastair2_active=false
+if [ "${OXO_CFG_TAPS_CALLER}" = "rastair2" ] && [ "$taps_route" = true ]; then rastair2_active=true; fi
+# Match upstream 5.0.0 methylation_summary gates: no genome-wide summary on
+# the rastair 2 route, for Bismark NOMe --CX coverage, or when --methyl_kit
+# replaces the MethylDackel bedGraphs on the non-rastair bwa routes.
+if [ "$summary_active" = true ] && [ "$rastair2_active" = true ]; then summary_active=false; fi
+if [ "$summary_active" = true ] && { [ "${OXO_CFG_ALIGNER}" = "bismark" ] || [ "${OXO_CFG_ALIGNER}" = "bismark_hisat" ]; } && [ "${OXO_CFG_NOMESEQ}" = "true" ]; then summary_active=false; fi
+if [ "$summary_active" = true ] && [ "${OXO_CFG_METHYL_KIT}" = "true" ] && [ "$taps_route" != true ] && [ "${OXO_CFG_ALIGNER}" != "bismark" ] && [ "${OXO_CFG_ALIGNER}" != "bismark_hisat" ]; then summary_active=false; fi
 if [ "$summary_active" = true ]; then
     for s in $(echo "${OXO_CFG_SAMPLES_LIST}" | tr ',' ' '); do
-        if [ -d "${OXO_CFG_OUT_DIR}/methylation_summary/$s" ]; then ln -sf "$out_dir_abs/methylation_summary/$s" "$WORK/methylation_summary_$s" || { echo "error: multiqc: could not stage an optional input into the staging directory" >&2; exit 1; }; fi
+        stage_summary_dir "${OXO_CFG_OUT_DIR}/methylation_summary/$s" "methylation_summary_$s" || exit 1
     done
 fi
 # methylsieve whole-BAM and region tables
@@ -10777,13 +10900,21 @@ if [ "${OXO_CFG_RUN_TARGETED_SEQUENCING}" = "true" ] && [ -n "${OXO_CFG_TARGET_P
             if [ -d "${OXO_CFG_OUT_DIR}/targeted/panels/enrichment_metrics/$s" ]; then ln -sf "$out_dir_abs/targeted/panels/enrichment_metrics/$s" "$WORK/panels_hsmetrics_$s" || { echo "error: multiqc: could not stage an optional input into the staging directory" >&2; exit 1; }; fi
         done
     fi
-    for s in $(echo "${OXO_CFG_SAMPLES_LIST}" | tr ',' ' '); do
-        if [ -d "${OXO_CFG_OUT_DIR}/targeted/panels/methylation_summary/$s" ]; then ln -sf "$out_dir_abs/targeted/panels/methylation_summary/$s" "$WORK/panels_summary_$s" || { echo "error: multiqc: could not stage an optional input into the staging directory" >&2; exit 1; }; fi
-    done
+    if [ "${OXO_CFG_RUN_TARGETED_SEQUENCING}" = "true" ] && [ -n "${OXO_CFG_TARGET_PANELS_MANIFEST}" ] \
+        && { [ "${OXO_CFG_RUN_METHYLATION_SUMMARY}" = "true" ] || [ "${OXO_CFG_CONTROL_CONTIGS}" != "" ]; } \
+        && ! { { [ "${OXO_CFG_ALIGNER}" = "bismark" ] || [ "${OXO_CFG_ALIGNER}" = "bismark_hisat" ]; } && [ "${OXO_CFG_NOMESEQ}" = "true" ]; } \
+        && ! { [ "${OXO_CFG_METHYL_KIT}" = "true" ] && [ "$taps_route" != true ] && [ "${OXO_CFG_ALIGNER}" != "bismark" ] && [ "${OXO_CFG_ALIGNER}" != "bismark_hisat" ]; }; then
+        for s in $(echo "${OXO_CFG_SAMPLES_LIST}" | tr ',' ' '); do
+            stage_summary_dir "${OXO_CFG_OUT_DIR}/targeted/panels/methylation_summary/$s" "panels_summary_$s" || exit 1
+        done
+    fi
 fi
-if [ "${OXO_CFG_RUN_TARGETED_SEQUENCING}" = "true" ]; then
+if [ "${OXO_CFG_RUN_TARGETED_SEQUENCING}" = "true" ] \
+    && [ -n "${OXO_CFG_TARGET_REGIONS_FILE}" ] \
+    && [ "${OXO_CFG_TAPS_CALLER}" = "rastair2" ] && [ "$rastair2_active" = true ] \
+    && { [ "${OXO_CFG_RUN_METHYLATION_SUMMARY}" = "true" ] || [ "${OXO_CFG_CONTROL_CONTIGS}" != "" ]; }; then
     for s in $(echo "${OXO_CFG_SAMPLES_LIST}" | tr ',' ' '); do
-        if [ -d "${OXO_CFG_OUT_DIR}/targeted/panel_summary/$s" ]; then ln -sf "$out_dir_abs/targeted/panel_summary/$s" "$WORK/panel_summary_$s" || { echo "error: multiqc: could not stage an optional input into the staging directory" >&2; exit 1; }; fi
+        stage_summary_dir "${OXO_CFG_OUT_DIR}/targeted/panel_summary/$s" "panel_summary_$s" || exit 1
     done
 fi
 # Pass every config-derived value as a Bash array element so spaces and
@@ -10844,6 +10975,9 @@ OXO_CFG_SKIP_DEDUPLICATION = "{config.skip_deduplication}"
 OXO_CFG_SKIP_FASTQC = "{config.skip_fastqc}"
 OXO_CFG_SKIP_TRIMMING = "{config.skip_trimming}"
 OXO_CFG_TAPS = "{config.taps}"
+OXO_CFG_TAPS_CALLER = "{config.taps_caller}"
+OXO_CFG_METHYL_KIT = "{config.methyl_kit}"
+OXO_CFG_TARGET_REGIONS_FILE = "{config.target_regions_file}"
 OXO_CFG_TARGET_PANELS_MANIFEST = "{config.target_panels_manifest}"
 OXO_CFG_WITH_UMI = "{config.with_umi}"
 
@@ -10878,7 +11012,7 @@ output = [
 ]
 description = "Collate all reports with MultiQC (bwameth branch)"
 when = "!config.skip_multiqc && config.aligner == \"bwameth\""
-depends_on = ["config_guard", "riker_multi", "riker_multi_se", "methurator_plot", "methylsieve", "methylsieve_regions", "methylation_summary", "targeted_methylation_summary_rastair2", "targeted_panels_methylation_summary", "picard_collecthsmetrics", "picard_collecthsmetrics_alt", "picard_collecthsmetrics_bwamem3", "picard_collecthsmetrics_panels", "filter_cov_targets", "filter_cov_panels", "bedtools_intersect", "bedtools_intersect_bwameth", "bedtools_intersect_bwameth_chg", "bedtools_intersect_bwameth_chh", "bedtools_intersect_rastair", "bedtools_intersect_rastair2", "filter_bedgraph_panels", "fgumi_extract", "fgumi_fastq", "fgumi_fastq_se", "fgumi_runall", "fgumi_zipper", "fgumi_dedup", "fgumi_dedup_bwamem3", "fgumi_sort_coordinate", "fgumi_sort_bwamem3", "fgumi_sort_bwamem3_nodedup", "bismark_unmapped", "bismark_unmapped_se", "target_panels_multiqc_config"]
+depends_on = ["config_guard", "riker_multi", "riker_multi_se", "methurator_plot", "methylsieve", "methylsieve_regions", "methylation_summary", "rastair2_summary", "bcftools_stats", "targeted_methylation_summary_rastair2", "targeted_panels_methylation_summary", "picard_collecthsmetrics", "picard_collecthsmetrics_alt", "picard_collecthsmetrics_bwamem3", "picard_collecthsmetrics_panels", "filter_cov_targets", "filter_cov_panels", "bedtools_intersect", "bedtools_intersect_bwameth", "bedtools_intersect_bwameth_chg", "bedtools_intersect_bwameth_chh", "bedtools_intersect_rastair", "bedtools_intersect_rastair2", "filter_bedgraph_panels", "fgumi_extract", "fgumi_fastq", "fgumi_fastq_se", "fgumi_runall", "fgumi_zipper", "fgumi_dedup", "fgumi_dedup_bwamem3", "fgumi_sort_coordinate", "fgumi_sort_bwamem3", "fgumi_sort_bwamem3_nodedup", "bismark_unmapped", "bismark_unmapped_se", "target_panels_multiqc_config"]
 # "any": run when at least one branch's files exist — a single-end sample has
 # no paired-end files and vice versa, and skip_* flags remove whole groups
 optional = "any"
@@ -10902,6 +11036,23 @@ stage_file() {
     esac
     ln -sf "$src" "$WORK/$(basename "$src")" || { echo "error: multiqc: could not stage input $src" >&2; return 1; }
     staged=$((staged + 1))
+}
+stage_summary_dir() {
+    local src="$1" link="$2"
+    [ -d "$src" ] || return 0
+    local f n=0
+    for f in "$src"/*_mqc.tsv; do
+        [ -f "$f" ] || continue
+        [ -s "$f" ] || { echo "error: multiqc: summary table $f is empty" >&2; return 1; }
+        n=$((n + 1))
+    done
+    [ "$n" -gt 0 ] || return 0
+    local src_abs="$src"
+    case "$src_abs" in
+        /*) ;;
+        *) src_abs="$PWD/$src_abs" ;;
+    esac
+    ln -sf "$src_abs" "$WORK/$link" || { echo "error: multiqc: could not stage an optional input into the staging directory" >&2; return 1; }
 }
 samples=()
 IFS=',' read -r -a samples <<< "${OXO_CFG_SAMPLES_LIST}"
@@ -10960,11 +11111,17 @@ if [ "${OXO_CFG_RUN_TARGETED_SEQUENCING}" = "true" ] && [ "${OXO_CFG_COLLECTHSME
         if [ -f "${OXO_CFG_OUT_DIR}/enrichment_metrics/$s.CollectHsMetrics.coverage_metrics" ]; then ln -sf "$out_dir_abs/enrichment_metrics/$s.CollectHsMetrics.coverage_metrics" "$WORK"/ || { echo "error: multiqc: could not stage an optional input into the staging directory" >&2; exit 1; }; fi
     done
 fi
-# rastair 2 outputs: bcftools stats and the per-sample summary directory
-if [ "${OXO_CFG_TAPS_CALLER}" = "rastair2" ] && { [ "${OXO_CFG_TAPS}" = "true" ] || [ "${OXO_CFG_ILLUMINA_5BASE}" = "true" ]; }; then
+# rastair 2 outputs: bcftools stats and the per-sample summary directory.
+# Same route as upstream isTaps(): taps/illumina_5base/bwamem on non-Bismark
+# aligners, only when the rastair 2 caller is selected.
+if [ "${OXO_CFG_TAPS_CALLER}" = "rastair2" ] && [ "${OXO_CFG_ALIGNER}" != "bismark" ] && [ "${OXO_CFG_ALIGNER}" != "bismark_hisat" ] && { [ "${OXO_CFG_TAPS}" = "true" ] || [ "${OXO_CFG_ILLUMINA_5BASE}" = "true" ] || [ "${OXO_CFG_ALIGNER}" = "bwamem" ]; }; then
     for s in $(echo "${OXO_CFG_SAMPLES_LIST}" | tr ',' ' '); do
-        if [ -f "${OXO_CFG_OUT_DIR}/rastair2/bcftools_stats/$s.bcftools_stats.txt" ]; then ln -sf "$out_dir_abs/rastair2/bcftools_stats/$s.bcftools_stats.txt" "$WORK"/ || { echo "error: multiqc: could not stage an optional input into the staging directory" >&2; exit 1; }; fi
-        if [ -d "${OXO_CFG_OUT_DIR}/rastair2/summary/$s" ]; then ln -sf "$out_dir_abs/rastair2/summary/$s" "$WORK"/ || { echo "error: multiqc: could not stage an optional input into the staging directory" >&2; exit 1; }; fi
+        stats="${OXO_CFG_OUT_DIR}/rastair2/bcftools_stats/$s.bcftools_stats.txt"
+        if [ -f "$stats" ]; then
+            [ -s "$stats" ] || { echo "error: multiqc: rastair2 bcftools stats $stats is empty" >&2; exit 1; }
+            ln -sf "$out_dir_abs/rastair2/bcftools_stats/$s.bcftools_stats.txt" "$WORK"/ || { echo "error: multiqc: could not stage an optional input into the staging directory" >&2; exit 1; }
+        fi
+        stage_summary_dir "${OXO_CFG_OUT_DIR}/rastair2/summary/$s" "$s" || exit 1
     done
 fi
 # --------------------------------------------------- optional-route extras
@@ -11011,9 +11168,21 @@ if [ "${OXO_CFG_CONTROL_FASTA}" != "" ] && { [ "${OXO_CFG_ALIGNER}" = "bismark" 
         summary_active=true
     fi
 fi
+taps_route=false
+if [ "${OXO_CFG_ALIGNER}" != "bismark" ] && [ "${OXO_CFG_ALIGNER}" != "bismark_hisat" ]; then
+    if [ "${OXO_CFG_TAPS}" = "true" ] || [ "${OXO_CFG_ILLUMINA_5BASE}" = "true" ] || [ "${OXO_CFG_ALIGNER}" = "bwamem" ]; then taps_route=true; fi
+fi
+rastair2_active=false
+if [ "${OXO_CFG_TAPS_CALLER}" = "rastair2" ] && [ "$taps_route" = true ]; then rastair2_active=true; fi
+# Match upstream 5.0.0 methylation_summary gates: no genome-wide summary on
+# the rastair 2 route, for Bismark NOMe --CX coverage, or when --methyl_kit
+# replaces the MethylDackel bedGraphs on the non-rastair bwa routes.
+if [ "$summary_active" = true ] && [ "$rastair2_active" = true ]; then summary_active=false; fi
+if [ "$summary_active" = true ] && { [ "${OXO_CFG_ALIGNER}" = "bismark" ] || [ "${OXO_CFG_ALIGNER}" = "bismark_hisat" ]; } && [ "${OXO_CFG_NOMESEQ}" = "true" ]; then summary_active=false; fi
+if [ "$summary_active" = true ] && [ "${OXO_CFG_METHYL_KIT}" = "true" ] && [ "$taps_route" != true ] && [ "${OXO_CFG_ALIGNER}" != "bismark" ] && [ "${OXO_CFG_ALIGNER}" != "bismark_hisat" ]; then summary_active=false; fi
 if [ "$summary_active" = true ]; then
     for s in $(echo "${OXO_CFG_SAMPLES_LIST}" | tr ',' ' '); do
-        if [ -d "${OXO_CFG_OUT_DIR}/methylation_summary/$s" ]; then ln -sf "$out_dir_abs/methylation_summary/$s" "$WORK/methylation_summary_$s" || { echo "error: multiqc: could not stage an optional input into the staging directory" >&2; exit 1; }; fi
+        stage_summary_dir "${OXO_CFG_OUT_DIR}/methylation_summary/$s" "methylation_summary_$s" || exit 1
     done
 fi
 # methylsieve whole-BAM and region tables
@@ -11057,13 +11226,21 @@ if [ "${OXO_CFG_RUN_TARGETED_SEQUENCING}" = "true" ] && [ -n "${OXO_CFG_TARGET_P
             if [ -d "${OXO_CFG_OUT_DIR}/targeted/panels/enrichment_metrics/$s" ]; then ln -sf "$out_dir_abs/targeted/panels/enrichment_metrics/$s" "$WORK/panels_hsmetrics_$s" || { echo "error: multiqc: could not stage an optional input into the staging directory" >&2; exit 1; }; fi
         done
     fi
-    for s in $(echo "${OXO_CFG_SAMPLES_LIST}" | tr ',' ' '); do
-        if [ -d "${OXO_CFG_OUT_DIR}/targeted/panels/methylation_summary/$s" ]; then ln -sf "$out_dir_abs/targeted/panels/methylation_summary/$s" "$WORK/panels_summary_$s" || { echo "error: multiqc: could not stage an optional input into the staging directory" >&2; exit 1; }; fi
-    done
+    if [ "${OXO_CFG_RUN_TARGETED_SEQUENCING}" = "true" ] && [ -n "${OXO_CFG_TARGET_PANELS_MANIFEST}" ] \
+        && { [ "${OXO_CFG_RUN_METHYLATION_SUMMARY}" = "true" ] || [ "${OXO_CFG_CONTROL_CONTIGS}" != "" ]; } \
+        && ! { { [ "${OXO_CFG_ALIGNER}" = "bismark" ] || [ "${OXO_CFG_ALIGNER}" = "bismark_hisat" ]; } && [ "${OXO_CFG_NOMESEQ}" = "true" ]; } \
+        && ! { [ "${OXO_CFG_METHYL_KIT}" = "true" ] && [ "$taps_route" != true ] && [ "${OXO_CFG_ALIGNER}" != "bismark" ] && [ "${OXO_CFG_ALIGNER}" != "bismark_hisat" ]; }; then
+        for s in $(echo "${OXO_CFG_SAMPLES_LIST}" | tr ',' ' '); do
+            stage_summary_dir "${OXO_CFG_OUT_DIR}/targeted/panels/methylation_summary/$s" "panels_summary_$s" || exit 1
+        done
+    fi
 fi
-if [ "${OXO_CFG_RUN_TARGETED_SEQUENCING}" = "true" ]; then
+if [ "${OXO_CFG_RUN_TARGETED_SEQUENCING}" = "true" ] \
+    && [ -n "${OXO_CFG_TARGET_REGIONS_FILE}" ] \
+    && [ "${OXO_CFG_TAPS_CALLER}" = "rastair2" ] && [ "$rastair2_active" = true ] \
+    && { [ "${OXO_CFG_RUN_METHYLATION_SUMMARY}" = "true" ] || [ "${OXO_CFG_CONTROL_CONTIGS}" != "" ]; }; then
     for s in $(echo "${OXO_CFG_SAMPLES_LIST}" | tr ',' ' '); do
-        if [ -d "${OXO_CFG_OUT_DIR}/targeted/panel_summary/$s" ]; then ln -sf "$out_dir_abs/targeted/panel_summary/$s" "$WORK/panel_summary_$s" || { echo "error: multiqc: could not stage an optional input into the staging directory" >&2; exit 1; }; fi
+        stage_summary_dir "${OXO_CFG_OUT_DIR}/targeted/panel_summary/$s" "panel_summary_$s" || exit 1
     done
 fi
 # Pass every config-derived value as a Bash array element so spaces and
@@ -11125,6 +11302,8 @@ OXO_CFG_SKIP_DEDUPLICATION = "{config.skip_deduplication}"
 OXO_CFG_SKIP_FASTQC = "{config.skip_fastqc}"
 OXO_CFG_SKIP_TRIMMING = "{config.skip_trimming}"
 OXO_CFG_TAPS = "{config.taps}"
+OXO_CFG_METHYL_KIT = "{config.methyl_kit}"
+OXO_CFG_TARGET_REGIONS_FILE = "{config.target_regions_file}"
 OXO_CFG_TAPS_CALLER = "{config.taps_caller}"
 OXO_CFG_TARGET_PANELS_MANIFEST = "{config.target_panels_manifest}"
 OXO_CFG_WITH_UMI = "{config.with_umi}"
@@ -11160,7 +11339,7 @@ output = [
 ]
 description = "Collate all reports with MultiQC (bwamem branch)"
 when = "!config.skip_multiqc && config.aligner == \"bwamem\""
-depends_on = ["config_guard", "riker_multi", "riker_multi_se", "methurator_plot", "methylsieve", "methylsieve_regions", "methylation_summary", "targeted_methylation_summary_rastair2", "targeted_panels_methylation_summary", "picard_collecthsmetrics", "picard_collecthsmetrics_alt", "picard_collecthsmetrics_bwamem3", "picard_collecthsmetrics_panels", "filter_cov_targets", "filter_cov_panels", "bedtools_intersect", "bedtools_intersect_bwameth", "bedtools_intersect_bwameth_chg", "bedtools_intersect_bwameth_chh", "bedtools_intersect_rastair", "bedtools_intersect_rastair2", "filter_bedgraph_panels", "fgumi_extract", "fgumi_fastq", "fgumi_fastq_se", "fgumi_runall", "fgumi_zipper", "fgumi_dedup", "fgumi_dedup_bwamem3", "fgumi_sort_coordinate", "fgumi_sort_bwamem3", "fgumi_sort_bwamem3_nodedup", "bismark_unmapped", "bismark_unmapped_se", "target_panels_multiqc_config"]
+depends_on = ["config_guard", "riker_multi", "riker_multi_se", "methurator_plot", "methylsieve", "methylsieve_regions", "methylation_summary", "rastair2_summary", "bcftools_stats", "targeted_methylation_summary_rastair2", "targeted_panels_methylation_summary", "picard_collecthsmetrics", "picard_collecthsmetrics_alt", "picard_collecthsmetrics_bwamem3", "picard_collecthsmetrics_panels", "filter_cov_targets", "filter_cov_panels", "bedtools_intersect", "bedtools_intersect_bwameth", "bedtools_intersect_bwameth_chg", "bedtools_intersect_bwameth_chh", "bedtools_intersect_rastair", "bedtools_intersect_rastair2", "filter_bedgraph_panels", "fgumi_extract", "fgumi_fastq", "fgumi_fastq_se", "fgumi_runall", "fgumi_zipper", "fgumi_dedup", "fgumi_dedup_bwamem3", "fgumi_sort_coordinate", "fgumi_sort_bwamem3", "fgumi_sort_bwamem3_nodedup", "bismark_unmapped", "bismark_unmapped_se", "target_panels_multiqc_config"]
 # "any": run when at least one branch's files exist — a single-end sample has
 # no paired-end files and vice versa, and skip_* flags remove whole groups
 optional = "any"
@@ -11184,6 +11363,23 @@ stage_file() {
     esac
     ln -sf "$src" "$WORK/$(basename "$src")" || { echo "error: multiqc: could not stage input $src" >&2; return 1; }
     staged=$((staged + 1))
+}
+stage_summary_dir() {
+    local src="$1" link="$2"
+    [ -d "$src" ] || return 0
+    local f n=0
+    for f in "$src"/*_mqc.tsv; do
+        [ -f "$f" ] || continue
+        [ -s "$f" ] || { echo "error: multiqc: summary table $f is empty" >&2; return 1; }
+        n=$((n + 1))
+    done
+    [ "$n" -gt 0 ] || return 0
+    local src_abs="$src"
+    case "$src_abs" in
+        /*) ;;
+        *) src_abs="$PWD/$src_abs" ;;
+    esac
+    ln -sf "$src_abs" "$WORK/$link" || { echo "error: multiqc: could not stage an optional input into the staging directory" >&2; return 1; }
 }
 samples=()
 IFS=',' read -r -a samples <<< "${OXO_CFG_SAMPLES_LIST}"
@@ -11243,10 +11439,17 @@ if [ "${OXO_CFG_RUN_TARGETED_SEQUENCING}" = "true" ] && [ "${OXO_CFG_COLLECTHSME
     done
 fi
 # rastair 2 outputs: bcftools stats and the per-sample summary directory
-if [ "${OXO_CFG_TAPS_CALLER}" = "rastair2" ]; then
+# rastair 2 outputs: bcftools stats and the per-sample summary directory.
+# Same route as upstream isTaps(): taps/illumina_5base/bwamem on non-Bismark
+# aligners, only when the rastair 2 caller is selected.
+if [ "${OXO_CFG_TAPS_CALLER}" = "rastair2" ] && [ "${OXO_CFG_ALIGNER}" != "bismark" ] && [ "${OXO_CFG_ALIGNER}" != "bismark_hisat" ] && { [ "${OXO_CFG_TAPS}" = "true" ] || [ "${OXO_CFG_ILLUMINA_5BASE}" = "true" ] || [ "${OXO_CFG_ALIGNER}" = "bwamem" ]; }; then
     for s in $(echo "${OXO_CFG_SAMPLES_LIST}" | tr ',' ' '); do
-        if [ -f "${OXO_CFG_OUT_DIR}/rastair2/bcftools_stats/$s.bcftools_stats.txt" ]; then ln -sf "$out_dir_abs/rastair2/bcftools_stats/$s.bcftools_stats.txt" "$WORK"/ || { echo "error: multiqc: could not stage an optional input into the staging directory" >&2; exit 1; }; fi
-        if [ -d "${OXO_CFG_OUT_DIR}/rastair2/summary/$s" ]; then ln -sf "$out_dir_abs/rastair2/summary/$s" "$WORK"/ || { echo "error: multiqc: could not stage an optional input into the staging directory" >&2; exit 1; }; fi
+        stats="${OXO_CFG_OUT_DIR}/rastair2/bcftools_stats/$s.bcftools_stats.txt"
+        if [ -f "$stats" ]; then
+            [ -s "$stats" ] || { echo "error: multiqc: rastair2 bcftools stats $stats is empty" >&2; exit 1; }
+            ln -sf "$out_dir_abs/rastair2/bcftools_stats/$s.bcftools_stats.txt" "$WORK"/ || { echo "error: multiqc: could not stage an optional input into the staging directory" >&2; exit 1; }
+        fi
+        stage_summary_dir "${OXO_CFG_OUT_DIR}/rastair2/summary/$s" "$s" || exit 1
     done
 fi
 # --------------------------------------------------- optional-route extras
@@ -11293,9 +11496,21 @@ if [ "${OXO_CFG_CONTROL_FASTA}" != "" ] && { [ "${OXO_CFG_ALIGNER}" = "bismark" 
         summary_active=true
     fi
 fi
+taps_route=false
+if [ "${OXO_CFG_ALIGNER}" != "bismark" ] && [ "${OXO_CFG_ALIGNER}" != "bismark_hisat" ]; then
+    if [ "${OXO_CFG_TAPS}" = "true" ] || [ "${OXO_CFG_ILLUMINA_5BASE}" = "true" ] || [ "${OXO_CFG_ALIGNER}" = "bwamem" ]; then taps_route=true; fi
+fi
+rastair2_active=false
+if [ "${OXO_CFG_TAPS_CALLER}" = "rastair2" ] && [ "$taps_route" = true ]; then rastair2_active=true; fi
+# Match upstream 5.0.0 methylation_summary gates: no genome-wide summary on
+# the rastair 2 route, for Bismark NOMe --CX coverage, or when --methyl_kit
+# replaces the MethylDackel bedGraphs on the non-rastair bwa routes.
+if [ "$summary_active" = true ] && [ "$rastair2_active" = true ]; then summary_active=false; fi
+if [ "$summary_active" = true ] && { [ "${OXO_CFG_ALIGNER}" = "bismark" ] || [ "${OXO_CFG_ALIGNER}" = "bismark_hisat" ]; } && [ "${OXO_CFG_NOMESEQ}" = "true" ]; then summary_active=false; fi
+if [ "$summary_active" = true ] && [ "${OXO_CFG_METHYL_KIT}" = "true" ] && [ "$taps_route" != true ] && [ "${OXO_CFG_ALIGNER}" != "bismark" ] && [ "${OXO_CFG_ALIGNER}" != "bismark_hisat" ]; then summary_active=false; fi
 if [ "$summary_active" = true ]; then
     for s in $(echo "${OXO_CFG_SAMPLES_LIST}" | tr ',' ' '); do
-        if [ -d "${OXO_CFG_OUT_DIR}/methylation_summary/$s" ]; then ln -sf "$out_dir_abs/methylation_summary/$s" "$WORK/methylation_summary_$s" || { echo "error: multiqc: could not stage an optional input into the staging directory" >&2; exit 1; }; fi
+        stage_summary_dir "${OXO_CFG_OUT_DIR}/methylation_summary/$s" "methylation_summary_$s" || exit 1
     done
 fi
 # methylsieve whole-BAM and region tables
@@ -11339,13 +11554,21 @@ if [ "${OXO_CFG_RUN_TARGETED_SEQUENCING}" = "true" ] && [ -n "${OXO_CFG_TARGET_P
             if [ -d "${OXO_CFG_OUT_DIR}/targeted/panels/enrichment_metrics/$s" ]; then ln -sf "$out_dir_abs/targeted/panels/enrichment_metrics/$s" "$WORK/panels_hsmetrics_$s" || { echo "error: multiqc: could not stage an optional input into the staging directory" >&2; exit 1; }; fi
         done
     fi
-    for s in $(echo "${OXO_CFG_SAMPLES_LIST}" | tr ',' ' '); do
-        if [ -d "${OXO_CFG_OUT_DIR}/targeted/panels/methylation_summary/$s" ]; then ln -sf "$out_dir_abs/targeted/panels/methylation_summary/$s" "$WORK/panels_summary_$s" || { echo "error: multiqc: could not stage an optional input into the staging directory" >&2; exit 1; }; fi
-    done
+    if [ "${OXO_CFG_RUN_TARGETED_SEQUENCING}" = "true" ] && [ -n "${OXO_CFG_TARGET_PANELS_MANIFEST}" ] \
+        && { [ "${OXO_CFG_RUN_METHYLATION_SUMMARY}" = "true" ] || [ "${OXO_CFG_CONTROL_CONTIGS}" != "" ]; } \
+        && ! { { [ "${OXO_CFG_ALIGNER}" = "bismark" ] || [ "${OXO_CFG_ALIGNER}" = "bismark_hisat" ]; } && [ "${OXO_CFG_NOMESEQ}" = "true" ]; } \
+        && ! { [ "${OXO_CFG_METHYL_KIT}" = "true" ] && [ "$taps_route" != true ] && [ "${OXO_CFG_ALIGNER}" != "bismark" ] && [ "${OXO_CFG_ALIGNER}" != "bismark_hisat" ]; }; then
+        for s in $(echo "${OXO_CFG_SAMPLES_LIST}" | tr ',' ' '); do
+            stage_summary_dir "${OXO_CFG_OUT_DIR}/targeted/panels/methylation_summary/$s" "panels_summary_$s" || exit 1
+        done
+    fi
 fi
-if [ "${OXO_CFG_RUN_TARGETED_SEQUENCING}" = "true" ]; then
+if [ "${OXO_CFG_RUN_TARGETED_SEQUENCING}" = "true" ] \
+    && [ -n "${OXO_CFG_TARGET_REGIONS_FILE}" ] \
+    && [ "${OXO_CFG_TAPS_CALLER}" = "rastair2" ] && [ "$rastair2_active" = true ] \
+    && { [ "${OXO_CFG_RUN_METHYLATION_SUMMARY}" = "true" ] || [ "${OXO_CFG_CONTROL_CONTIGS}" != "" ]; }; then
     for s in $(echo "${OXO_CFG_SAMPLES_LIST}" | tr ',' ' '); do
-        if [ -d "${OXO_CFG_OUT_DIR}/targeted/panel_summary/$s" ]; then ln -sf "$out_dir_abs/targeted/panel_summary/$s" "$WORK/panel_summary_$s" || { echo "error: multiqc: could not stage an optional input into the staging directory" >&2; exit 1; }; fi
+        stage_summary_dir "${OXO_CFG_OUT_DIR}/targeted/panel_summary/$s" "panel_summary_$s" || exit 1
     done
 fi
 # Pass every config-derived value as a Bash array element so spaces and
@@ -11406,6 +11629,8 @@ OXO_CFG_SKIP_DEDUPLICATION = "{config.skip_deduplication}"
 OXO_CFG_SKIP_FASTQC = "{config.skip_fastqc}"
 OXO_CFG_SKIP_TRIMMING = "{config.skip_trimming}"
 OXO_CFG_TAPS = "{config.taps}"
+OXO_CFG_METHYL_KIT = "{config.methyl_kit}"
+OXO_CFG_TARGET_REGIONS_FILE = "{config.target_regions_file}"
 OXO_CFG_TAPS_CALLER = "{config.taps_caller}"
 OXO_CFG_TARGET_PANELS_MANIFEST = "{config.target_panels_manifest}"
 OXO_CFG_WITH_UMI = "{config.with_umi}"
@@ -11440,7 +11665,7 @@ output = [
 ]
 description = "Collate all reports with MultiQC (bwamem3 branch)"
 when = "!config.skip_multiqc && config.aligner == \"bwamem3\""
-depends_on = ["config_guard", "riker_multi", "riker_multi_se", "methurator_plot", "methylsieve", "methylsieve_regions", "methylation_summary", "targeted_methylation_summary_rastair2", "targeted_panels_methylation_summary", "picard_collecthsmetrics", "picard_collecthsmetrics_alt", "picard_collecthsmetrics_bwamem3", "picard_collecthsmetrics_panels", "filter_cov_targets", "filter_cov_panels", "bedtools_intersect", "bedtools_intersect_bwameth", "bedtools_intersect_bwameth_chg", "bedtools_intersect_bwameth_chh", "bedtools_intersect_rastair", "bedtools_intersect_rastair2", "filter_bedgraph_panels", "fgumi_extract", "fgumi_fastq", "fgumi_fastq_se", "fgumi_runall", "fgumi_zipper", "fgumi_dedup", "fgumi_dedup_bwamem3", "fgumi_sort_coordinate", "fgumi_sort_bwamem3", "fgumi_sort_bwamem3_nodedup", "bismark_unmapped", "bismark_unmapped_se", "target_panels_multiqc_config"]
+depends_on = ["config_guard", "riker_multi", "riker_multi_se", "methurator_plot", "methylsieve", "methylsieve_regions", "methylation_summary", "rastair2_summary", "bcftools_stats", "targeted_methylation_summary_rastair2", "targeted_panels_methylation_summary", "picard_collecthsmetrics", "picard_collecthsmetrics_alt", "picard_collecthsmetrics_bwamem3", "picard_collecthsmetrics_panels", "filter_cov_targets", "filter_cov_panels", "bedtools_intersect", "bedtools_intersect_bwameth", "bedtools_intersect_bwameth_chg", "bedtools_intersect_bwameth_chh", "bedtools_intersect_rastair", "bedtools_intersect_rastair2", "filter_bedgraph_panels", "fgumi_extract", "fgumi_fastq", "fgumi_fastq_se", "fgumi_runall", "fgumi_zipper", "fgumi_dedup", "fgumi_dedup_bwamem3", "fgumi_sort_coordinate", "fgumi_sort_bwamem3", "fgumi_sort_bwamem3_nodedup", "bismark_unmapped", "bismark_unmapped_se", "target_panels_multiqc_config"]
 optional = "any"
 shell = """
 SCRATCH=$(mktemp -d "${TMPDIR:-/tmp}/multiqc_bwamem3.XXXXXX") || exit 1
@@ -11461,6 +11686,23 @@ stage_file() {
     esac
     ln -sf "$src" "$WORK/$(basename "$src")" || { echo "error: multiqc: could not stage input $src" >&2; return 1; }
     staged=$((staged + 1))
+}
+stage_summary_dir() {
+    local src="$1" link="$2"
+    [ -d "$src" ] || return 0
+    local f n=0
+    for f in "$src"/*_mqc.tsv; do
+        [ -f "$f" ] || continue
+        [ -s "$f" ] || { echo "error: multiqc: summary table $f is empty" >&2; return 1; }
+        n=$((n + 1))
+    done
+    [ "$n" -gt 0 ] || return 0
+    local src_abs="$src"
+    case "$src_abs" in
+        /*) ;;
+        *) src_abs="$PWD/$src_abs" ;;
+    esac
+    ln -sf "$src_abs" "$WORK/$link" || { echo "error: multiqc: could not stage an optional input into the staging directory" >&2; return 1; }
 }
 samples=()
 IFS=',' read -r -a samples <<< "${OXO_CFG_SAMPLES_LIST}"
@@ -11531,10 +11773,17 @@ if [ "${OXO_CFG_RUN_TARGETED_SEQUENCING}" = "true" ] && [ "${OXO_CFG_COLLECTHSME
         if [ -f "${OXO_CFG_OUT_DIR}/enrichment_metrics/$s.CollectHsMetrics.coverage_metrics" ]; then ln -sf "$out_dir_abs/enrichment_metrics/$s.CollectHsMetrics.coverage_metrics" "$WORK"/ || { echo "error: multiqc: could not stage an optional input into the staging directory" >&2; exit 1; }; fi
     done
 fi
-if [ "${OXO_CFG_TAPS_CALLER}" = "rastair2" ]; then
+# rastair 2 outputs: bcftools stats and the per-sample summary directory.
+# Same route as upstream isTaps(): taps/illumina_5base/bwamem on non-Bismark
+# aligners, only when the rastair 2 caller is selected.
+if [ "${OXO_CFG_TAPS_CALLER}" = "rastair2" ] && [ "${OXO_CFG_ALIGNER}" != "bismark" ] && [ "${OXO_CFG_ALIGNER}" != "bismark_hisat" ] && { [ "${OXO_CFG_TAPS}" = "true" ] || [ "${OXO_CFG_ILLUMINA_5BASE}" = "true" ] || [ "${OXO_CFG_ALIGNER}" = "bwamem" ]; }; then
     for s in $(echo "${OXO_CFG_SAMPLES_LIST}" | tr ',' ' '); do
-        if [ -f "${OXO_CFG_OUT_DIR}/rastair2/bcftools_stats/$s.bcftools_stats.txt" ]; then ln -sf "$out_dir_abs/rastair2/bcftools_stats/$s.bcftools_stats.txt" "$WORK"/ || { echo "error: multiqc: could not stage an optional input into the staging directory" >&2; exit 1; }; fi
-        if [ -d "${OXO_CFG_OUT_DIR}/rastair2/summary/$s" ]; then ln -sf "$out_dir_abs/rastair2/summary/$s" "$WORK"/ || { echo "error: multiqc: could not stage an optional input into the staging directory" >&2; exit 1; }; fi
+        stats="${OXO_CFG_OUT_DIR}/rastair2/bcftools_stats/$s.bcftools_stats.txt"
+        if [ -f "$stats" ]; then
+            [ -s "$stats" ] || { echo "error: multiqc: rastair2 bcftools stats $stats is empty" >&2; exit 1; }
+            ln -sf "$out_dir_abs/rastair2/bcftools_stats/$s.bcftools_stats.txt" "$WORK"/ || { echo "error: multiqc: could not stage an optional input into the staging directory" >&2; exit 1; }
+        fi
+        stage_summary_dir "${OXO_CFG_OUT_DIR}/rastair2/summary/$s" "$s" || exit 1
     done
 fi
 # --------------------------------------------------- optional-route extras
@@ -11581,9 +11830,21 @@ if [ "${OXO_CFG_CONTROL_FASTA}" != "" ] && { [ "${OXO_CFG_ALIGNER}" = "bismark" 
         summary_active=true
     fi
 fi
+taps_route=false
+if [ "${OXO_CFG_ALIGNER}" != "bismark" ] && [ "${OXO_CFG_ALIGNER}" != "bismark_hisat" ]; then
+    if [ "${OXO_CFG_TAPS}" = "true" ] || [ "${OXO_CFG_ILLUMINA_5BASE}" = "true" ] || [ "${OXO_CFG_ALIGNER}" = "bwamem" ]; then taps_route=true; fi
+fi
+rastair2_active=false
+if [ "${OXO_CFG_TAPS_CALLER}" = "rastair2" ] && [ "$taps_route" = true ]; then rastair2_active=true; fi
+# Match upstream 5.0.0 methylation_summary gates: no genome-wide summary on
+# the rastair 2 route, for Bismark NOMe --CX coverage, or when --methyl_kit
+# replaces the MethylDackel bedGraphs on the non-rastair bwa routes.
+if [ "$summary_active" = true ] && [ "$rastair2_active" = true ]; then summary_active=false; fi
+if [ "$summary_active" = true ] && { [ "${OXO_CFG_ALIGNER}" = "bismark" ] || [ "${OXO_CFG_ALIGNER}" = "bismark_hisat" ]; } && [ "${OXO_CFG_NOMESEQ}" = "true" ]; then summary_active=false; fi
+if [ "$summary_active" = true ] && [ "${OXO_CFG_METHYL_KIT}" = "true" ] && [ "$taps_route" != true ] && [ "${OXO_CFG_ALIGNER}" != "bismark" ] && [ "${OXO_CFG_ALIGNER}" != "bismark_hisat" ]; then summary_active=false; fi
 if [ "$summary_active" = true ]; then
     for s in $(echo "${OXO_CFG_SAMPLES_LIST}" | tr ',' ' '); do
-        if [ -d "${OXO_CFG_OUT_DIR}/methylation_summary/$s" ]; then ln -sf "$out_dir_abs/methylation_summary/$s" "$WORK/methylation_summary_$s" || { echo "error: multiqc: could not stage an optional input into the staging directory" >&2; exit 1; }; fi
+        stage_summary_dir "${OXO_CFG_OUT_DIR}/methylation_summary/$s" "methylation_summary_$s" || exit 1
     done
 fi
 # methylsieve whole-BAM and region tables
@@ -11627,13 +11888,21 @@ if [ "${OXO_CFG_RUN_TARGETED_SEQUENCING}" = "true" ] && [ -n "${OXO_CFG_TARGET_P
             if [ -d "${OXO_CFG_OUT_DIR}/targeted/panels/enrichment_metrics/$s" ]; then ln -sf "$out_dir_abs/targeted/panels/enrichment_metrics/$s" "$WORK/panels_hsmetrics_$s" || { echo "error: multiqc: could not stage an optional input into the staging directory" >&2; exit 1; }; fi
         done
     fi
-    for s in $(echo "${OXO_CFG_SAMPLES_LIST}" | tr ',' ' '); do
-        if [ -d "${OXO_CFG_OUT_DIR}/targeted/panels/methylation_summary/$s" ]; then ln -sf "$out_dir_abs/targeted/panels/methylation_summary/$s" "$WORK/panels_summary_$s" || { echo "error: multiqc: could not stage an optional input into the staging directory" >&2; exit 1; }; fi
-    done
+    if [ "${OXO_CFG_RUN_TARGETED_SEQUENCING}" = "true" ] && [ -n "${OXO_CFG_TARGET_PANELS_MANIFEST}" ] \
+        && { [ "${OXO_CFG_RUN_METHYLATION_SUMMARY}" = "true" ] || [ "${OXO_CFG_CONTROL_CONTIGS}" != "" ]; } \
+        && ! { { [ "${OXO_CFG_ALIGNER}" = "bismark" ] || [ "${OXO_CFG_ALIGNER}" = "bismark_hisat" ]; } && [ "${OXO_CFG_NOMESEQ}" = "true" ]; } \
+        && ! { [ "${OXO_CFG_METHYL_KIT}" = "true" ] && [ "$taps_route" != true ] && [ "${OXO_CFG_ALIGNER}" != "bismark" ] && [ "${OXO_CFG_ALIGNER}" != "bismark_hisat" ]; }; then
+        for s in $(echo "${OXO_CFG_SAMPLES_LIST}" | tr ',' ' '); do
+            stage_summary_dir "${OXO_CFG_OUT_DIR}/targeted/panels/methylation_summary/$s" "panels_summary_$s" || exit 1
+        done
+    fi
 fi
-if [ "${OXO_CFG_RUN_TARGETED_SEQUENCING}" = "true" ]; then
+if [ "${OXO_CFG_RUN_TARGETED_SEQUENCING}" = "true" ] \
+    && [ -n "${OXO_CFG_TARGET_REGIONS_FILE}" ] \
+    && [ "${OXO_CFG_TAPS_CALLER}" = "rastair2" ] && [ "$rastair2_active" = true ] \
+    && { [ "${OXO_CFG_RUN_METHYLATION_SUMMARY}" = "true" ] || [ "${OXO_CFG_CONTROL_CONTIGS}" != "" ]; }; then
     for s in $(echo "${OXO_CFG_SAMPLES_LIST}" | tr ',' ' '); do
-        if [ -d "${OXO_CFG_OUT_DIR}/targeted/panel_summary/$s" ]; then ln -sf "$out_dir_abs/targeted/panel_summary/$s" "$WORK/panel_summary_$s" || { echo "error: multiqc: could not stage an optional input into the staging directory" >&2; exit 1; }; fi
+        stage_summary_dir "${OXO_CFG_OUT_DIR}/targeted/panel_summary/$s" "panel_summary_$s" || exit 1
     done
 fi
 # Pass every config-derived value as a Bash array element so spaces and
@@ -11691,6 +11960,8 @@ OXO_CFG_SKIP_DEDUPLICATION = "{config.skip_deduplication}"
 OXO_CFG_SKIP_FASTQC = "{config.skip_fastqc}"
 OXO_CFG_SKIP_TRIMMING = "{config.skip_trimming}"
 OXO_CFG_TAPS = "{config.taps}"
+OXO_CFG_METHYL_KIT = "{config.methyl_kit}"
+OXO_CFG_TARGET_REGIONS_FILE = "{config.target_regions_file}"
 OXO_CFG_TAPS_CALLER = "{config.taps_caller}"
 OXO_CFG_TARGET_PANELS_MANIFEST = "{config.target_panels_manifest}"
 OXO_CFG_WITH_UMI = "{config.with_umi}"

@@ -888,7 +888,7 @@ STUB
 ( cd "$SB" && PATH="$SB/stubs:$PATH" STUB_LOG="$SB/calls.log" \
     bash "$TMPDIR_TEST/opt-r8wm-se.sh" ) > "$TMPDIR_TEST/opt-r8wm-se.log" 2>&1 \
     || { cat "$TMPDIR_TEST/opt-r8wm-se.log" >&2; fail "rastair_call_bwamem single-end shell failed"; }
-grep -q 'warning: rastair 0.8 (--taps_caller rastair) only calls properly paired reads, so single-end sample S3 gets no methylation calls' \
+grep -q '^warning: rastair 0.8 (--taps_caller rastair) only calls properly paired reads, so single-end sample S3 gets no methylation calls' \
     "$TMPDIR_TEST/opt-r8wm-se.log" || fail "rastair_call_bwamem single-end warning missing"
 grep -q '^chr1	900	+	1	1$' "$SB/results/rastair/call/S3.rastair_call.txt" \
     || fail "rastair_call_bwamem single-end branch did not continue and publish the call"
