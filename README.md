@@ -315,6 +315,11 @@ up at plan time and checked by `endedness_guard` (which runs before
   prefix (e.g. `S1` vs `S1_extra`) therefore never contributes reads to
   another sample, and the concatenated `cat_fastq` outputs contain only the
   sample's own reads (direct+unit inputs concatenate in sorted glob order).
+  With nested declared direct siblings (`S1`, `S1_extra`, `S1_extra_more`)
+  the engine's greedy `input_groups` parser can still instantiate
+  `cat_fastq_r1_S1_extra` (from `S1_extra_more_R1.fastq.gz` matching sample
+  `S1_extra`, unit `more`), but the shell excludes the declared sibling's
+  direct file so its output remains own-only.
   Every PE unit must have both R1 and R2 and SE samples must have no R2 unit;
   partial multi-unit pairs, mixed direct/unit naming for one sample, and
   mixed single/paired-end units fail closed (with a message distinguishing
@@ -322,7 +327,20 @@ up at plan time and checked by `endedness_guard` (which runs before
   5.0.0's rejection of mixed datatypes across runs of one sample;
 - a PE row with no `_R2` reads (direct or any unit), an SE row with `_R2`
   reads, an SE row with `single_end_mode = false`, or a sample with no `_R1`
-  reads fails in `endedness_guard` with `error: endedness_guard: ...`;
+  reads fails in `endedness_guard` with `error: endedness_guard: ...` when the
+  guard executes. Two engine-level caveats: (1) for an SE-only selection
+  (e.g. an `SE` metadata row with `single_end_mode = false` and
+  `--samples first:1 -t endedness_guard`), engine planning validation can
+  reject the run before the guard runs
+  (`validation error: rule 'bismark_summary' declares expand_inputs but has
+  zero concrete inputs`, rc=1, still fail-closed) because the SE-skipped
+  rules leave no concrete inputs; in a mixed PE/SE cohort the guard executes
+  and fails with its own message. (2) Because `endedness_guard` declares no
+  inputs/outputs, after a successful run in the same `out_dir`/`.oxo-flow`,
+  changing raw reads without changing metadata or the shell and re-running
+  without `--rerun` can report
+  `endedness_guard_cohort_<sample> (already completed)` (rc=0); pass
+  `--rerun` or use fresh state to re-execute the guard and fail;
 - upstream nf-core/methylseq derives `single_end` per row from the absence of
   `fastq_2` in the samplesheet; the port instead looks the row up at plan
   time and verifies the sheet against the actual reads in `endedness_guard`
@@ -678,21 +696,34 @@ hardening:
   dry-run shells rendered `endedness=""`. The workflow now activates `metadata/samples.tsv` with a
   required `endedness` enum (`PE`, `SE`) and adds `endedness_guard` as the
   dependency root (`config_guard` depends on it). `validate` loads the
-  three fixture rows without the warning; `dry-run` and expanded shells
-  render `endedness="PE"` / `endedness="SE"` with no empty or unexpanded
-  placeholder in either cohort; schema mutations produce `META-005` (bad
-  enum) and `META-001` (missing required column); guard runtime branches
-  fail closed on missing rows/reads, SE with R2 (direct and unit), PE without
-  R2, SE without `single_end_mode`, and partial multi-unit R1/R2 pairs.
-  Sibling-prefix probes declare `S1` and `S1_extra` together and cover SE
-  `S1` beside unit-named or direct `S1_extra` reads, PE `S1` missing R2 with
-  only sibling R2 present, `S1_extra` owning its own direct/unit files, and
-  direct/unit mate mismatches with accurate missing-unit messages; complete
-  mixed direct+unit naming for one sample is rejected. Full-plan/output
-  `cat_fastq` tests run dry-run/debug and execute the rendered `cat_fastq_r1`
-  and `cat_fastq_r2` shells for SE and PE declared-sibling direct fixtures,
-  sibling unit-named fixtures, and mixed direct+unit fixtures: they assert
-  the engine creates no `cat_fastq` instance for a direct sibling, the
+  three fixture rows without the endedness-column warning (validate rc=0;
+  base emitted 0 `warning [` lines and head emits exactly 1:
+  `warning [SCI-AGG-RACE]` on `endedness_guard`, because the guard fans out
+  per sample without keyed outputs — it is shell-only and idempotent;
+  `dry-run` emits 0 `warning [` lines). `lint` has 0 errors and on head
+  emits 177 `warning [` lines (121 W023, 50 W033, 6 W035) versus 225 on base
+  (52 W041 gone; W023 120→121 and W035 3→6, all new ones on `endedness_guard`:
+  1 W023 command substitution and 3 W035 glob-without-inputs warnings).
+  `dry-run` and expanded shells render `endedness="PE"` / `endedness="SE"`
+  with no empty or unexpanded placeholder in either cohort; schema mutations
+  produce `META-005` (bad enum) and `META-001` (missing required column);
+  guard runtime branches fail closed on missing rows/reads, SE with R2
+  (direct and unit), PE without R2, SE without `single_end_mode`, and
+  partial multi-unit R1/R2 pairs (see [Single-end mode](#single-end-mode)
+  for the SE-only planning-validation caveat and the checkpoint `--rerun`
+  caveat). Sibling-prefix probes declare `S1` and
+  `S1_extra` together and cover SE `S1` beside unit-named or direct
+  `S1_extra` reads, PE `S1` missing R2 with only sibling R2 present,
+  `S1_extra` owning its own direct/unit files, and direct/unit mate
+  mismatches with accurate missing-unit messages; complete mixed direct+unit
+  naming for one sample is rejected. Full-plan/output `cat_fastq` tests run
+  dry-run/debug and execute the rendered `cat_fastq_r1` and `cat_fastq_r2`
+  shells for SE and PE declared-sibling direct fixtures, sibling unit-named
+  fixtures, and mixed direct+unit fixtures: they assert the engine creates
+  no `cat_fastq` instance for a direct sibling in the tested two-sample
+  `S1`/`S1_extra` fixtures (with nested declared direct siblings `S1`,
+  `S1_extra`, `S1_extra_more` the engine does create `cat_fastq_r1_S1_extra`
+  from the greedy pattern, but its shell output remains own-only), the
   created instance shell selects only the sample's own reads, outputs
   contain exactly those reads (sorted glob order for mixed direct+unit), and
   mutant runs (declared-sibling exclusion or direct-file inclusion removed)
@@ -711,7 +742,10 @@ hardening:
   128 `when_false`, 2 `input_groups` no match), the engine default plan
   listing on oxo-flow 0.38.1 (13 rules / 21 instances run, 103
   `skip_when_false`, 27 absent), and per-rule evidence compiled only from
-  runtime markers written by shells that actually executed to completion.
+  runtime markers written by shells that actually executed to their end (or
+  explicit final exit). The marker records execution, not success:
+  expected-failure/fail-closed probes also contribute evidence, while their
+  tests assert the expected pass/fail outcome separately.
   `test/check_branch_coverage.py` recomputes the workflow model, plan and
   evidence, validates summary aggregates (rule/plan/executed counts and
   listings) against the recomputed model/plan/evidence, and checks that each
@@ -724,15 +758,24 @@ hardening:
   variants). Cross-rule names, unknown names, and arbitrary suffixes after a
   real rule prefix (e.g. `bismark_align_cohort_FAKE` or
   `config_guard_FAKE`) are rejected even when the evidence log, inventory
-  instance list and summary counts agree. Evidence lines may carry a fifth
-  label field; `mutant`-labeled runs are recorded for audit but excluded from
-  production evidence. 23 mutated inventory/evidence checks (when/atom, rule
-  additions/removals, config outcomes, metadata rows, plan conflicts/listing,
-  runtime evidence, live-observed list, inactive metadata, summary aggregate
-  drift, wrong-rule/cross-prefix/unknown/fake-suffix/fake-singleton evidence
+  instance list and summary counts agree. This evidence validation is
+  closed-set shape/sample-set validation, not plan/provenance
+  authentication: a fabricated line with a real rule and known sample in a
+  valid shape (e.g. `fastqc_se_cohort_S1` — `S1` is a known sample even
+  though the SE fixture test uses `S3`) is accepted when the evidence log,
+  inventory instance list and summary counts agree; the checker does not
+  tie each instance to a specific test fixture plan. Evidence lines may
+  carry a fifth label field: exact `production` is counted, `mutant` /
+  `mutant:*` runs are recorded for audit but excluded from production
+  evidence, and any other label (wrong case such as `MUTANT`, empty field,
+  typo) is rejected as an error. 26 mutated inventory/evidence checks
+  (when/atom, rule additions/removals, config outcomes, metadata rows, plan
+  conflicts/listing, runtime evidence, live-observed list, inactive
+  metadata, summary aggregate drift,
+  wrong-rule/cross-prefix/unknown/fake-suffix/fake-singleton evidence
   instances, `known_sample_names` drift, a production label for an
-  unexecuted rule) plus a mutant-label exclusion check and a mutated default
-  plan are rejected.
+  unexecuted rule, and invalid evidence labels) plus `mutant` and
+  `mutant:<detail>` exclusion checks and a mutated default plan are rejected.
 - **Truth table vs engine plans.** A static `when` evaluator is
   cross-checked against engine dry-run plans for 29 PE/SE variants (22 PE,
   7 SE; aligners, 5-Base/TAPS, comprehensive/nomeseq/cytosine, UMI, RRBS,
