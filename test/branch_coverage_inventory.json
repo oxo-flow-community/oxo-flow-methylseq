@@ -10,7 +10,7 @@
   "notes": [
     "when/atoms/default truth table computed from main.oxoflow + metadata/samples.tsv (default cohort samples).",
     "plan_listing is the observed engine dry-run default-plan state (oxo-flow 0.38.1; optional-skip accepted as run boundary on newer engines).",
-    "evidence is compiled from the runtime marker written by rendered shells when the test suite executes them; shells merely rendered and grepped are not counted."
+    "evidence is compiled from the runtime marker written by rendered shells when the test suite executes them; shells merely rendered and grepped are not counted; mutant-labeled runs are excluded."
   ],
   "live_default_run": {
     "observed_rules_4957d7dc": [
@@ -50,7 +50,7 @@
       "absent": 27
     },
     "executed_shell_rules": 137,
-    "executed_shell_instances": 159,
+    "executed_shell_instances": 160,
     "not_executed_shell_rules": [
       "bedtools_intersect_rastair",
       "bedtools_intersect_rastair2",
@@ -83,6 +83,7 @@
         ],
         "instances": [
           "endedness_guard_cohort_S1",
+          "endedness_guard_cohort_S1_extra",
           "endedness_guard_cohort_S2",
           "endedness_guard_cohort_S3"
         ]

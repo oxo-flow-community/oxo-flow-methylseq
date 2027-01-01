@@ -597,6 +597,13 @@ def build_rule_model(root: str, workflow_path: str):
 
 
 def parse_evidence(path: str) -> dict[str, dict]:
+    """Parse runtime execution evidence written by rendered rule shells.
+
+    Production shells write four fields (executed, template, instance,
+    test_file) or five with an explicit label (production by default).
+    Mutation self-tests set OXO_EVIDENCE_LABEL=mutant so their runs are
+    recorded in the log but never counted as production execution evidence.
+    """
     observed: dict[str, dict[str, set]] = {}
     if not path or not os.path.exists(path):
         return {}
@@ -605,13 +612,83 @@ def parse_evidence(path: str) -> dict[str, dict]:
         if not line:
             continue
         fields = line.split("\t")
-        if len(fields) != 4 or fields[0] != "executed":
+        if len(fields) not in (4, 5) or fields[0] != "executed":
             continue
-        _, template, instance, test_file = fields
+        _, template, instance, test_file = fields[:4]
+        label = fields[4] if len(fields) == 5 else "production"
+        if label == "mutant" or label.startswith("mutant:"):
+            continue
         entry = observed.setdefault(template, {"test_files": set(), "instances": set()})
         entry["test_files"].add(test_file)
         entry["instances"].add(instance)
     return observed
+
+
+def evidence_instance_owner(instance: str, rule_names) -> str | None:
+    """Return the rule that owns an evidence instance name.
+
+    Instance names are either the singleton rule name or <rule>_<sample>
+    (optionally with a <rule>_se_* suffix for SE-gated rules). The longest
+    matching rule name wins so fastqc_se_cohort_S3 is owned by fastqc_se,
+    not fastqc.
+    """
+    for name in sorted(rule_names, key=len, reverse=True):
+        if instance == name or instance.startswith(name + "_"):
+            return name
+    return None
+
+
+def compute_summary(model, instances, evidence) -> dict:
+    """Recompute the inventory summary aggregates from model/plan/evidence."""
+    evidence = evidence or {}
+    default_run = sorted(
+        n for n, r in model["rules"].items() if r["default"]["execution"] == "run"
+    )
+    executed_rules = 0
+    executed_instances: set[str] = set()
+    not_executed = []
+    for name in model["order"]:
+        obs = evidence.get(name, {"test_files": set(), "instances": set()})
+        if obs["instances"]:
+            executed_rules += 1
+            executed_instances.update(obs["instances"])
+        else:
+            not_executed.append(name)
+    default_executed_instances = sorted(
+        inst
+        for name in default_run
+        for inst, state in instances.get(name, {}).items()
+        if state in ("run", "optional")
+    )
+    listings = {
+        name: plan_listing_for(instances.get(name, {})) for name in model["order"]
+    }
+    return {
+        "rules": len(model["order"]),
+        "default_plan_run_rules": len(default_run),
+        "default_plan_run_instances": len(default_executed_instances),
+        "default_execution": {
+            "run": sum(
+                1 for n in model["order"]
+                if model["rules"][n]["default"]["execution"] == "run"
+            ),
+            "when_false": sum(
+                1 for n in model["order"]
+                if model["rules"][n]["default"]["execution"] == "when_false"
+            ),
+            "input_groups_no_match": sum(
+                1 for n in model["order"]
+                if model["rules"][n]["default"]["execution"] == "input_groups_no_match"
+            ),
+        },
+        "plan_listing": {
+            k: sum(1 for n in model["order"] if listings[n] == k)
+            for k in ("run", "skip_optional", "skip_when_false", "absent")
+        },
+        "executed_shell_rules": executed_rules,
+        "executed_shell_instances": len(executed_instances),
+        "not_executed_shell_rules": sorted(not_executed),
+    }
 
 
 def static_inventory(model) -> dict:
@@ -741,6 +818,38 @@ def check_inventory(model, inventory, plan_text, evidence, root, write_mode=Fals
 
     # 4. Evidence cross-check (runtime execution log).
     evidence = evidence or {}
+    rule_names = set(model["rules"])
+    for tmpl in sorted(evidence):
+        if tmpl not in rule_names:
+            continue
+        for inst in sorted(evidence[tmpl]["instances"]):
+            owner = evidence_instance_owner(inst, rule_names)
+            if owner != tmpl:
+                if owner is None:
+                    errors.append(
+                        f"{tmpl}: evidence instance {inst!r} does not match any rule instance name"
+                    )
+                else:
+                    errors.append(
+                        f"{tmpl}: evidence instance {inst!r} belongs to rule {owner!r}"
+                    )
+    if not write_mode:
+        expected_summary = compute_summary(model, instances, evidence)
+        inv_summary = inventory.get("summary", {})
+        for key in (
+            "rules",
+            "default_plan_run_rules",
+            "default_plan_run_instances",
+            "default_execution",
+            "plan_listing",
+            "executed_shell_rules",
+            "executed_shell_instances",
+            "not_executed_shell_rules",
+        ):
+            if inv_summary.get(key) != expected_summary[key]:
+                errors.append(
+                    f"summary.{key} drift (inventory {inv_summary.get(key)!r} != observed {expected_summary[key]!r})"
+                )
     for name in model["order"]:
         inv = inv_rules.get(name, {})
         inv_ev = inv.get("evidence", {})
@@ -787,8 +896,6 @@ def build_inventory(model, plan_text, evidence):
     inv_rules = static_inventory(model)
     instances = parse_plan(plan_text, set(model["rules"]), model["groups"])
     evidence = evidence or {}
-    executed_rules = 0
-    executed_instances = set()
     for name in model["order"]:
         r = inv_rules[name]
         r["plan_listing"] = plan_listing_for(instances.get(name, {}))
@@ -797,41 +904,12 @@ def build_inventory(model, plan_text, evidence):
             "test_files": sorted(obs["test_files"]),
             "instances": sorted(obs["instances"]),
         }
-        if r["evidence"]["instances"]:
-            executed_rules += 1
-            executed_instances.update(obs["instances"])
     default_run = sorted(
         n for n, r in model["rules"].items() if r["default"]["execution"] == "run"
     )
     live_observed = sorted(LIVE_DEFAULT_OBSERVED)
     new_plan_only = sorted(set(default_run) - set(live_observed))
-    default_executed_instances = sorted(
-        inst
-        for name in default_run
-        for inst, state in instances.get(name, {}).items()
-        if state in ("run", "optional")
-    )
-    summary = {
-        "rules": len(model["order"]),
-        "default_plan_run_rules": len(default_run),
-        "default_plan_run_instances": len(default_executed_instances),
-        "default_execution": {
-            "run": sum(1 for r in inv_rules.values() if r["default"]["execution"] == "run"),
-            "when_false": sum(1 for r in inv_rules.values() if r["default"]["execution"] == "when_false"),
-            "input_groups_no_match": sum(
-                1 for r in inv_rules.values() if r["default"]["execution"] == "input_groups_no_match"
-            ),
-        },
-        "plan_listing": {
-            k: sum(1 for r in inv_rules.values() if r["plan_listing"] == k)
-            for k in ("run", "skip_optional", "skip_when_false", "absent")
-        },
-        "executed_shell_rules": executed_rules,
-        "executed_shell_instances": len(executed_instances),
-        "not_executed_shell_rules": sorted(
-            n for n, r in inv_rules.items() if not r["evidence"]["instances"]
-        ),
-    }
+    summary = compute_summary(model, instances, evidence)
     return {
         "schema_version": 1,
         "workflow": "oxo-flow-methylseq",
@@ -844,7 +922,7 @@ def build_inventory(model, plan_text, evidence):
         "notes": [
             "when/atoms/default truth table computed from main.oxoflow + metadata/samples.tsv (default cohort samples).",
             "plan_listing is the observed engine dry-run default-plan state (oxo-flow 0.38.1; optional-skip accepted as run boundary on newer engines).",
-            "evidence is compiled from the runtime marker written by rendered shells when the test suite executes them; shells merely rendered and grepped are not counted.",
+            "evidence is compiled from the runtime marker written by rendered shells when the test suite executes them; shells merely rendered and grepped are not counted; mutant-labeled runs are excluded.",
         ],
         "live_default_run": {
             "observed_rules_4957d7dc": live_observed,
@@ -895,6 +973,24 @@ def main(argv=None) -> int:
             raise CheckError("--evidence is required unless --plan-only or --write is used")
         evidence = parse_evidence(args.evidence) if args.evidence else {}
         if args.write:
+            rule_names = set(model["rules"])
+            ev_errors = []
+            for tmpl in sorted(evidence):
+                if tmpl not in rule_names:
+                    ev_errors.append(f"evidence log names unknown rule {tmpl!r}")
+                    continue
+                for inst in sorted(evidence[tmpl]["instances"]):
+                    owner = evidence_instance_owner(inst, rule_names)
+                    if owner != tmpl:
+                        ev_errors.append(
+                            f"{tmpl}: evidence instance {inst!r} belongs to rule {owner!r}"
+                            if owner is not None
+                            else f"{tmpl}: evidence instance {inst!r} does not match any rule instance name"
+                        )
+            if ev_errors:
+                for e in ev_errors[:80]:
+                    print(f"FAIL: {e}", file=sys.stderr)
+                return 1
             inventory = build_inventory(model, plan_text, evidence)
             os.makedirs(os.path.dirname(inventory_path), exist_ok=True)
             with open(inventory_path, "w", encoding="utf-8") as fh:

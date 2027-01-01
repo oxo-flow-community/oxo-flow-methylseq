@@ -8,8 +8,9 @@
 #      gone, {meta.endedness} renders non-empty for PE and SE in expanded
 #      shells, and endedness_guard fails closed on invalid/missing metadata,
 #      mismatched reads, and SE without single_end_mode. Includes schema
-#      validation mutations, guard branch execution and mutation self-tests,
-#      and a runtime config_guard dependency test.
+#      validation mutations, guard branch execution (exact group-key and
+#      sibling-prefix probes, partial multi-unit R1/R2 probes) and mutation
+#      self-tests, and a runtime config_guard dependency test.
 #   B. Inventory drift checker (test/check_branch_coverage.py): committed
 #      inventory recomputation fails on rule/when/atom/config/metadata/plan/
 #      evidence drift, verified with mutations in a sandbox.
@@ -100,6 +101,29 @@ old = 'metadata_file = "metadata/samples.tsv"\n'
 if text.count(old) != 1:
     raise SystemExit("bc2_meta_variant: active metadata_file line not found exactly once")
 text = text.replace(old, f"metadata_file = {json.dumps(meta)}\n", 1)
+open(path, "w", encoding="utf-8").write(text)
+PY
+}
+
+bc2_sibling_variant() {
+    local out=$1
+    local meta=$2
+    local single_end=$3
+    bc2_meta_variant "$out" "$meta"
+    python3 - "$out" "$single_end" <<'PY'
+import sys
+
+path, single_end = sys.argv[1:]
+text = open(path, encoding="utf-8").read()
+old_group = 'samples = ["S1", "S2"]'
+if text.count(old_group) != 1:
+    raise SystemExit("bc2_sibling_variant: expected one default sample group")
+text = text.replace(old_group, 'samples = ["S1", "S1_extra"]', 1)
+if single_end == "true":
+    old_mode = "single_end_mode = false"
+    if text.count(old_mode) != 1:
+        raise SystemExit("bc2_sibling_variant: expected one single_end_mode=false")
+    text = text.replace(old_mode, "single_end_mode = true", 1)
 open(path, "w", encoding="utf-8").write(text)
 PY
 }
@@ -285,6 +309,76 @@ bc2_guard_run() {
             printf 'r2\n' | gzip > "$sb/test/fixtures/raw/${inst}_L001_R2.fastq.gz"
             ;;
         with_r2) printf 'r2\n' | gzip > "$sb/test/fixtures/raw/${inst}_R2.fastq.gz" ;;
+        no_reads)
+            rm -f "$sb/test/fixtures/raw/${inst}_R1.fastq.gz" "$sb/test/fixtures/raw/${inst}_R2.fastq.gz"
+            ;;
+        pe_unit_multi_ok)
+            rm -f "$sb/test/fixtures/raw/S1_R1.fastq.gz" "$sb/test/fixtures/raw/S1_R2.fastq.gz"
+            for u in L001 L002; do
+                printf '%s-r1\n' "$u" | gzip > "$sb/test/fixtures/raw/S1_${u}_R1.fastq.gz"
+                printf '%s-r2\n' "$u" | gzip > "$sb/test/fixtures/raw/S1_${u}_R2.fastq.gz"
+            done
+            ;;
+        pe_partial_r2_missing)
+            rm -f "$sb/test/fixtures/raw/S1_R1.fastq.gz" "$sb/test/fixtures/raw/S1_R2.fastq.gz"
+            printf 'r1\n' | gzip > "$sb/test/fixtures/raw/S1_L001_R1.fastq.gz"
+            printf 'r2\n' | gzip > "$sb/test/fixtures/raw/S1_L001_R2.fastq.gz"
+            printf 'r1\n' | gzip > "$sb/test/fixtures/raw/S1_L002_R1.fastq.gz"
+            ;;
+        pe_partial_r1_missing)
+            rm -f "$sb/test/fixtures/raw/S1_R1.fastq.gz" "$sb/test/fixtures/raw/S1_R2.fastq.gz"
+            printf 'r1\n' | gzip > "$sb/test/fixtures/raw/S1_L001_R1.fastq.gz"
+            printf 'r2\n' | gzip > "$sb/test/fixtures/raw/S1_L001_R2.fastq.gz"
+            printf 'r2\n' | gzip > "$sb/test/fixtures/raw/S1_L002_R2.fastq.gz"
+            ;;
+        se_unit_ok)
+            rm -f "$sb/test/fixtures/raw/S3_R1.fastq.gz" "$sb/test/fixtures/raw/S3_R2.fastq.gz"
+            printf 'r1\n' | gzip > "$sb/test/fixtures/raw/S3_L001_R1.fastq.gz"
+            ;;
+        se_unit_with_r2)
+            rm -f "$sb/test/fixtures/raw/S3_R1.fastq.gz" "$sb/test/fixtures/raw/S3_R2.fastq.gz"
+            printf 'r1\n' | gzip > "$sb/test/fixtures/raw/S3_L001_R1.fastq.gz"
+            printf 'r2\n' | gzip > "$sb/test/fixtures/raw/S3_L001_R2.fastq.gz"
+            ;;
+        se_sibling_unit)
+            rm -f "$sb/test/fixtures/raw/S1_R2.fastq.gz"
+            printf 'r1\n' | gzip > "$sb/test/fixtures/raw/S1_extra_L001_R1.fastq.gz"
+            printf 'r2\n' | gzip > "$sb/test/fixtures/raw/S1_extra_L001_R2.fastq.gz"
+            ;;
+        se_sibling_direct)
+            rm -f "$sb/test/fixtures/raw/S1_R2.fastq.gz"
+            printf 'r1\n' | gzip > "$sb/test/fixtures/raw/S1_extra_R1.fastq.gz"
+            printf 'r2\n' | gzip > "$sb/test/fixtures/raw/S1_extra_R2.fastq.gz"
+            ;;
+        se_no_r1_sibling_unit)
+            rm -f "$sb/test/fixtures/raw/S1_R1.fastq.gz" "$sb/test/fixtures/raw/S1_R2.fastq.gz"
+            printf 'r1\n' | gzip > "$sb/test/fixtures/raw/S1_extra_L001_R1.fastq.gz"
+            ;;
+        pe_sibling_unit_ok)
+            printf 'r1\n' | gzip > "$sb/test/fixtures/raw/S1_extra_L001_R1.fastq.gz"
+            printf 'r2\n' | gzip > "$sb/test/fixtures/raw/S1_extra_L001_R2.fastq.gz"
+            ;;
+        pe_sibling_direct_ok)
+            printf 'r1\n' | gzip > "$sb/test/fixtures/raw/S1_extra_R1.fastq.gz"
+            printf 'r2\n' | gzip > "$sb/test/fixtures/raw/S1_extra_R2.fastq.gz"
+            ;;
+        pe_missing_r2_sibling_direct)
+            rm -f "$sb/test/fixtures/raw/S1_R2.fastq.gz"
+            printf 'r2\n' | gzip > "$sb/test/fixtures/raw/S1_extra_R2.fastq.gz"
+            ;;
+        pe_missing_r2_sibling_unit)
+            rm -f "$sb/test/fixtures/raw/S1_R2.fastq.gz"
+            printf 'r2\n' | gzip > "$sb/test/fixtures/raw/S1_extra_L001_R2.fastq.gz"
+            ;;
+        pe_multi_sibling_ok)
+            rm -f "$sb/test/fixtures/raw/S1_R1.fastq.gz" "$sb/test/fixtures/raw/S1_R2.fastq.gz"
+            printf 'r1\n' | gzip > "$sb/test/fixtures/raw/S1_L001_R1.fastq.gz"
+            printf 'r2\n' | gzip > "$sb/test/fixtures/raw/S1_L001_R2.fastq.gz"
+            printf 'r1\n' | gzip > "$sb/test/fixtures/raw/S1_L002_R1.fastq.gz"
+            printf 'r2\n' | gzip > "$sb/test/fixtures/raw/S1_L002_R2.fastq.gz"
+            printf 'r1\n' | gzip > "$sb/test/fixtures/raw/S1_extra_L001_R1.fastq.gz"
+            printf 'r2\n' | gzip > "$sb/test/fixtures/raw/S1_extra_L001_R2.fastq.gz"
+            ;;
         *) fail "BC2-A unknown raw mode $rawmode" ;;
     esac
     if bc2_run_in_sb "$sb" "$shell" "$log"; then
@@ -318,36 +412,98 @@ bc2_s3_only_variant .phase3-bc2-s3-only.oxoflow
 bc2_guard_run se_without_flag .phase3-bc2-s3-only.oxoflow S3 expect_fail default \
     "endedness_guard: sample 'S3' is single-end (endedness=SE) but config.single_end_mode is false"
 
-# Mutation self-test: removing the SE-with-R2 check makes the se_with_r2 case
-# succeed, proving the branch test is not vacuous.
-cp "$TMPDIR_TEST/bc2-grun-se_with_r2.sh" "$TMPDIR_TEST/bc2-grun-se-mut.sh"
-python3 - "$TMPDIR_TEST/bc2-grun-se-mut.sh" <<'PY'
+# Exact group-key / per-unit probes: multi-unit PE passes only when every
+# unit has both mates; SE rejects unit R2; no reads fails closed.
+bc2_guard_run pe_no_reads main.oxoflow S1 expect_fail no_reads \
+    "endedness_guard: sample 'S1' has no R1 reads under"
+bc2_guard_run pe_multi_ok main.oxoflow S1 expect_ok pe_unit_multi_ok
+bc2_guard_run pe_partial_r2_missing main.oxoflow S1 expect_fail pe_partial_r2_missing \
+    "endedness_guard: sample 'S1' is marked PE in the metadata sheet but unit 'L002' has R1 and no R2 reads under"
+bc2_guard_run pe_partial_r1_missing main.oxoflow S1 expect_fail pe_partial_r1_missing \
+    "endedness_guard: sample 'S1' is marked PE in the metadata sheet but unit 'L002' has R2 and no R1 reads under"
+bc2_guard_run se_unit_ok .phase3-bc2-se.oxoflow S3 expect_ok se_unit_ok
+bc2_guard_run se_unit_with_r2 .phase3-bc2-se.oxoflow S3 expect_fail se_unit_with_r2 \
+    "endedness_guard: sample 'S3' is marked SE in the metadata sheet but paired-end reads exist under"
+
+# Sibling-prefix probes (declared S1 and S1_extra): a sibling's R1/R2 files
+# (unit-named or direct) must neither satisfy nor fail S1's endedness check,
+# and S1_extra must own its own direct and unit-named files.
+printf 'sample\tendedness\nS1\tSE\nS1_extra\tPE\n' > "$TMPDIR_TEST/bc2-sibling-se.tsv"
+bc2_sibling_variant .phase3-bc2-sibling-se.oxoflow "$TMPDIR_TEST/bc2-sibling-se.tsv" true
+printf 'sample\tendedness\nS1\tPE\nS1_extra\tPE\n' > "$TMPDIR_TEST/bc2-sibling-pe.tsv"
+bc2_sibling_variant .phase3-bc2-sibling-pe.oxoflow "$TMPDIR_TEST/bc2-sibling-pe.tsv" false
+bc2_guard_run se_sibling_unit .phase3-bc2-sibling-se.oxoflow S1 expect_ok se_sibling_unit
+bc2_guard_run se_sibling_direct .phase3-bc2-sibling-se.oxoflow S1 expect_ok se_sibling_direct
+bc2_guard_run se_no_r1_sibling_unit .phase3-bc2-sibling-se.oxoflow S1 expect_fail se_no_r1_sibling_unit \
+    "endedness_guard: sample 'S1' has no R1 reads under"
+bc2_guard_run pe_sibling_unit_ok .phase3-bc2-sibling-pe.oxoflow S1 expect_ok pe_sibling_unit_ok
+bc2_guard_run pe_sibling_direct_ok .phase3-bc2-sibling-pe.oxoflow S1 expect_ok pe_sibling_direct_ok
+bc2_guard_run pe_missing_r2_sibling_direct .phase3-bc2-sibling-pe.oxoflow S1 expect_fail pe_missing_r2_sibling_direct \
+    "endedness_guard: sample 'S1' is marked PE in the metadata sheet but no R2 reads exist under"
+bc2_guard_run pe_missing_r2_sibling_unit .phase3-bc2-sibling-pe.oxoflow S1 expect_fail pe_missing_r2_sibling_unit \
+    "endedness_guard: sample 'S1' is marked PE in the metadata sheet but no R2 reads exist under"
+bc2_guard_run pe_multi_sibling_ok .phase3-bc2-sibling-pe.oxoflow S1 expect_ok pe_multi_sibling_ok
+bc2_guard_run pe_sibling_direct_self .phase3-bc2-sibling-pe.oxoflow S1_extra expect_ok pe_sibling_direct_ok
+bc2_guard_run pe_sibling_unit_self .phase3-bc2-sibling-pe.oxoflow S1_extra expect_ok pe_sibling_unit_ok
+
+# Guard mutation self-tests. Each mutant shell is executed with the
+# mutant evidence label so check_branch_coverage.py never counts it as
+# production execution evidence.
+bc2_guard_mutant_run() {
+    local label=$1
+    local base=$2
+    local mode=$3
+    local message=${4:-}
+    local shell="$TMPDIR_TEST/bc2-gmut-$label.sh"
+    local sb="$TMPDIR_TEST/bc2-grun-$base-sb"
+    local log="$TMPDIR_TEST/bc2-gmut-$label.log"
+    if bc2_run_in_sb "$sb" "$shell" "$log" OXO_EVIDENCE_LABEL=mutant; then
+        if [ "$mode" != expect_ok ]; then
+            cat "$log" >&2
+            fail "BC2-A guard mutation '$label' unexpectedly succeeded"
+        fi
+    else
+        if [ "$mode" != expect_fail ]; then
+            cat "$log" >&2
+            fail "BC2-A guard mutation '$label' unexpectedly failed"
+        fi
+        grep '^error: ' "$log" | grep -qF -- "$message" \
+            || { cat "$log" >&2; fail "BC2-A guard mutation '$label' error lacks: $message"; }
+    fi
+}
+
+# 1. Removing the SE-with-R2 check makes the direct and unit R2 fixtures pass.
+cp "$TMPDIR_TEST/bc2-grun-se_with_r2.sh" "$TMPDIR_TEST/bc2-gmut-se-r2-off.sh"
+python3 - "$TMPDIR_TEST/bc2-gmut-se-r2-off.sh" <<'PY'
 import sys
 
 path = sys.argv[1]
 text = open(path, encoding="utf-8").read()
-old = 'if [ "$endedness" = "SE" ] && [ "$r2_found" = true ]; then'
+old = 'if [ "$endedness" = "SE" ] && [ "${#r2_units[@]}" -ne 0 ]; then'
 if text.count(old) != 1:
     raise SystemExit("guard SE/R2 mutation target missing")
-text = text.replace(old, "if false; then", 1)
-open(path, "w", encoding="utf-8").write(text)
+open(path, "w", encoding="utf-8").write(text.replace(old, "if false; then", 1))
 PY
-SB="$TMPDIR_TEST/bc2-grun-se-mut-sb"
-mkdir -p "$SB/test/fixtures" "$SB/tmp"
-cp -R "$BC2_ROOT/test/fixtures/raw" "$SB/test/fixtures/raw"
-printf 'r2\n' | gzip > "$SB/test/fixtures/raw/S3_R2.fastq.gz"
-if ! bc2_run_in_sb "$SB" "$TMPDIR_TEST/bc2-grun-se-mut.sh" "$TMPDIR_TEST/bc2-grun-se-mut.log"; then
-    cat "$TMPDIR_TEST/bc2-grun-se-mut.log" >&2
-    fail "BC2-A guard mutation self-test: removing the SE/R2 check still failed"
+bc2_guard_mutant_run se-r2-off se_with_r2 expect_ok
+if grep -qF 'paired-end reads exist' "$TMPDIR_TEST/bc2-gmut-se-r2-off.log"; then
+    fail "BC2-A guard mutation 'se-r2-off': removed SE/R2 branch still emitted its error"
 fi
-if grep -qF 'paired-end reads exist' "$TMPDIR_TEST/bc2-grun-se-mut.log"; then
-    fail "BC2-A guard mutation self-test: removed SE/R2 branch still emitted its error"
-fi
+cp "$TMPDIR_TEST/bc2-grun-se_unit_with_r2.sh" "$TMPDIR_TEST/bc2-gmut-se-r2-unit-off.sh"
+python3 - "$TMPDIR_TEST/bc2-gmut-se-r2-unit-off.sh" <<'PY'
+import sys
 
-# Second guard mutation: removing the single_end_mode config gate lets the
-# se_without_flag case succeed, proving that branch test is not vacuous.
-cp "$TMPDIR_TEST/bc2-grun-se_without_flag.sh" "$TMPDIR_TEST/bc2-grun-seflag-mut.sh"
-python3 - "$TMPDIR_TEST/bc2-grun-seflag-mut.sh" <<'PY'
+path = sys.argv[1]
+text = open(path, encoding="utf-8").read()
+old = 'if [ "$endedness" = "SE" ] && [ "${#r2_units[@]}" -ne 0 ]; then'
+if text.count(old) != 1:
+    raise SystemExit("guard SE/R2 unit mutation target missing")
+open(path, "w", encoding="utf-8").write(text.replace(old, "if false; then", 1))
+PY
+bc2_guard_mutant_run se-r2-unit-off se_unit_with_r2 expect_ok
+
+# 2. Removing the single_end_mode gate makes se_without_flag pass.
+cp "$TMPDIR_TEST/bc2-grun-se_without_flag.sh" "$TMPDIR_TEST/bc2-gmut-seflag-off.sh"
+python3 - "$TMPDIR_TEST/bc2-gmut-seflag-off.sh" <<'PY'
 import sys
 
 path = sys.argv[1]
@@ -355,20 +511,150 @@ text = open(path, encoding="utf-8").read()
 old = 'if [ "$endedness" = "SE" ] && [ "$single_end_mode" != "true" ]; then'
 if text.count(old) != 1:
     raise SystemExit("guard single_end_mode mutation target missing")
-text = text.replace(old, "if false; then", 1)
+open(path, "w", encoding="utf-8").write(text.replace(old, "if false; then", 1))
+PY
+bc2_guard_mutant_run seflag-off se_without_flag expect_ok
+if grep -qF 'config.single_end_mode is false' "$TMPDIR_TEST/bc2-gmut-seflag-off.log"; then
+    fail "BC2-A guard mutation 'seflag-off': removed SE config gate still emitted its error"
+fi
+
+# 3. Disabling the sample-ownership filter makes sibling unit/direct R2 leak
+#    into S1's SE check and fail.
+cp "$TMPDIR_TEST/bc2-grun-se_sibling_unit.sh" "$TMPDIR_TEST/bc2-gmut-owner-filter-off.sh"
+python3 - "$TMPDIR_TEST/bc2-gmut-owner-filter-off.sh" <<'PY'
+import sys
+
+path = sys.argv[1]
+text = open(path, encoding="utf-8").read()
+old = 'if [ "$owner" != "$smp" ]; then'
+if text.count(old) != 1:
+    raise SystemExit("guard owner filter mutation target missing")
+open(path, "w", encoding="utf-8").write(text.replace(old, "if false; then", 1))
+PY
+bc2_guard_mutant_run owner-filter-off se_sibling_unit expect_fail \
+    "endedness_guard: sample 'S1' is marked SE in the metadata sheet but paired-end reads exist under"
+cp "$TMPDIR_TEST/bc2-grun-se_sibling_direct.sh" "$TMPDIR_TEST/bc2-gmut-owner-filter-direct-off.sh"
+python3 - "$TMPDIR_TEST/bc2-gmut-owner-filter-direct-off.sh" <<'PY'
+import sys
+
+path = sys.argv[1]
+text = open(path, encoding="utf-8").read()
+old = 'if [ "$owner" != "$smp" ]; then'
+if text.count(old) != 1:
+    raise SystemExit("guard owner filter direct mutation target missing")
+open(path, "w", encoding="utf-8").write(text.replace(old, "if false; then", 1))
+PY
+bc2_guard_mutant_run owner-filter-direct-off se_sibling_direct expect_fail \
+    "endedness_guard: sample 'S1' is marked SE in the metadata sheet but paired-end reads exist under"
+
+# 4. Disabling declared-sibling direct matching lets S1_extra_R1/R2 be parsed
+#    as S1 unit "extra" and fail S1's SE check.
+cp "$TMPDIR_TEST/bc2-grun-se_sibling_direct.sh" "$TMPDIR_TEST/bc2-gmut-declared-direct-off.sh"
+python3 - "$TMPDIR_TEST/bc2-gmut-declared-direct-off.sh" <<'PY'
+import sys
+
+path = sys.argv[1]
+text = open(path, encoding="utf-8").read()
+old = 'if [ -n "$s" ] && [ "$rest" = "$s" ]; then'
+if text.count(old) != 1:
+    raise SystemExit("guard declared direct mutation target missing")
+open(path, "w", encoding="utf-8").write(text.replace(old, "if false; then", 1))
+PY
+bc2_guard_mutant_run declared-direct-off se_sibling_direct expect_fail \
+    "endedness_guard: sample 'S1' is marked SE in the metadata sheet but paired-end reads exist under"
+
+# 5. Disabling direct single-pair matching for the sample itself makes
+#    S1_extra's own S1_extra_R1/R2 look like S1 unit "extra".
+cp "$TMPDIR_TEST/bc2-grun-pe_sibling_direct_self.sh" "$TMPDIR_TEST/bc2-gmut-direct-matching-off.sh"
+python3 - "$TMPDIR_TEST/bc2-gmut-direct-matching-off.sh" <<'PY'
+import sys
+
+path = sys.argv[1]
+text = open(path, encoding="utf-8").read()
+for old in (
+    'if [ "$rest" = "$smp" ]; then',
+    'if [ -n "$s" ] && [ "$rest" = "$s" ]; then',
+):
+    if text.count(old) != 1:
+        raise SystemExit(f"guard direct matching mutation target missing: {old}")
+    text = text.replace(old, "if false; then", 1)
 open(path, "w", encoding="utf-8").write(text)
 PY
-SB="$TMPDIR_TEST/bc2-grun-seflag-mut-sb"
-mkdir -p "$SB/test/fixtures" "$SB/tmp"
-cp -R "$BC2_ROOT/test/fixtures/raw" "$SB/test/fixtures/raw"
-if ! bc2_run_in_sb "$SB" "$TMPDIR_TEST/bc2-grun-seflag-mut.sh" \
-        "$TMPDIR_TEST/bc2-grun-seflag-mut.log"; then
-    cat "$TMPDIR_TEST/bc2-grun-seflag-mut.log" >&2
-    fail "BC2-A guard mutation self-test: removing the SE config gate still failed"
-fi
-if grep -qF 'config.single_end_mode is false' "$TMPDIR_TEST/bc2-grun-seflag-mut.log"; then
-    fail "BC2-A guard mutation self-test: removed SE config gate still emitted its error"
-fi
+bc2_guard_mutant_run direct-matching-off pe_sibling_direct_self expect_fail \
+    "endedness_guard: sample 'S1_extra' has no R1 reads under"
+
+# 6. Removing the no-R1 check makes an empty PE sample pass; on the R2-only
+#    fixture the per-unit R2-without-R1 loop then catches it.
+cp "$TMPDIR_TEST/bc2-grun-pe_no_reads.sh" "$TMPDIR_TEST/bc2-gmut-no-r1-off.sh"
+python3 - "$TMPDIR_TEST/bc2-gmut-no-r1-off.sh" <<'PY'
+import sys
+
+path = sys.argv[1]
+text = open(path, encoding="utf-8").read()
+old = 'if [ "${#r1_units[@]}" -eq 0 ]; then'
+if text.count(old) != 1:
+    raise SystemExit("guard no-R1 mutation target missing")
+open(path, "w", encoding="utf-8").write(text.replace(old, "if false; then", 1))
+PY
+bc2_guard_mutant_run no-r1-off pe_no_reads expect_ok
+cp "$TMPDIR_TEST/bc2-grun-pe_missing_r1.sh" "$TMPDIR_TEST/bc2-gmut-no-r1-fallback.sh"
+python3 - "$TMPDIR_TEST/bc2-gmut-no-r1-fallback.sh" <<'PY'
+import sys
+
+path = sys.argv[1]
+text = open(path, encoding="utf-8").read()
+old = 'if [ "${#r1_units[@]}" -eq 0 ]; then'
+if text.count(old) != 1:
+    raise SystemExit("guard no-R1 fallback mutation target missing")
+open(path, "w", encoding="utf-8").write(text.replace(old, "if false; then", 1))
+PY
+bc2_guard_mutant_run no-r1-fallback pe_missing_r1 expect_fail \
+    "endedness_guard: sample 'S1' is marked PE in the metadata sheet but R2 reads exist with no R1 reads under"
+
+# 7. Disabling the R1->R2 pairing check lets direct missing R2 and partial
+#    multi-unit missing R2 pass.
+cp "$TMPDIR_TEST/bc2-grun-pe_missing_r2.sh" "$TMPDIR_TEST/bc2-gmut-r1-r2-direct-off.sh"
+python3 - "$TMPDIR_TEST/bc2-gmut-r1-r2-direct-off.sh" <<'PY'
+import sys
+
+path = sys.argv[1]
+text = open(path, encoding="utf-8").read()
+old = 'if [ "$matched" = false ]; then'
+if text.count(old) != 2:
+    raise SystemExit("guard R1->R2 direct mutation target count != 2")
+open(path, "w", encoding="utf-8").write(text.replace(old, "if false; then", 1))
+PY
+bc2_guard_mutant_run r1-r2-direct-off pe_missing_r2 expect_ok
+cp "$TMPDIR_TEST/bc2-grun-pe_partial_r2_missing.sh" "$TMPDIR_TEST/bc2-gmut-r1-r2-pairing-off.sh"
+python3 - "$TMPDIR_TEST/bc2-gmut-r1-r2-pairing-off.sh" <<'PY'
+import sys
+
+path = sys.argv[1]
+text = open(path, encoding="utf-8").read()
+old = 'if [ "$matched" = false ]; then'
+if text.count(old) != 2:
+    raise SystemExit("guard R1->R2 pairing mutation target count != 2")
+open(path, "w", encoding="utf-8").write(text.replace(old, "if false; then", 1))
+PY
+bc2_guard_mutant_run r1-r2-pairing-off pe_partial_r2_missing expect_ok
+
+# 8. Disabling the R2->R1 pairing check lets partial multi-unit missing R1
+#    pass.
+cp "$TMPDIR_TEST/bc2-grun-pe_partial_r1_missing.sh" "$TMPDIR_TEST/bc2-gmut-r2-r1-pairing-off.sh"
+python3 - "$TMPDIR_TEST/bc2-gmut-r2-r1-pairing-off.sh" <<'PY'
+import sys
+
+path = sys.argv[1]
+text = open(path, encoding="utf-8").read()
+old = 'if [ "$matched" = false ]; then'
+if text.count(old) != 2:
+    raise SystemExit("guard R2->R1 pairing mutation target count != 2")
+first = text.index(old)
+second = text.index(old, first + len(old))
+text = text[:second] + "if false; then" + text[second + len(old):]
+open(path, "w", encoding="utf-8").write(text)
+PY
+bc2_guard_mutant_run r2-r1-pairing-off pe_partial_r1_missing expect_ok
 
 # Runtime dependency: config_guard must be blocked when endedness_guard fails
 # before expensive work starts; removing depends_on lets the mutant run.
@@ -662,6 +948,106 @@ open(path, "w", encoding="utf-8").write(
 PY
 bc2_inv_expect_fail inactive_metadata 'workflow has no active [workflow] metadata_file'
 
+# 11a. summary aggregate drift (rules, executed-shell rules/instances, plan
+#      counts and plan_listing totals printed in the OK line).
+bc2_inv_reset
+python3 - "$BC2_INV_SB/inventory.json" <<'PY'
+import json
+import sys
+
+path = sys.argv[1]
+inv = json.load(open(path, encoding="utf-8"))
+inv["summary"]["rules"] -= 1
+json.dump(inv, open(path, "w", encoding="utf-8"), indent=2)
+PY
+bc2_inv_expect_fail summary_rules 'summary.rules drift'
+
+bc2_inv_reset
+python3 - "$BC2_INV_SB/inventory.json" <<'PY'
+import json
+import sys
+
+path = sys.argv[1]
+inv = json.load(open(path, encoding="utf-8"))
+inv["summary"]["executed_shell_rules"] -= 1
+json.dump(inv, open(path, "w", encoding="utf-8"), indent=2)
+PY
+bc2_inv_expect_fail summary_executed 'summary.executed_shell_rules drift'
+
+bc2_inv_reset
+python3 - "$BC2_INV_SB/inventory.json" <<'PY'
+import json
+import sys
+
+path = sys.argv[1]
+inv = json.load(open(path, encoding="utf-8"))
+inv["summary"]["executed_shell_instances"] -= 1
+json.dump(inv, open(path, "w", encoding="utf-8"), indent=2)
+PY
+bc2_inv_expect_fail summary_instances 'summary.executed_shell_instances drift'
+
+bc2_inv_reset
+python3 - "$BC2_INV_SB/inventory.json" <<'PY'
+import json
+import sys
+
+path = sys.argv[1]
+inv = json.load(open(path, encoding="utf-8"))
+inv["summary"]["default_plan_run_rules"] += 1
+json.dump(inv, open(path, "w", encoding="utf-8"), indent=2)
+PY
+bc2_inv_expect_fail summary_plan_rules 'summary.default_plan_run_rules drift'
+
+bc2_inv_reset
+python3 - "$BC2_INV_SB/inventory.json" <<'PY'
+import json
+import sys
+
+path = sys.argv[1]
+inv = json.load(open(path, encoding="utf-8"))
+inv["summary"]["plan_listing"]["run"] += 1
+json.dump(inv, open(path, "w", encoding="utf-8"), indent=2)
+PY
+bc2_inv_expect_fail summary_plan_listing 'summary.plan_listing drift'
+
+# 11b. evidence instance membership: wrong-rule owner, cross-rule prefix
+#      collision (fastqc_se vs fastqc), unknown instance name.
+bc2_inv_reset
+printf 'executed\tendedness_guard\tbismark_align_cohort_S1\ttest/run.sh\tproduction\n' \
+    >> "$BC2_INV_EVID"
+bc2_inv_expect_fail evidence_wrong_owner \
+    "endedness_guard: evidence instance 'bismark_align_cohort_S1' belongs to rule 'bismark_align'"
+
+bc2_inv_reset
+printf 'executed\tfastqc\tfastqc_se_cohort_S3\ttest/run.sh\tproduction\n' \
+    >> "$BC2_INV_EVID"
+bc2_inv_expect_fail evidence_prefix_owner \
+    "fastqc: evidence instance 'fastqc_se_cohort_S3' belongs to rule 'fastqc_se'"
+
+bc2_inv_reset
+printf 'executed\tendedness_guard\tnot_a_rule_instance\ttest/run.sh\tproduction\n' \
+    >> "$BC2_INV_EVID"
+bc2_inv_expect_fail evidence_unknown_instance \
+    "endedness_guard: evidence instance 'not_a_rule_instance' does not match any rule instance name"
+
+# 11c. mutant-labeled evidence is recorded but excluded; the same line with a
+#      production label is counted and rejected.
+bc2_inv_reset
+printf 'executed\tbwamem3_align_unsorted\tbwamem3_align_unsorted\ttest/run.sh\tmutant\n' \
+    >> "$BC2_INV_EVID"
+if ! "${BC2_CHECK[@]}" > "$TMPDIR_TEST/bc2-inv-mutant-label.log" 2>&1; then
+    cat "$TMPDIR_TEST/bc2-inv-mutant-label.log" >&2
+    fail "BC2-B mutant-labeled evidence was counted as production evidence"
+fi
+grep -q '^branch coverage inventory OK:' "$TMPDIR_TEST/bc2-inv-mutant-label.log" \
+    || fail "BC2-B baseline with mutant-labeled evidence did not report OK"
+
+bc2_inv_reset
+printf 'executed\tbwamem3_align_unsorted\tbwamem3_align_unsorted\ttest/run.sh\tproduction\n' \
+    >> "$BC2_INV_EVID"
+bc2_inv_expect_fail evidence_production_label \
+    'bwamem3_align_unsorted: evidence instances drift'
+
 # 12. plan-only checker rejects a plan with a flipped default-eligible rule.
 if ! python3 test/check_branch_coverage.py --root "$BC2_ROOT" \
         --workflow main.oxoflow --plan "$TMPDIR_TEST/default-live.txt" --plan-only \
@@ -845,7 +1231,8 @@ open(sys.argv[2], "w", encoding="utf-8").write(text.replace(old, "if false; then
 PY
 expanded_instance control_contigs_check control_contigs_check \
     .phase3-bc2-contig-mut.oxoflow "$TMPDIR_TEST/bc2-contig-mut.sh"
-if ! bc2_run_in_sb "$SB" "$TMPDIR_TEST/bc2-contig-mut.sh" "$TMPDIR_TEST/bc2-contig-mut.log"; then
+if ! bc2_run_in_sb "$SB" "$TMPDIR_TEST/bc2-contig-mut.sh" "$TMPDIR_TEST/bc2-contig-mut.log" \
+        OXO_EVIDENCE_LABEL=mutant; then
     cat "$TMPDIR_TEST/bc2-contig-mut.log" >&2
     fail "control_contigs_check mutation self-test did not change behavior"
 fi
@@ -912,27 +1299,40 @@ open(path, "w", encoding="utf-8").write(text.replace(old, "if false; then", 1))
 PY
 expanded_instance umi_check umi_check_cohort_S1 .phase3-bc2-umi-mut.oxoflow \
     "$TMPDIR_TEST/bc2-umi-mut.sh"
-if ! bc2_run_in_sb "$SB" "$TMPDIR_TEST/bc2-umi-mut.sh" "$TMPDIR_TEST/bc2-umi-mut.log"; then
+if ! bc2_run_in_sb "$SB" "$TMPDIR_TEST/bc2-umi-mut.sh" "$TMPDIR_TEST/bc2-umi-mut.log" \
+        OXO_EVIDENCE_LABEL=mutant; then
     cat "$TMPDIR_TEST/bc2-umi-mut.log" >&2
     fail "umi_check mutation self-test did not change behavior"
 fi
 
-# --- bwamem3_untar: directory, single-root tar.gz, 7-file prefix, failures
+# --- bwamem3_untar: directory, single-root/flat/multi-root tar.gz, 7-file
+# --- prefix, failures
 bc2_variant .phase3-bc2-b3u-dir.oxoflow aligner=bwamem3 bwamem3_index="prebuilt-dir"
 bc2_variant .phase3-bc2-b3u-tar.oxoflow aligner=bwamem3 bwamem3_index="prebuilt-idx.tar.gz"
+bc2_variant .phase3-bc2-b3u-flat.oxoflow aligner=bwamem3 bwamem3_index="prebuilt-flat.tar.gz"
+bc2_variant .phase3-bc2-b3u-multi.oxoflow aligner=bwamem3 bwamem3_index="prebuilt-multi.tar.gz"
 bc2_variant .phase3-bc2-b3u-prefix.oxoflow aligner=bwamem3 bwamem3_index="prebuilt-prefix"
 bc2_variant .phase3-bc2-b3u-badprefix.oxoflow aligner=bwamem3 bwamem3_index="bad-prefix"
 bc2_variant .phase3-bc2-b3u-badext.oxoflow aligner=bwamem3 bwamem3_index="prebuilt.zip"
 bc2_variant .phase3-bc2-b3u-empty.oxoflow aligner=bwamem3 bwamem3_index="empty-dir"
-for tag in dir tar prefix badprefix badext empty; do
+for tag in dir tar flat multi prefix badprefix badext empty; do
     expanded_instance bwamem3_untar bwamem3_untar \
         ".phase3-bc2-b3u-$tag.oxoflow" "$TMPDIR_TEST/bc2-b3u-$tag.sh"
 done
 SB="$TMPDIR_TEST/bc2-b3u-sb"
-mkdir -p "$SB/tmp" "$SB/prebuilt-dir" "$SB/empty-dir" "$SB/archive-src/idx"
+mkdir -p "$SB/tmp" "$SB/prebuilt-dir" "$SB/empty-dir" "$SB/archive-src/idx" \
+    "$SB/archive-flat" "$SB/archive-multi/a" "$SB/archive-multi/b"
 printf 'idx\n' > "$SB/prebuilt-dir/ref.meth.amb"
 printf 'idx\n' > "$SB/archive-src/idx/ref.meth.amb"
 tar -czf "$SB/prebuilt-idx.tar.gz" -C "$SB/archive-src" idx
+# No top-level directory: the strip branch must not run (it would extract
+# nothing and leave the index missing).
+printf 'idx\n' > "$SB/archive-flat/flat.meth.amb"
+tar -czf "$SB/prebuilt-flat.tar.gz" -C "$SB/archive-flat" flat.meth.amb
+# Two top-level directories: the strip branch must not run either.
+printf 'idx\n' > "$SB/archive-multi/a/ref.meth.amb"
+printf 'extra\n' > "$SB/archive-multi/b/extra.txt"
+tar -czf "$SB/prebuilt-multi.tar.gz" -C "$SB/archive-multi" a b
 for ext in amb ann pac meth.amb meth.ann meth.bwt.2bit.64 meth.pac; do
     printf 'x\n' > "$SB/prebuilt-prefix.$ext"
 done
@@ -952,6 +1352,20 @@ if ! bc2_run_in_sb "$SB" "$TMPDIR_TEST/bc2-b3u-tar.sh" "$TMPDIR_TEST/bc2-b3u-tar
 fi
 [ -f "$SB/refs/Bwamem3Index/ref.meth.amb" ] \
     || fail "bwamem3_untar did not strip the single top-level tar directory"
+if ! bc2_run_in_sb "$SB" "$TMPDIR_TEST/bc2-b3u-flat.sh" "$TMPDIR_TEST/bc2-b3u-flat.log"; then
+    cat "$TMPDIR_TEST/bc2-b3u-flat.log" >&2
+    fail "bwamem3_untar flat tar.gz source failed"
+fi
+[ -f "$SB/refs/Bwamem3Index/flat.meth.amb" ] \
+    || fail "bwamem3_untar flat archive (no top-level directory) did not extract without --strip-components"
+if ! bc2_run_in_sb "$SB" "$TMPDIR_TEST/bc2-b3u-multi.sh" "$TMPDIR_TEST/bc2-b3u-multi.log"; then
+    cat "$TMPDIR_TEST/bc2-b3u-multi.log" >&2
+    fail "bwamem3_untar multi-root tar.gz source failed"
+fi
+[ -f "$SB/refs/Bwamem3Index/a/ref.meth.amb" ] \
+    && [ -f "$SB/refs/Bwamem3Index/b/extra.txt" ] \
+    && [ ! -e "$SB/refs/Bwamem3Index/ref.meth.amb" ] \
+    || fail "bwamem3_untar multi-root archive did not extract both top-level dirs without --strip-components"
 if ! bc2_run_in_sb "$SB" "$TMPDIR_TEST/bc2-b3u-prefix.sh" "$TMPDIR_TEST/bc2-b3u-prefix.log"; then
     cat "$TMPDIR_TEST/bc2-b3u-prefix.log" >&2
     fail "bwamem3_untar 7-file prefix failed"
@@ -1341,7 +1755,7 @@ PY
 expanded_instance samtools_sort_alignment samtools_sort_alignment_cohort_S1 \
     .phase3-bc2-sa-mut.oxoflow "$TMPDIR_TEST/bc2-sa-mut.sh"
 if ! bc2_run_in_sb "$SB" "$TMPDIR_TEST/bc2-sa-mut.sh" "$TMPDIR_TEST/bc2-sa-mut.log" \
-        PATH="$SB/stubs:$PATH" STUB_LOG="$SB/calls.log" STUB_FAIL_CAT=1; then
+        PATH="$SB/stubs:$PATH" STUB_LOG="$SB/calls.log" STUB_FAIL_CAT=1 OXO_EVIDENCE_LABEL=mutant; then
     cat "$TMPDIR_TEST/bc2-sa-mut.log" >&2
     fail "samtools_sort_alignment pipefail mutation self-test did not change behavior"
 fi
@@ -2064,4 +2478,3 @@ fi
 grep '^error: ' "$TMPDIR_TEST/bc2-fra-se-twoidx.log" \
     | grep -qF -- 'bwamem3 index must hold exactly one bwa-mem3 index' \
     || { cat "$TMPDIR_TEST/bc2-fra-se-twoidx.log" >&2; fail "fgumi_runall index-count error lacks detail"; }
-

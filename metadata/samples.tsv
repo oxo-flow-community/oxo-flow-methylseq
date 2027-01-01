@@ -1,4 +1,5 @@
-# Per-sample endedness lookup (upstream samplesheet `single_end` column).
+# Per-sample endedness lookup (upstream derives single_end per samplesheet row
+# from an absent fastq_2; there is no `single_end` column in the samplesheet).
 # [workflow] metadata_file is active by default and endedness_guard fails
 # closed when a sample has no valid row or the value disagrees with the
 # reads. Set config.single_end_mode = true to route SE rows to the

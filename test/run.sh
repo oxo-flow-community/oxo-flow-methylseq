@@ -299,9 +299,10 @@ def with_evidence_marker(shell, instance, template):
     # config_guard and the fail-fast error rules) get the marker just before
     # the exit.
     marker = (
-        "printf 'executed\\t%s\\t%s\\t%s\\n' "
+        "printf 'executed\\t%s\\t%s\\t%s\\t%s\\n' "
         f"{shell_quote(template)} {shell_quote(instance)} "
-        "\"${OXO_EVIDENCE_TEST:-unknown}\" >> \"${OXO_EVIDENCE_LOG:-/dev/null}\""
+        "\"${OXO_EVIDENCE_TEST:-unknown}\" \"${OXO_EVIDENCE_LABEL:-production}\" "
+        ">> \"${OXO_EVIDENCE_LOG:-/dev/null}\""
     )
     lines = shell.rstrip('\n').split('\n')
     if lines and re.match(r'^exit\s+[0-9]+$', lines[-1].strip()):

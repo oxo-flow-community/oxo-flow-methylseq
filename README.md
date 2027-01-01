@@ -52,7 +52,7 @@ The 2027-01-01 branch-coverage audit activates the schema-validated
 `metadata/samples.tsv` endedness binding with a fail-closed
 `endedness_guard`, adds a 143-rule inventory drift checker fed by
 executed-shell evidence, extends the truth-table plan checks to 29 PE/SE
-variants, and executes 32 additional rules (36 instances) with
+variants, and executes 32 additional rules (37 instances) with
 deterministic stubs (137 of 143 rules executed as rendered shells overall).
 These branch tests validate rendered shells and option assembly, not live
 cluster tool execution. No full-size reference or byte-identical comparison
@@ -301,10 +301,22 @@ up at plan time and checked by `endedness_guard` (which runs before
   a missing required column, `META-005` for a value outside `PE`/`SE`);
 - a missing row (allowed by `coverage = "off"` so subset cohorts can use the
   sheet as a lookup) leaves `{meta.endedness}` empty and fails closed in
-  `endedness_guard` at runtime;
-- a PE row with no `_R2` reads, an SE row with `_R2` reads, an SE row with
-  `single_end_mode = false`, or a sample with no `_R1` reads fails in
-  `endedness_guard` with `error: endedness_guard: ...`;
+  `endedness_guard` at runtime; **compatibility note:** this means
+  `validate`/`dry-run` accept a cohort containing a sample with no row, but
+  the run fails at `endedness_guard` for that sample — every sample in a run
+  must have a row in `metadata/samples.tsv` (upstream likewise requires each
+  sample to appear in the samplesheet);
+- raw read files are assigned to samples with the same exact group-key parser
+  as `cat_fastq_r1`/`cat_fastq_r2` (plus the direct
+  `<sample>_R{1,2}.fastq.gz` single-pair convention), so a declared sibling
+  sample sharing a name prefix (e.g. `S1` vs `S1_extra`) never contributes
+  reads to another sample. Every PE unit must have both R1 and R2 and SE
+  samples must have no R2 unit; partial multi-unit pairs and mixed
+  single/paired-end units fail closed, matching upstream 5.0.0's rejection of
+  mixed datatypes across runs of one sample;
+- a PE row with no `_R2` reads (direct or any unit), an SE row with `_R2`
+  reads, an SE row with `single_end_mode = false`, or a sample with no `_R1`
+  reads fails in `endedness_guard` with `error: endedness_guard: ...`;
 - upstream nf-core/methylseq derives `single_end` per row from the absence of
   `fastq_2` in the samplesheet; the port instead looks the row up at plan
   time and verifies the sheet against the actual reads in `endedness_guard`
@@ -664,9 +676,16 @@ hardening:
   render `endedness="PE"` / `endedness="SE"` with no empty or unexpanded
   placeholder in either cohort; schema mutations produce `META-005` (bad
   enum) and `META-001` (missing required column); guard runtime branches
-  fail closed on missing rows/reads, SE with R2, PE without R2, and SE
-  without `single_end_mode`; mutation self-tests remove the SE/R2 check,
-  the SE config gate, and the `config_guard` dependency, and each mutant
+  fail closed on missing rows/reads, SE with R2 (direct and unit), PE without
+  R2, SE without `single_end_mode`, and partial multi-unit R1/R2 pairs.
+  Sibling-prefix probes declare `S1` and `S1_extra` together and cover SE
+  `S1` beside unit-named or direct `S1_extra` reads, PE `S1` missing R2 with
+  only sibling R2 present, and `S1_extra` owning its own direct/unit files.
+  Mutation self-tests (executed with the `mutant` evidence label) remove the
+  SE/R2 check (direct and unit), the SE config gate, the sample-ownership
+  filter, declared-sibling direct matching, direct single-pair matching, the
+  no-R1 check, the R1->R2 pairing check (direct and partial multi-unit), the
+  R2->R1 pairing check, and the `config_guard` dependency; each mutant
   changes the observed behavior. A metadata schema sweep asserts every
   `{meta.*}` placeholder has a declared column.
 - **Inventory and drift checker.** `test/branch_coverage_inventory.json`
@@ -677,17 +696,24 @@ hardening:
   `skip_when_false`, 27 absent), and per-rule evidence compiled only from
   runtime markers written by shells that actually executed to completion.
   `test/check_branch_coverage.py` recomputes the workflow model, plan and
-  evidence; 11 mutated inventories (when/atom, rule additions/removals,
-  config outcomes, metadata rows, plan conflicts/listing, runtime evidence,
-  live-observed list, inactive metadata) plus a mutated default plan are
-  rejected.
+  evidence, validates summary aggregates (rule/plan/executed counts and
+  listings) against the recomputed model/plan/evidence, and checks that each
+  recorded evidence instance belongs to the reported rule (longest rule-name
+  prefix ownership, rejecting cross-rule instance names). Evidence lines may
+  carry a fifth label field; `mutant`-labeled runs are recorded for audit but
+  excluded from production evidence. 20 mutated inventories (when/atom, rule
+  additions/removals, config outcomes, metadata rows, plan conflicts/listing,
+  runtime evidence, live-observed list, inactive metadata, summary aggregate
+  drift, wrong-rule/cross-prefix/unknown evidence instances, a production
+  label for an unexecuted rule) plus a mutant-label exclusion check and a
+  mutated default plan are rejected.
 - **Truth table vs engine plans.** A static `when` evaluator is
   cross-checked against engine dry-run plans for 29 PE/SE variants (22 PE,
   7 SE; aligners, 5-Base/TAPS, comprehensive/nomeseq/cytosine, UMI, RRBS,
   targeted/panels, QC, controls, skipped trimming/FastQC,
   `skip_deduplication`), with a negative mutated plan rejected.
 - **Executed gated branches.** The new audit adds executed engine-rendered
-  shell tests for 32 rules / 36 instances: `endedness_guard`,
+  shell tests for 32 rules / 37 instances: `endedness_guard`,
   `bismark_5base_se_error`, `control_contigs_check`, `umi_check`,
   `bwamem3_untar`, `fastqc_se`, `trimgalore_se`,
   `bismark_deduplicate_se`, `bismark_report_se`,
@@ -703,14 +729,16 @@ hardening:
   `fgumi_zipper`, `fgumi_sort_template`, `fgumi_sort_coordinate`,
   `fgumi_dedup`, `fgumi_runall`, plus bwamem3 sort/dedup variants). Tests
   use deterministic stubs/fixtures, numeric/content assertions, failure
-  injection (strict `^error:` checks) and guard mutations. Combined with
-  earlier audits, 137 rules / 159 instances have executed-shell evidence.
+  injection (strict `^error:` checks) and guard mutations; `bwamem3_untar`
+  covers single-root archives (strip), flat zero-root and two-root archives
+  (no strip), prefix, bad-format and missing-index failures. Combined with
+  earlier audits, 137 rules / 160 instances have executed-shell evidence.
 
 | evidence class | rules / instances | scope and limits |
 |---|---|---|
 | Default live host run `4957d7dc` | 12 / 19 | Default PE Bismark fixture run at base: 0 failures. `endedness_guard` is new in the default plan (2 PE instances on the host) and awaits the next host live run after merge. |
-| Executed engine-rendered shells (CI/local) | 137 / 159 | Deterministic stubs/fixtures: validates control flow, command/option assembly, numeric/content outputs, failure/rerun handling and scratch cleanup; not real tool runtime. |
-| Not shell-executed (static/plan checks only) | 6 rules | `bedtools_intersect_rastair`, `bedtools_intersect_rastair2`, `bismark_coverage2cytosine_5base`, `bismark_deduplicate`, `bwamem3_align_unsorted`, `widen_targets_cpg`. Their gates/atoms/plan classification are checked by the inventory and truth table. `bismark_deduplicate` also has host default live evidence in `4957d7dc`; the other five have neither live nor stub execution evidence. |
+| Executed engine-rendered shells (CI/local) | 137 / 160 | Deterministic stubs/fixtures: validates control flow, command/option assembly, numeric/content outputs, failure/rerun handling and scratch cleanup; not real tool runtime. |
+| No completed-shell evidence | 6 rules | `bedtools_intersect_rastair`, `bedtools_intersect_rastair2`, `bismark_coverage2cytosine_5base`, `bismark_deduplicate`, `bwamem3_align_unsorted`, `widen_targets_cpg`. Their gates/atoms/plan classification are checked by the inventory and truth table. `bismark_deduplicate` also has host default live evidence in `4957d7dc`; `bwamem3_align_unsorted` has failure-path stub execution only in `test/audit_fixes.sh` (`STUB_FAIL=1`, error/stale-output assertions) and no completed-shell evidence marker; the other four have neither live nor stub execution evidence. |
 | Live full-size/reference or upstream byte-identical comparison | not claimed | Fixtures are tiny and deterministic; stub tests do not replace end-to-end cluster tool execution for gated/optional branches. |
 
 ## Fidelity
@@ -860,8 +888,19 @@ limitation — never a silent claim of parity.
     `metadata/samples.tsv` (`{meta.endedness}`), keeps the SE chain gated on
     `config.single_end_mode` (false by default), and adds `endedness_guard`
     to fail closed when the sheet is missing/invalid or disagrees with the
-    reads (missing row, PE without R2, SE with R2, SE without
-    `single_end_mode = true`, missing R1).
+    reads: missing row, missing R1, PE without a matching R2 for every R1
+    unit (or R2 unit without R1), SE with an R2 unit, SE without
+    `single_end_mode = true`, and partial multi-unit pairs (upstream 5.0.0
+    likewise rejects mixed single-end/paired-end datatypes across runs of a
+    sample). The guard assigns raw files with the same exact group-key parser
+    as `cat_fastq_r1`/`cat_fastq_r2` plus the direct
+    `<sample>_R{1,2}.fastq.gz` convention, so prefix-sharing sibling sample
+    ids (`S1`/`S1_extra`) cannot contribute each other's reads.
+    **Compatibility note:** because the sheet is active by default with
+    `coverage = "off"`, `validate`/`dry-run` accept a sample with no row, but
+    `endedness_guard` fails that sample at run time (`endedness ''`); every
+    sample in a run must have a row in `metadata/samples.tsv` (upstream also
+    requires every sample to appear in the samplesheet).
 14. **Cohort SE detection** — `bismark_summary` and `multiqc` probe for SE
     report names at run time and list both name sets.
 15. **Methylation extractor memory** — one 72 GB rule covers both default
