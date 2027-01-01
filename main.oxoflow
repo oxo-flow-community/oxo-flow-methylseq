@@ -464,10 +464,11 @@ samples = ["S1", "S2"]
 # and rejects SE with Bismark 5-Base/TAPS. oxo-flow needs the endedness at
 # plan time from metadata/samples.tsv, so this rule verifies the sheet against
 # the reads before any expensive rule (config_guard depends on it):
-# - raw files are assigned to samples with the same exact group-key parser as
-#   cat_fastq_* (plus the direct <sample>_R{1,2}.fastq.gz single-pair
-#   convention), so a sibling sample sharing a name prefix (S1 vs S1_extra)
-#   never contributes reads to this sample;
+# - raw files are assigned to samples with the same exact ownership rules as
+#   cat_fastq_r1/r2: direct <sample>_R1.fastq.gz files belong to the declared
+#   sample of that exact name, remaining files use the exact greedy group-key
+#   parser, so a sibling sample sharing a name prefix (S1 vs S1_extra) never
+#   contributes reads to this sample;
 # - every R1 unit must have a matching R2 unit and vice versa for PE rows
 #   (partial multi-unit pairs fail closed, matching upstream's mixed-datatype
 #   rejection);
@@ -501,11 +502,14 @@ if [ -n "$samples_list" ]; then
 fi
 r1_units=()
 r2_units=()
-# Assign each raw file to its owning sample with the exact input_groups group
-# key parser used by cat_fastq_r1/r2, plus the direct single-pair convention
-# <sample>_R{1,2}.fastq.gz. Declared sibling samples win direct matches (for
-# example S1_extra_R1.fastq.gz belongs to declared sample S1_extra and must
-# not be treated as S1's unit "extra"). LC_ALL=C matches glob order only.
+# Assign each raw file to its owning sample with the same ownership rules
+# enforced by cat_fastq_r1/r2: direct single-pair names <sample>_R{1,2}.fastq.gz
+# belong to the declared sample of that exact name (declared siblings win
+# direct matches, so S1_extra_R1.fastq.gz belongs to S1_extra and is not S1's
+# unit "extra"), and remaining files use the exact greedy input_groups group
+# key parser. cat_fastq_r1/r2 use the same filter and also include the
+# sample's own direct file, so concatenated outputs contain only this
+# sample's reads. LC_ALL=C matches glob order only.
 LC_ALL=C
 for f in "$raw_abs/"*"_R1.fastq.gz" "$raw_abs/"*"_R2.fastq.gz"; do
     [ -f "$f" ] || continue
@@ -572,6 +576,8 @@ if [ "$endedness" = "PE" ]; then
             if [ "$matched" = false ]; then
                 if [ -n "$u" ]; then
                     echo "error: endedness_guard: sample '$smp' is marked PE in the metadata sheet but unit '$u' has R1 and no R2 reads under $raw_dir" >&2
+                elif [ "${#r2_units[@]}" -gt 0 ]; then
+                    echo "error: endedness_guard: sample '$smp' is marked PE in the metadata sheet but its direct single-pair R1 reads have no matching R2 reads (other R2 units exist) under $raw_dir" >&2
                 else
                     echo "error: endedness_guard: sample '$smp' is marked PE in the metadata sheet but no R2 reads exist under $raw_dir" >&2
                 fi
@@ -590,6 +596,8 @@ if [ "$endedness" = "PE" ]; then
             if [ "$matched" = false ]; then
                 if [ -n "$u" ]; then
                     echo "error: endedness_guard: sample '$smp' is marked PE in the metadata sheet but unit '$u' has R2 and no R1 reads under $raw_dir" >&2
+                elif [ "${#r1_units[@]}" -gt 0 ]; then
+                    echo "error: endedness_guard: sample '$smp' is marked PE in the metadata sheet but its direct single-pair R2 reads have no matching R1 reads (other R1 units exist) under $raw_dir" >&2
                 else
                     echo "error: endedness_guard: sample '$smp' is marked PE in the metadata sheet but R2 reads exist with no R1 reads under $raw_dir" >&2
                 fi
@@ -597,6 +605,34 @@ if [ "$endedness" = "PE" ]; then
             fi
         done
     fi
+fi
+# Direct single-pair names and unit-named reads cannot be mixed for one sample:
+# CAT_FASTQ and the downstream raw-vs-concatenated fallback assume one naming
+# convention per sample, so mixing them would make read selection ambiguous.
+mixed=false
+if [ "${#r1_units[@]}" -gt 0 ]; then
+    has_direct=false
+    has_unit=false
+    for u in "${r1_units[@]}"; do
+        if [ -n "$u" ]; then has_unit=true; else has_direct=true; fi
+    done
+    if [ "$has_direct" = true ] && [ "$has_unit" = true ]; then
+        mixed=true
+    fi
+fi
+if [ "${#r2_units[@]}" -gt 0 ]; then
+    has_direct=false
+    has_unit=false
+    for u in "${r2_units[@]}"; do
+        if [ -n "$u" ]; then has_unit=true; else has_direct=true; fi
+    done
+    if [ "$has_direct" = true ] && [ "$has_unit" = true ]; then
+        mixed=true
+    fi
+fi
+if [ "$mixed" = true ]; then
+    echo "error: endedness_guard: sample '$smp' mixes direct single-pair reads with unit-named reads under $raw_dir; use one naming convention per sample" >&2
+    exit 1
 fi
 """
 
@@ -1686,15 +1722,23 @@ case "$raw_dir" in
     *)  raw_abs="$PWD/$raw_dir" ;;
 esac
 inputs=()
-# Reproduce the engine's exact input_groups membership for the declared
-# pattern: raw directory literal, then sample and unit wildcards that are
-# greedy non-whitespace captures, then _<mate>.fastq.gz. The greedy sample
-# capture splits at the rightmost underscore that still has at least one
-# character after it (excluding the suffix), and the instance is keyed by
-# that sample value. A plain <sample>_* glob would also capture files of a
-# longer sample name sharing the prefix (e.g. S1_extra under S1); filter to
-# the exact group key. LC_ALL=C keeps glob order in byte order, matching
-# the engine's path sort regardless of the host locale.
+samples_list="${OXO_CFG_SAMPLES_LIST:-}"
+declared=()
+if [ -n "$samples_list" ]; then
+    IFS=',' read -r -a declared <<< "$samples_list"
+fi
+# Reproduce the engine's input_groups membership for the declared pattern
+# (greedy sample/unit captures split at the rightmost underscore before the
+# final character), plus the direct single-pair convention and the same
+# declared-sample ownership rules as endedness_guard. A file directly named
+# <sample>_R1.fastq.gz belongs to this sample and is included together with
+# its unit-named reads in sorted glob order (mixed direct/unit inputs are
+# deterministic; endedness_guard rejects ambiguous mixed naming). A file named
+# <declared_sibling>_R1.fastq.gz belongs to that declared sibling, even though
+# the greedy pattern would key it as this shorter sample with unit "extra";
+# exclude those so a prefix-sharing sibling never contributes reads. LC_ALL=C
+# keeps glob order in byte order, matching the engine's path sort regardless
+# of the host locale.
 LC_ALL=C
 for f in "$raw_abs/"*"_R1.fastq.gz"; do
     [ -f "$f" ] || continue
@@ -1704,6 +1748,22 @@ for f in "$raw_abs/"*"_R1.fastq.gz"; do
     esac
     rest=${base%_R1.fastq.gz}
     [ "$rest" != "$base" ] || continue
+    if [ "$rest" = "{sample}" ]; then
+        inputs+=("$f")
+        continue
+    fi
+    if [ "${#declared[@]}" -gt 0 ]; then
+        skip_direct=false
+        for s in "${declared[@]}"; do
+            if [ -n "$s" ] && [ "$rest" = "$s" ]; then
+                skip_direct=true
+                break
+            fi
+        done
+        if [ "$skip_direct" = true ]; then
+            continue
+        fi
+    fi
     # Drop the final character, then split at the last underscore before it.
     # That mirrors the greedy sample capture; no underscore or an empty
     # sample prefix means the pattern does not match.
@@ -1742,6 +1802,7 @@ conda = "envs/coreutils.lock.yml"
 [rules.envvars]
 OXO_CFG_OUT_DIR = "{config.out_dir}"
 OXO_CFG_RAW_DIR = "{config.raw_dir}"
+OXO_CFG_SAMPLES_LIST = "{config.samples_list}"
 
 [[rules]]
 name = "cat_fastq_r2"
@@ -1761,15 +1822,15 @@ case "$raw_dir" in
     *)  raw_abs="$PWD/$raw_dir" ;;
 esac
 inputs=()
-# Reproduce the engine's exact input_groups membership for the declared
-# pattern: raw directory literal, then sample and unit wildcards that are
-# greedy non-whitespace captures, then _<mate>.fastq.gz. The greedy sample
-# capture splits at the rightmost underscore that still has at least one
-# character after it (excluding the suffix), and the instance is keyed by
-# that sample value. A plain <sample>_* glob would also capture files of a
-# longer sample name sharing the prefix (e.g. S1_extra under S1); filter to
-# the exact group key. LC_ALL=C keeps glob order in byte order, matching
-# the engine's path sort regardless of the host locale.
+samples_list="${OXO_CFG_SAMPLES_LIST:-}"
+declared=()
+if [ -n "$samples_list" ]; then
+    IFS=',' read -r -a declared <<< "$samples_list"
+fi
+# Same ownership rules as cat_fastq_r1 and endedness_guard: include this
+# sample's direct <sample>_R2.fastq.gz file, exclude files directly owned by
+# declared sibling samples, and keep only exact greedy group-key matches for
+# unit-named reads. LC_ALL=C keeps glob order deterministic.
 LC_ALL=C
 for f in "$raw_abs/"*"_R2.fastq.gz"; do
     [ -f "$f" ] || continue
@@ -1779,6 +1840,22 @@ for f in "$raw_abs/"*"_R2.fastq.gz"; do
     esac
     rest=${base%_R2.fastq.gz}
     [ "$rest" != "$base" ] || continue
+    if [ "$rest" = "{sample}" ]; then
+        inputs+=("$f")
+        continue
+    fi
+    if [ "${#declared[@]}" -gt 0 ]; then
+        skip_direct=false
+        for s in "${declared[@]}"; do
+            if [ -n "$s" ] && [ "$rest" = "$s" ]; then
+                skip_direct=true
+                break
+            fi
+        done
+        if [ "$skip_direct" = true ]; then
+            continue
+        fi
+    fi
     # Drop the final character, then split at the last underscore before it.
     # That mirrors the greedy sample capture; no underscore or an empty
     # sample prefix means the pattern does not match.
@@ -1821,6 +1898,7 @@ conda = "envs/coreutils.lock.yml"
 [rules.envvars]
 OXO_CFG_OUT_DIR = "{config.out_dir}"
 OXO_CFG_RAW_DIR = "{config.raw_dir}"
+OXO_CFG_SAMPLES_LIST = "{config.samples_list}"
 
 [[rules]]
 name = "fastqc"

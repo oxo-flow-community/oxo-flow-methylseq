@@ -306,14 +306,20 @@ up at plan time and checked by `endedness_guard` (which runs before
   the run fails at `endedness_guard` for that sample — every sample in a run
   must have a row in `metadata/samples.tsv` (upstream likewise requires each
   sample to appear in the samplesheet);
-- raw read files are assigned to samples with the same exact group-key parser
-  as `cat_fastq_r1`/`cat_fastq_r2` (plus the direct
-  `<sample>_R{1,2}.fastq.gz` single-pair convention), so a declared sibling
-  sample sharing a name prefix (e.g. `S1` vs `S1_extra`) never contributes
-  reads to another sample. Every PE unit must have both R1 and R2 and SE
-  samples must have no R2 unit; partial multi-unit pairs and mixed
-  single/paired-end units fail closed, matching upstream 5.0.0's rejection of
-  mixed datatypes across runs of one sample;
+- raw read files are assigned to samples with the same ownership rules used
+  by `cat_fastq_r1`/`cat_fastq_r2`: a direct `<sample>_R{1,2}.fastq.gz` file
+  belongs to the declared sample of that exact name, remaining files use the
+  exact greedy `input_groups` group-key parser, and both the guard and
+  `cat_fastq_*` include the sample's own direct file while excluding files
+  directly owned by a declared sibling. A declared sibling sharing a name
+  prefix (e.g. `S1` vs `S1_extra`) therefore never contributes reads to
+  another sample, and the concatenated `cat_fastq` outputs contain only the
+  sample's own reads (direct+unit inputs concatenate in sorted glob order).
+  Every PE unit must have both R1 and R2 and SE samples must have no R2 unit;
+  partial multi-unit pairs, mixed direct/unit naming for one sample, and
+  mixed single/paired-end units fail closed (with a message distinguishing
+  missing/mismatched direct mates from absent mates), matching upstream
+  5.0.0's rejection of mixed datatypes across runs of one sample;
 - a PE row with no `_R2` reads (direct or any unit), an SE row with `_R2`
   reads, an SE row with `single_end_mode = false`, or a sample with no `_R1`
   reads fails in `endedness_guard` with `error: endedness_guard: ...`;
@@ -680,14 +686,25 @@ hardening:
   R2, SE without `single_end_mode`, and partial multi-unit R1/R2 pairs.
   Sibling-prefix probes declare `S1` and `S1_extra` together and cover SE
   `S1` beside unit-named or direct `S1_extra` reads, PE `S1` missing R2 with
-  only sibling R2 present, and `S1_extra` owning its own direct/unit files.
+  only sibling R2 present, `S1_extra` owning its own direct/unit files, and
+  direct/unit mate mismatches with accurate missing-unit messages; complete
+  mixed direct+unit naming for one sample is rejected. Full-plan/output
+  `cat_fastq` tests run dry-run/debug and execute the rendered `cat_fastq_r1`
+  and `cat_fastq_r2` shells for SE and PE declared-sibling direct fixtures,
+  sibling unit-named fixtures, and mixed direct+unit fixtures: they assert
+  the engine creates no `cat_fastq` instance for a direct sibling, the
+  created instance shell selects only the sample's own reads, outputs
+  contain exactly those reads (sorted glob order for mixed direct+unit), and
+  mutant runs (declared-sibling exclusion or direct-file inclusion removed)
+  reproduce sibling leakage or dropped direct reads with the `mutant` label.
   Mutation self-tests (executed with the `mutant` evidence label) remove the
   SE/R2 check (direct and unit), the SE config gate, the sample-ownership
   filter, declared-sibling direct matching, direct single-pair matching, the
   no-R1 check, the R1->R2 pairing check (direct and partial multi-unit), the
-  R2->R1 pairing check, and the `config_guard` dependency; each mutant
-  changes the observed behavior. A metadata schema sweep asserts every
-  `{meta.*}` placeholder has a declared column.
+  R2->R1 pairing check, the mixed direct/unit naming check, and the
+  `config_guard` dependency; each mutant changes the observed behavior. A
+  metadata schema sweep asserts every `{meta.*}` placeholder has a declared
+  column.
 - **Inventory and drift checker.** `test/branch_coverage_inventory.json`
   covers all 143 rules (142 tool-backed plus shell-only `endedness_guard`):
   the static `when`/atoms/optional-any and default truth table (13 run,
@@ -698,15 +715,24 @@ hardening:
   `test/check_branch_coverage.py` recomputes the workflow model, plan and
   evidence, validates summary aggregates (rule/plan/executed counts and
   listings) against the recomputed model/plan/evidence, and checks that each
-  recorded evidence instance belongs to the reported rule (longest rule-name
-  prefix ownership, rejecting cross-rule instance names). Evidence lines may
-  carry a fifth label field; `mutant`-labeled runs are recorded for audit but
-  excluded from production evidence. 20 mutated inventories (when/atom, rule
+  recorded evidence instance belongs to the reported rule and matches that
+  rule's declared shape and sample set: singleton rules emit only the rule
+  name, `input_groups` rules emit `<rule>_<sample>`, and per-sample rules
+  emit `<rule>_<group>_<sample>`, with group names from the workflow and
+  sample names from the committed `known_sample_names` (the closed set of
+  default sample groups, active metadata rows, and deterministic fixture
+  variants). Cross-rule names, unknown names, and arbitrary suffixes after a
+  real rule prefix (e.g. `bismark_align_cohort_FAKE` or
+  `config_guard_FAKE`) are rejected even when the evidence log, inventory
+  instance list and summary counts agree. Evidence lines may carry a fifth
+  label field; `mutant`-labeled runs are recorded for audit but excluded from
+  production evidence. 23 mutated inventory/evidence checks (when/atom, rule
   additions/removals, config outcomes, metadata rows, plan conflicts/listing,
   runtime evidence, live-observed list, inactive metadata, summary aggregate
-  drift, wrong-rule/cross-prefix/unknown evidence instances, a production
-  label for an unexecuted rule) plus a mutant-label exclusion check and a
-  mutated default plan are rejected.
+  drift, wrong-rule/cross-prefix/unknown/fake-suffix/fake-singleton evidence
+  instances, `known_sample_names` drift, a production label for an
+  unexecuted rule) plus a mutant-label exclusion check and a mutated default
+  plan are rejected.
 - **Truth table vs engine plans.** A static `when` evaluator is
   cross-checked against engine dry-run plans for 29 PE/SE variants (22 PE,
   7 SE; aligners, 5-Base/TAPS, comprehensive/nomeseq/cytosine, UMI, RRBS,
@@ -890,12 +916,17 @@ limitation — never a silent claim of parity.
     to fail closed when the sheet is missing/invalid or disagrees with the
     reads: missing row, missing R1, PE without a matching R2 for every R1
     unit (or R2 unit without R1), SE with an R2 unit, SE without
-    `single_end_mode = true`, and partial multi-unit pairs (upstream 5.0.0
+    `single_end_mode = true`, partial multi-unit pairs (upstream 5.0.0
     likewise rejects mixed single-end/paired-end datatypes across runs of a
-    sample). The guard assigns raw files with the same exact group-key parser
-    as `cat_fastq_r1`/`cat_fastq_r2` plus the direct
-    `<sample>_R{1,2}.fastq.gz` convention, so prefix-sharing sibling sample
-    ids (`S1`/`S1_extra`) cannot contribute each other's reads.
+    sample), or mixed direct single-pair/unit naming for one sample (with a
+    distinct missing-mate/mixed-naming error). The guard and
+    `cat_fastq_r1`/`cat_fastq_r2` share the same ownership rules: a direct
+    `<sample>_R{1,2}.fastq.gz` file belongs to the declared sample of that
+    exact name, remaining files use the exact greedy group-key parser, and
+    `cat_fastq` includes the sample's own direct file while excluding files
+    owned by declared siblings, so prefix-sharing sample ids
+    (`S1`/`S1_extra`) cannot contribute each other's reads and mixed
+    direct/unit concatenation is deterministic in sorted glob order.
     **Compatibility note:** because the sheet is active by default with
     `coverage = "off"`, `validate`/`dry-run` accept a sample with no row, but
     `endedness_guard` fails that sample at run time (`endedness ''`); every

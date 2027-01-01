@@ -48,6 +48,12 @@ LIVE_DEFAULT_OBSERVED = [
 ]
 NEW_DEFAULT_PLAN_ONLY = ["endedness_guard"]
 
+# Extra sample names declared by deterministic fixture variants in the test
+# suite (g4_audit_fixes.sh). Combined with the workflow's default samples and
+# metadata rows, this is the closed set of known sample names used to validate
+# runtime evidence instance ownership.
+FIXTURE_SAMPLE_NAMES = ["Ctrl", "Ctrl_2", "S1_extra", "tumor", "tumor_rep2"]
+
 
 class CheckError(Exception):
     pass
@@ -395,6 +401,17 @@ def optional_any(block: str) -> bool:
     return re.search(r'(?m)^optional\s*=\s*(?:true|"any"|\'any\')', block) is not None
 
 
+def uses_per_sample(block: str) -> bool:
+    """True when the rule body references {sample} outside a cohort-wide input pattern."""
+    singleton_pattern = re.compile(
+        r'variables\s*=\s*\{\s*sample\s*=\s*"config\.samples_list"\s*\}'
+    )
+    for line in block.splitlines():
+        if "{sample}" in line and not singleton_pattern.search(line):
+            return True
+    return False
+
+
 def input_group_matches(pattern: str, config: dict, samples: list[str], root: str) -> bool:
     if "{unit}" not in pattern and "{sample}" not in pattern:
         # A pattern without sample/unit has no per-sample expansion to match.
@@ -573,10 +590,17 @@ def build_rule_model(root: str, workflow_path: str):
             execution = "input_groups_no_match"
         else:
             execution = "run"
+        if has_input_groups and any("{sample}" in p for p in patterns):
+            instance_kind = "input_groups"
+        elif uses_per_sample(block):
+            instance_kind = "sample"
+        else:
+            instance_kind = "singleton"
         rules[name] = {
             "when": when_expr,
             "atoms": atoms,
             "input_groups": has_input_groups,
+            "instance_kind": instance_kind,
             "optional_any": optional_any(block),
             "default": {
                 "when_true_samples": true_samples,
@@ -636,6 +660,69 @@ def evidence_instance_owner(instance: str, rule_names) -> str | None:
         if instance == name or instance.startswith(name + "_"):
             return name
     return None
+
+
+def known_sample_names(model) -> list[str]:
+    """Closed set of declared sample names used for evidence instance validation."""
+    return sorted(
+        set(model["samples"])
+        | set(model["metadata"])
+        | set(FIXTURE_SAMPLE_NAMES)
+    )
+
+
+def allowed_rule_instances(model, name: str) -> set[str]:
+    """Build the exact instance names a rule can legitimately emit.
+
+    Singleton/aggregation rules emit only the rule name; input_groups rules
+    (cat_fastq) emit <rule>_<sample>; per-sample rules emit
+    <rule>_<group>_<sample>. Suffixes must therefore be declared group and
+    known sample names, not just an arbitrary string after the rule prefix.
+    """
+    kind = model["rules"][name]["instance_kind"]
+    samples = known_sample_names(model)
+    if kind == "singleton":
+        return {name}
+    if kind == "input_groups":
+        return {f"{name}_{sample}" for sample in samples}
+    if kind == "sample":
+        return {
+            f"{name}_{group}_{sample}"
+            for group in model["groups"]
+            for sample in samples
+        }
+    raise CheckError(f"unknown instance kind {kind!r} for rule {name!r}")
+
+
+def validate_evidence_instances(model, evidence) -> list[str]:
+    """Validate evidence rule ownership and declared instance shapes."""
+    errors: list[str] = []
+    rule_names = set(model["rules"])
+    allowed_cache: dict[str, set[str]] = {}
+    for tmpl in sorted(evidence):
+        if tmpl not in rule_names:
+            errors.append(f"evidence log names unknown rule {tmpl!r}")
+            continue
+        allowed = allowed_cache.get(tmpl)
+        if allowed is None:
+            allowed = allowed_rule_instances(model, tmpl)
+            allowed_cache[tmpl] = allowed
+        for inst in sorted(evidence[tmpl]["instances"]):
+            owner = evidence_instance_owner(inst, rule_names)
+            if owner != tmpl:
+                if owner is None:
+                    errors.append(
+                        f"{tmpl}: evidence instance {inst!r} does not match any rule instance name"
+                    )
+                else:
+                    errors.append(
+                        f"{tmpl}: evidence instance {inst!r} belongs to rule {owner!r}"
+                    )
+            elif inst not in allowed:
+                errors.append(
+                    f"{tmpl}: evidence instance {inst!r} is not a declared instance of rule {tmpl!r}"
+                )
+    return errors
 
 
 def compute_summary(model, instances, evidence) -> dict:
@@ -818,22 +905,14 @@ def check_inventory(model, inventory, plan_text, evidence, root, write_mode=Fals
 
     # 4. Evidence cross-check (runtime execution log).
     evidence = evidence or {}
-    rule_names = set(model["rules"])
-    for tmpl in sorted(evidence):
-        if tmpl not in rule_names:
-            continue
-        for inst in sorted(evidence[tmpl]["instances"]):
-            owner = evidence_instance_owner(inst, rule_names)
-            if owner != tmpl:
-                if owner is None:
-                    errors.append(
-                        f"{tmpl}: evidence instance {inst!r} does not match any rule instance name"
-                    )
-                else:
-                    errors.append(
-                        f"{tmpl}: evidence instance {inst!r} belongs to rule {owner!r}"
-                    )
+    errors.extend(validate_evidence_instances(model, evidence))
     if not write_mode:
+        expected_samples = known_sample_names(model)
+        if inventory.get("known_sample_names") != expected_samples:
+            errors.append(
+                "known_sample_names drift "
+                f"(inventory {inventory.get('known_sample_names')!r} != expected {expected_samples!r})"
+            )
         expected_summary = compute_summary(model, instances, evidence)
         inv_summary = inventory.get("summary", {})
         for key in (
@@ -866,8 +945,6 @@ def check_inventory(model, inventory, plan_text, evidence, root, write_mode=Fals
             errors.append(
                 f"{name}: evidence instances drift (inventory {inv_ev.get('instances')} != observed {obs_instances})"
             )
-    for name in sorted(set(evidence) - set(model["rules"])):
-        errors.append(f"evidence log names unknown rule {name!r}")
 
     # 5. Live-default observed list sanity (the 12 rules of host run 4957d7dc
     #    plus the new guard added by this PR).
@@ -919,10 +996,13 @@ def build_inventory(model, plan_text, evidence):
             "commit": "46c8b0a474ec379d4bd6b20d7f496c7d32455cc5",
         },
         "generated_by": "python3 test/check_branch_coverage.py --write",
+        "known_sample_names": known_sample_names(model),
         "notes": [
             "when/atoms/default truth table computed from main.oxoflow + metadata/samples.tsv (default cohort samples).",
             "plan_listing is the observed engine dry-run default-plan state (oxo-flow 0.38.1; optional-skip accepted as run boundary on newer engines).",
             "evidence is compiled from the runtime marker written by rendered shells when the test suite executes them; shells merely rendered and grepped are not counted; mutant-labeled runs are excluded.",
+            "evidence instance names must match the rule's declared shape (singleton rule name, <rule>_<sample> for input_groups, or <rule>_<group>_<sample> for per-sample rules) with group and sample from known_sample_names; arbitrary suffixes after a rule prefix are rejected.",
+            "known_sample_names is the closed set of default sample_groups entries, active metadata rows, and deterministic test fixture variant samples (Ctrl, Ctrl_2, S1_extra, tumor, tumor_rep2).",
         ],
         "live_default_run": {
             "observed_rules_4957d7dc": live_observed,
@@ -973,20 +1053,7 @@ def main(argv=None) -> int:
             raise CheckError("--evidence is required unless --plan-only or --write is used")
         evidence = parse_evidence(args.evidence) if args.evidence else {}
         if args.write:
-            rule_names = set(model["rules"])
-            ev_errors = []
-            for tmpl in sorted(evidence):
-                if tmpl not in rule_names:
-                    ev_errors.append(f"evidence log names unknown rule {tmpl!r}")
-                    continue
-                for inst in sorted(evidence[tmpl]["instances"]):
-                    owner = evidence_instance_owner(inst, rule_names)
-                    if owner != tmpl:
-                        ev_errors.append(
-                            f"{tmpl}: evidence instance {inst!r} belongs to rule {owner!r}"
-                            if owner is not None
-                            else f"{tmpl}: evidence instance {inst!r} does not match any rule instance name"
-                        )
+            ev_errors = validate_evidence_instances(model, evidence)
             if ev_errors:
                 for e in ev_errors[:80]:
                     print(f"FAIL: {e}", file=sys.stderr)

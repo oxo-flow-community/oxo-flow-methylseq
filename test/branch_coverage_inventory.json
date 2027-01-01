@@ -7,10 +7,22 @@
     "commit": "46c8b0a474ec379d4bd6b20d7f496c7d32455cc5"
   },
   "generated_by": "python3 test/check_branch_coverage.py --write",
+  "known_sample_names": [
+    "Ctrl",
+    "Ctrl_2",
+    "S1",
+    "S1_extra",
+    "S2",
+    "S3",
+    "tumor",
+    "tumor_rep2"
+  ],
   "notes": [
     "when/atoms/default truth table computed from main.oxoflow + metadata/samples.tsv (default cohort samples).",
     "plan_listing is the observed engine dry-run default-plan state (oxo-flow 0.38.1; optional-skip accepted as run boundary on newer engines).",
-    "evidence is compiled from the runtime marker written by rendered shells when the test suite executes them; shells merely rendered and grepped are not counted; mutant-labeled runs are excluded."
+    "evidence is compiled from the runtime marker written by rendered shells when the test suite executes them; shells merely rendered and grepped are not counted; mutant-labeled runs are excluded.",
+    "evidence instance names must match the rule's declared shape (singleton rule name, <rule>_<sample> for input_groups, or <rule>_<group>_<sample> for per-sample rules) with group and sample from known_sample_names; arbitrary suffixes after a rule prefix are rejected.",
+    "known_sample_names is the closed set of default sample_groups entries, active metadata rows, and deterministic test fixture variant samples (Ctrl, Ctrl_2, S1_extra, tumor, tumor_rep2)."
   ],
   "live_default_run": {
     "observed_rules_4957d7dc": [
@@ -368,6 +380,7 @@
       "plan_listing": "absent",
       "evidence": {
         "test_files": [
+          "test/audit_2027_01_01_branch_coverage.sh",
           "test/g4_audit_fixes.sh"
         ],
         "instances": [
@@ -399,6 +412,7 @@
       "plan_listing": "absent",
       "evidence": {
         "test_files": [
+          "test/audit_2027_01_01_branch_coverage.sh",
           "test/g4_audit_fixes.sh"
         ],
         "instances": [

@@ -10,7 +10,8 @@
 #      mismatched reads, and SE without single_end_mode. Includes schema
 #      validation mutations, guard branch execution (exact group-key and
 #      sibling-prefix probes, partial multi-unit R1/R2 probes) and mutation
-#      self-tests, and a runtime config_guard dependency test.
+#      self-tests, full-plan/output cat_fastq declared-sibling ownership
+#      tests, and a runtime config_guard dependency test.
 #   B. Inventory drift checker (test/check_branch_coverage.py): committed
 #      inventory recomputation fails on rule/when/atom/config/metadata/plan/
 #      evidence drift, verified with mutations in a sandbox.
@@ -109,11 +110,15 @@ bc2_sibling_variant() {
     local out=$1
     local meta=$2
     local single_end=$3
+    local raw_dir=${4:-}
+    local out_dir=${5:-}
     bc2_meta_variant "$out" "$meta"
-    python3 - "$out" "$single_end" <<'PY'
+    python3 - "$out" "$single_end" "$raw_dir" "$out_dir" <<'PY'
+import json
+import re
 import sys
 
-path, single_end = sys.argv[1:]
+path, single_end, raw_dir, out_dir = sys.argv[1:]
 text = open(path, encoding="utf-8").read()
 old_group = 'samples = ["S1", "S2"]'
 if text.count(old_group) != 1:
@@ -124,6 +129,13 @@ if single_end == "true":
     if text.count(old_mode) != 1:
         raise SystemExit("bc2_sibling_variant: expected one single_end_mode=false")
     text = text.replace(old_mode, "single_end_mode = true", 1)
+for key, val in (("raw_dir", raw_dir), ("out_dir", out_dir)):
+    if val:
+        text, count = re.subn(
+            rf"(?m)^{key} = .*$", f"{key} = {json.dumps(val)}", text, count=1
+        )
+        if count != 1:
+            raise SystemExit(f"bc2_sibling_variant: {key} line not found exactly once")
 open(path, "w", encoding="utf-8").write(text)
 PY
 }
@@ -340,6 +352,10 @@ bc2_guard_run() {
             printf 'r1\n' | gzip > "$sb/test/fixtures/raw/S3_L001_R1.fastq.gz"
             printf 'r2\n' | gzip > "$sb/test/fixtures/raw/S3_L001_R2.fastq.gz"
             ;;
+        se_mixed_direct_unit)
+            rm -f "$sb/test/fixtures/raw/S3_R2.fastq.gz"
+            printf 'r1\n' | gzip > "$sb/test/fixtures/raw/S3_L001_R1.fastq.gz"
+            ;;
         se_sibling_unit)
             rm -f "$sb/test/fixtures/raw/S1_R2.fastq.gz"
             printf 'r1\n' | gzip > "$sb/test/fixtures/raw/S1_extra_L001_R1.fastq.gz"
@@ -378,6 +394,21 @@ bc2_guard_run() {
             printf 'r2\n' | gzip > "$sb/test/fixtures/raw/S1_L002_R2.fastq.gz"
             printf 'r1\n' | gzip > "$sb/test/fixtures/raw/S1_extra_L001_R1.fastq.gz"
             printf 'r2\n' | gzip > "$sb/test/fixtures/raw/S1_extra_L001_R2.fastq.gz"
+            ;;
+        pe_mixed_direct_unit_r2)
+            rm -f "$sb/test/fixtures/raw/S1_R2.fastq.gz"
+            printf 'r2\n' | gzip > "$sb/test/fixtures/raw/S1_L001_R2.fastq.gz"
+            ;;
+        pe_mixed_direct_r2_unit_r1)
+            rm -f "$sb/test/fixtures/raw/S1_R1.fastq.gz"
+            printf 'r1\n' | gzip > "$sb/test/fixtures/raw/S1_L001_R1.fastq.gz"
+            printf 'r2\n' | gzip > "$sb/test/fixtures/raw/S1_L001_R2.fastq.gz"
+            ;;
+        pe_mixed_direct_unit_pairs)
+            printf 'direct-r1\n' | gzip > "$sb/test/fixtures/raw/S1_R1.fastq.gz"
+            printf 'direct-r2\n' | gzip > "$sb/test/fixtures/raw/S1_R2.fastq.gz"
+            printf 'unit-r1\n' | gzip > "$sb/test/fixtures/raw/S1_L001_R1.fastq.gz"
+            printf 'unit-r2\n' | gzip > "$sb/test/fixtures/raw/S1_L001_R2.fastq.gz"
             ;;
         *) fail "BC2-A unknown raw mode $rawmode" ;;
     esac
@@ -424,6 +455,18 @@ bc2_guard_run pe_partial_r1_missing main.oxoflow S1 expect_fail pe_partial_r1_mi
 bc2_guard_run se_unit_ok .phase3-bc2-se.oxoflow S3 expect_ok se_unit_ok
 bc2_guard_run se_unit_with_r2 .phase3-bc2-se.oxoflow S3 expect_fail se_unit_with_r2 \
     "endedness_guard: sample 'S3' is marked SE in the metadata sheet but paired-end reads exist under"
+
+# Mixed direct single-pair/unit-named fixtures fail closed with an accurate
+# mismatch message (not "no R2/R1 reads exist" when other units do exist);
+# complete mixed direct+unit pairs are rejected as ambiguous naming.
+bc2_guard_run pe_direct_unit_r2_mismatch main.oxoflow S1 expect_fail pe_mixed_direct_unit_r2 \
+    "endedness_guard: sample 'S1' is marked PE in the metadata sheet but its direct single-pair R1 reads have no matching R2 reads (other R2 units exist) under"
+bc2_guard_run pe_direct_r2_unit_mismatch main.oxoflow S1 expect_fail pe_mixed_direct_r2_unit_r1 \
+    "endedness_guard: sample 'S1' is marked PE in the metadata sheet but its direct single-pair R2 reads have no matching R1 reads (other R1 units exist) under"
+bc2_guard_run pe_mixed_naming main.oxoflow S1 expect_fail pe_mixed_direct_unit_pairs \
+    "endedness_guard: sample 'S1' mixes direct single-pair reads with unit-named reads under"
+bc2_guard_run se_mixed_naming .phase3-bc2-se.oxoflow S3 expect_fail se_mixed_direct_unit \
+    "endedness_guard: sample 'S3' mixes direct single-pair reads with unit-named reads under"
 
 # Sibling-prefix probes (declared S1 and S1_extra): a sibling's R1/R2 files
 # (unit-named or direct) must neither satisfy nor fail S1's endedness check,
@@ -656,6 +699,20 @@ open(path, "w", encoding="utf-8").write(text)
 PY
 bc2_guard_mutant_run r2-r1-pairing-off pe_partial_r1_missing expect_ok
 
+# 9. Disabling the mixed direct/unit naming check accepts complete mixed pairs.
+cp "$TMPDIR_TEST/bc2-grun-pe_mixed_naming.sh" "$TMPDIR_TEST/bc2-gmut-mixed-off.sh"
+python3 - "$TMPDIR_TEST/bc2-gmut-mixed-off.sh" <<'PY'
+import sys
+
+path = sys.argv[1]
+text = open(path, encoding="utf-8").read()
+old = 'if [ "$mixed" = true ]; then'
+if text.count(old) != 1:
+    raise SystemExit("guard mixed-naming mutation target missing")
+open(path, "w", encoding="utf-8").write(text.replace(old, "if false; then", 1))
+PY
+bc2_guard_mutant_run mixed-off pe_mixed_naming expect_ok
+
 # Runtime dependency: config_guard must be blocked when endedness_guard fails
 # before expensive work starts; removing depends_on lets the mutant run.
 python3 - "$TMPDIR_TEST/bc2-dep-sb" "$TMPDIR_TEST/bc2-dep-mut" "$BC2_ROOT" <<'PY'
@@ -714,6 +771,304 @@ fi
 if grep -qF 'endedness_guard' "$TMPDIR_TEST/bc2-dep-mut.log"; then
     fail "BC2-A mutation self-test: config_guard without the dependency still ran endedness_guard"
 fi
+
+# ---------------------------------------------------------------------------
+echo "==> BC2-A2 cat_fastq declared-sibling ownership and full-plan/output tests"
+
+bc2_cat_sandbox() {
+    local sb=$1
+    python3 - "$sb" <<'PY'
+import pathlib
+import shutil
+import sys
+
+sb = pathlib.Path(sys.argv[1])
+if sb.exists():
+    shutil.rmtree(sb)
+(sb / "raw").mkdir(parents=True)
+(sb / "results").mkdir(parents=True)
+PY
+}
+
+bc2_cat_plan_check() {
+    local plan=$1
+    shift
+    python3 - "$plan" "$@" <<'PY'
+import re
+import sys
+
+plan, *expect = sys.argv[1:]
+text = open(plan, encoding="utf-8").read()
+
+
+def state(name):
+    m = re.search(r"(?m)^\s*\d+\.\s+" + re.escape(name) + r"\s+\[([^\]]*)\]", text)
+    return m.group(1) if m else None
+
+
+for item in expect:
+    name, want = item.split("=", 1)
+    got = state(name)
+    if want == "run":
+        if not (got or "").startswith("run"):
+            raise SystemExit(f"{name}: expected plan run, got {got!r}")
+    elif want == "skip_when_false":
+        if not (got or "").startswith("skip: when condition false"):
+            raise SystemExit(f"{name}: expected skip_when_false, got {got!r}")
+    elif want == "absent":
+        if got is not None:
+            raise SystemExit(f"{name}: expected absent, got {got!r}")
+    else:
+        raise SystemExit(f"unknown expectation {item}")
+PY
+}
+
+bc2_cat_debug_only() {
+    local debug=$1
+    local expected=$2
+    local forbidden=$3
+    local headers
+    headers=$(grep '^── Rule:' "$debug" || true)
+    if [ "$headers" != "── Rule: $expected ──" ]; then
+        cat "$debug" >&2
+        fail "BC2-A2 debug expected only instance $expected, got: $headers"
+    fi
+    if [ -n "$forbidden" ] && grep -qF -- "$forbidden" "$debug"; then
+        cat "$debug" >&2
+        fail "BC2-A2 debug unexpectedly mentions $forbidden"
+    fi
+}
+
+bc2_cat_expect_file() {
+    local got=$1
+    local want=$2
+    local label=$3
+    [ -f "$got" ] || fail "BC2-A2 $label: missing output $got"
+    if ! cmp -s "$got" "$want"; then
+        { echo "--- got ---"; cat "$got"; echo "--- want ---"; cat "$want"; } >&2
+        fail "BC2-A2 $label output mismatch"
+    fi
+}
+
+# 1. SE S1 direct + declared sibling S1_extra direct files: the engine creates
+#    cat_fastq_r1_S1 from the greedy prefix match, but the shell must select
+#    S1's own direct R1 only; no cat_fastq instance exists for S1_extra.
+CAT_SB="$TMPDIR_TEST/bc2-cat-se-direct-sb"
+bc2_cat_sandbox "$CAT_SB"
+printf '@S1_R1\n' > "$CAT_SB/raw/S1_R1.fastq.gz"
+printf '@S1_extra_R1\n' > "$CAT_SB/raw/S1_extra_R1.fastq.gz"
+printf '@S1_extra_R2\n' > "$CAT_SB/raw/S1_extra_R2.fastq.gz"
+bc2_sibling_variant .phase3-bc2-cat-se-direct.oxoflow "$TMPDIR_TEST/bc2-sibling-se.tsv" \
+    true "$CAT_SB/raw" "$CAT_SB/results"
+if ! "$OXO" dry-run .phase3-bc2-cat-se-direct.oxoflow \
+        > "$TMPDIR_TEST/bc2-cat-se-direct.plan" 2>&1; then
+    cat "$TMPDIR_TEST/bc2-cat-se-direct.plan" >&2
+    fail "BC2-A2 SE sibling-direct dry-run failed"
+fi
+bc2_cat_plan_check "$TMPDIR_TEST/bc2-cat-se-direct.plan" \
+    cat_fastq_r1_S1=run cat_fastq_r1_S1_extra=absent \
+    cat_fastq_r2_S1=skip_when_false cat_fastq_r2_S1_extra=absent \
+    trimgalore_se_cohort_S1=run
+"$OXO" debug .phase3-bc2-cat-se-direct.oxoflow -r cat_fastq_r1 \
+    > "$TMPDIR_TEST/bc2-cat-se-direct.debug" 2>&1 \
+    || { cat "$TMPDIR_TEST/bc2-cat-se-direct.debug" >&2; fail "BC2-A2 SE sibling-direct debug failed"; }
+bc2_cat_debug_only "$TMPDIR_TEST/bc2-cat-se-direct.debug" \
+    cat_fastq_r1_S1 cat_fastq_r1_S1_extra
+expanded_instance cat_fastq_r1 cat_fastq_r1_S1 .phase3-bc2-cat-se-direct.oxoflow \
+    "$TMPDIR_TEST/bc2-cat-se-direct-r1.sh"
+grep -qF "export OXO_CFG_SAMPLES_LIST='S1,S1_extra'" "$TMPDIR_TEST/bc2-cat-se-direct-r1.sh" \
+    || fail "BC2-A2 SE sibling-direct shell lacks the declared samples list"
+grep -qF 'if [ "$rest" = "S1" ]; then' "$TMPDIR_TEST/bc2-cat-se-direct-r1.sh" \
+    || fail "BC2-A2 SE sibling-direct shell lacks the direct S1 ownership branch"
+grep -qF 'if [ "$skip_direct" = true ]; then' "$TMPDIR_TEST/bc2-cat-se-direct-r1.sh" \
+    || fail "BC2-A2 SE sibling-direct shell lacks the declared-sibling exclusion branch"
+bc2_run_in_sb "$CAT_SB" "$TMPDIR_TEST/bc2-cat-se-direct-r1.sh" \
+    "$TMPDIR_TEST/bc2-cat-se-direct-r1.log" \
+    || { cat "$TMPDIR_TEST/bc2-cat-se-direct-r1.log" >&2; fail "BC2-A2 SE sibling-direct cat_fastq_r1 shell failed"; }
+printf '@S1_R1\n' > "$TMPDIR_TEST/bc2-cat-want-se-r1"
+bc2_cat_expect_file "$CAT_SB/results/fastq/S1_R1.fastq.gz" \
+    "$TMPDIR_TEST/bc2-cat-want-se-r1" "SE sibling-direct S1_R1"
+[ ! -e "$CAT_SB/results/fastq/S1_extra_R1.fastq.gz" ] \
+    || fail "BC2-A2 SE sibling-direct unexpectedly produced a sibling output"
+
+# 2. PE S1 direct + declared sibling S1_extra direct files: both cat_fastq
+#    instances are keyed S1 by the engine; both must select S1's own mates and
+#    no S1_extra cat_fastq instance may exist.
+CAT_SB="$TMPDIR_TEST/bc2-cat-pe-direct-sb"
+bc2_cat_sandbox "$CAT_SB"
+printf '@S1_R1\n' > "$CAT_SB/raw/S1_R1.fastq.gz"
+printf '@S1_R2\n' > "$CAT_SB/raw/S1_R2.fastq.gz"
+printf '@S1_extra_R1\n' > "$CAT_SB/raw/S1_extra_R1.fastq.gz"
+printf '@S1_extra_R2\n' > "$CAT_SB/raw/S1_extra_R2.fastq.gz"
+bc2_sibling_variant .phase3-bc2-cat-pe-direct.oxoflow "$TMPDIR_TEST/bc2-sibling-pe.tsv" \
+    false "$CAT_SB/raw" "$CAT_SB/results"
+if ! "$OXO" dry-run .phase3-bc2-cat-pe-direct.oxoflow \
+        > "$TMPDIR_TEST/bc2-cat-pe-direct.plan" 2>&1; then
+    cat "$TMPDIR_TEST/bc2-cat-pe-direct.plan" >&2
+    fail "BC2-A2 PE sibling-direct dry-run failed"
+fi
+bc2_cat_plan_check "$TMPDIR_TEST/bc2-cat-pe-direct.plan" \
+    cat_fastq_r1_S1=run cat_fastq_r2_S1=run \
+    cat_fastq_r1_S1_extra=absent cat_fastq_r2_S1_extra=absent \
+    trimgalore_cohort_S1=run trimgalore_cohort_S1_extra=run
+"$OXO" debug .phase3-bc2-cat-pe-direct.oxoflow -r cat_fastq_r1 \
+    > "$TMPDIR_TEST/bc2-cat-pe-direct-r1.debug" 2>&1 \
+    || { cat "$TMPDIR_TEST/bc2-cat-pe-direct-r1.debug" >&2; fail "BC2-A2 PE sibling-direct r1 debug failed"; }
+bc2_cat_debug_only "$TMPDIR_TEST/bc2-cat-pe-direct-r1.debug" \
+    cat_fastq_r1_S1 cat_fastq_r1_S1_extra
+"$OXO" debug .phase3-bc2-cat-pe-direct.oxoflow -r cat_fastq_r2 \
+    > "$TMPDIR_TEST/bc2-cat-pe-direct-r2.debug" 2>&1 \
+    || { cat "$TMPDIR_TEST/bc2-cat-pe-direct-r2.debug" >&2; fail "BC2-A2 PE sibling-direct r2 debug failed"; }
+bc2_cat_debug_only "$TMPDIR_TEST/bc2-cat-pe-direct-r2.debug" \
+    cat_fastq_r2_S1 cat_fastq_r2_S1_extra
+expanded_instance cat_fastq_r1 cat_fastq_r1_S1 .phase3-bc2-cat-pe-direct.oxoflow \
+    "$TMPDIR_TEST/bc2-cat-pe-direct-r1.sh"
+expanded_instance cat_fastq_r2 cat_fastq_r2_S1 .phase3-bc2-cat-pe-direct.oxoflow \
+    "$TMPDIR_TEST/bc2-cat-pe-direct-r2.sh"
+bc2_run_in_sb "$CAT_SB" "$TMPDIR_TEST/bc2-cat-pe-direct-r1.sh" \
+    "$TMPDIR_TEST/bc2-cat-pe-direct-r1.log" \
+    || { cat "$TMPDIR_TEST/bc2-cat-pe-direct-r1.log" >&2; fail "BC2-A2 PE sibling-direct cat_fastq_r1 shell failed"; }
+bc2_run_in_sb "$CAT_SB" "$TMPDIR_TEST/bc2-cat-pe-direct-r2.sh" \
+    "$TMPDIR_TEST/bc2-cat-pe-direct-r2.log" \
+    || { cat "$TMPDIR_TEST/bc2-cat-pe-direct-r2.log" >&2; fail "BC2-A2 PE sibling-direct cat_fastq_r2 shell failed"; }
+printf '@S1_R1\n' > "$TMPDIR_TEST/bc2-cat-want-pe-r1"
+printf '@S1_R2\n' > "$TMPDIR_TEST/bc2-cat-want-pe-r2"
+bc2_cat_expect_file "$CAT_SB/results/fastq/S1_R1.fastq.gz" \
+    "$TMPDIR_TEST/bc2-cat-want-pe-r1" "PE sibling-direct S1_R1"
+bc2_cat_expect_file "$CAT_SB/results/fastq/S1_R2.fastq.gz" \
+    "$TMPDIR_TEST/bc2-cat-want-pe-r2" "PE sibling-direct S1_R2"
+[ ! -e "$CAT_SB/results/fastq/S1_extra_R1.fastq.gz" ] \
+    || fail "BC2-A2 PE sibling-direct unexpectedly produced a sibling R1 output"
+[ ! -e "$CAT_SB/results/fastq/S1_extra_R2.fastq.gz" ] \
+    || fail "BC2-A2 PE sibling-direct unexpectedly produced a sibling R2 output"
+
+# 3. PE S1 direct + declared sibling S1_extra unit-named files: S1 has no
+#    cat_fastq instance (its direct files are pass-through), while S1_extra's
+#    unit instance concatenates only the sibling's unit files.
+CAT_SB="$TMPDIR_TEST/bc2-cat-pe-unit-sb"
+bc2_cat_sandbox "$CAT_SB"
+printf '@S1_R1\n' > "$CAT_SB/raw/S1_R1.fastq.gz"
+printf '@S1_R2\n' > "$CAT_SB/raw/S1_R2.fastq.gz"
+printf '@S1_extra_L001_R1\n' > "$CAT_SB/raw/S1_extra_L001_R1.fastq.gz"
+printf '@S1_extra_L001_R2\n' > "$CAT_SB/raw/S1_extra_L001_R2.fastq.gz"
+bc2_sibling_variant .phase3-bc2-cat-pe-unit.oxoflow "$TMPDIR_TEST/bc2-sibling-pe.tsv" \
+    false "$CAT_SB/raw" "$CAT_SB/results"
+if ! "$OXO" dry-run .phase3-bc2-cat-pe-unit.oxoflow \
+        > "$TMPDIR_TEST/bc2-cat-pe-unit.plan" 2>&1; then
+    cat "$TMPDIR_TEST/bc2-cat-pe-unit.plan" >&2
+    fail "BC2-A2 PE sibling-unit dry-run failed"
+fi
+bc2_cat_plan_check "$TMPDIR_TEST/bc2-cat-pe-unit.plan" \
+    cat_fastq_r1_S1=absent cat_fastq_r2_S1=absent \
+    cat_fastq_r1_S1_extra=run cat_fastq_r2_S1_extra=run
+"$OXO" debug .phase3-bc2-cat-pe-unit.oxoflow -r cat_fastq_r1 \
+    > "$TMPDIR_TEST/bc2-cat-pe-unit-r1.debug" 2>&1 \
+    || { cat "$TMPDIR_TEST/bc2-cat-pe-unit-r1.debug" >&2; fail "BC2-A2 PE sibling-unit r1 debug failed"; }
+bc2_cat_debug_only "$TMPDIR_TEST/bc2-cat-pe-unit-r1.debug" cat_fastq_r1_S1_extra ""
+expanded_instance cat_fastq_r1 cat_fastq_r1_S1_extra .phase3-bc2-cat-pe-unit.oxoflow \
+    "$TMPDIR_TEST/bc2-cat-pe-unit-r1.sh"
+expanded_instance cat_fastq_r2 cat_fastq_r2_S1_extra .phase3-bc2-cat-pe-unit.oxoflow \
+    "$TMPDIR_TEST/bc2-cat-pe-unit-r2.sh"
+bc2_run_in_sb "$CAT_SB" "$TMPDIR_TEST/bc2-cat-pe-unit-r1.sh" \
+    "$TMPDIR_TEST/bc2-cat-pe-unit-r1.log" \
+    || { cat "$TMPDIR_TEST/bc2-cat-pe-unit-r1.log" >&2; fail "BC2-A2 PE sibling-unit cat_fastq_r1 shell failed"; }
+bc2_run_in_sb "$CAT_SB" "$TMPDIR_TEST/bc2-cat-pe-unit-r2.sh" \
+    "$TMPDIR_TEST/bc2-cat-pe-unit-r2.log" \
+    || { cat "$TMPDIR_TEST/bc2-cat-pe-unit-r2.log" >&2; fail "BC2-A2 PE sibling-unit cat_fastq_r2 shell failed"; }
+printf '@S1_extra_L001_R1\n' > "$TMPDIR_TEST/bc2-cat-want-unit-r1"
+printf '@S1_extra_L001_R2\n' > "$TMPDIR_TEST/bc2-cat-want-unit-r2"
+bc2_cat_expect_file "$CAT_SB/results/fastq/S1_extra_R1.fastq.gz" \
+    "$TMPDIR_TEST/bc2-cat-want-unit-r1" "PE sibling-unit S1_extra_R1"
+bc2_cat_expect_file "$CAT_SB/results/fastq/S1_extra_R2.fastq.gz" \
+    "$TMPDIR_TEST/bc2-cat-want-unit-r2" "PE sibling-unit S1_extra_R2"
+[ ! -e "$CAT_SB/results/fastq/S1_R1.fastq.gz" ] \
+    || fail "BC2-A2 PE sibling-unit unexpectedly produced an S1 cat_fastq output"
+
+# 4. PE mixed direct/unit files for one sample concatenate deterministically in
+#    sorted glob order (the guard rejects this ambiguous naming at runtime).
+CAT_SB="$TMPDIR_TEST/bc2-cat-mixed-sb"
+bc2_cat_sandbox "$CAT_SB"
+printf '@S1_L001_R1\n' > "$CAT_SB/raw/S1_L001_R1.fastq.gz"
+printf '@S1_L001_R2\n' > "$CAT_SB/raw/S1_L001_R2.fastq.gz"
+printf '@S1_R1\n' > "$CAT_SB/raw/S1_R1.fastq.gz"
+printf '@S1_R2\n' > "$CAT_SB/raw/S1_R2.fastq.gz"
+bc2_sibling_variant .phase3-bc2-cat-mixed.oxoflow "$TMPDIR_TEST/bc2-sibling-pe.tsv" \
+    false "$CAT_SB/raw" "$CAT_SB/results"
+if ! "$OXO" dry-run .phase3-bc2-cat-mixed.oxoflow \
+        > "$TMPDIR_TEST/bc2-cat-mixed.plan" 2>&1; then
+    cat "$TMPDIR_TEST/bc2-cat-mixed.plan" >&2
+    fail "BC2-A2 mixed direct/unit dry-run failed"
+fi
+bc2_cat_plan_check "$TMPDIR_TEST/bc2-cat-mixed.plan" \
+    cat_fastq_r1_S1=run cat_fastq_r2_S1=run \
+    cat_fastq_r1_S1_extra=absent cat_fastq_r2_S1_extra=absent
+expanded_instance cat_fastq_r1 cat_fastq_r1_S1 .phase3-bc2-cat-mixed.oxoflow \
+    "$TMPDIR_TEST/bc2-cat-mixed-r1.sh"
+expanded_instance cat_fastq_r2 cat_fastq_r2_S1 .phase3-bc2-cat-mixed.oxoflow \
+    "$TMPDIR_TEST/bc2-cat-mixed-r2.sh"
+bc2_run_in_sb "$CAT_SB" "$TMPDIR_TEST/bc2-cat-mixed-r1.sh" \
+    "$TMPDIR_TEST/bc2-cat-mixed-r1.log" \
+    || { cat "$TMPDIR_TEST/bc2-cat-mixed-r1.log" >&2; fail "BC2-A2 mixed cat_fastq_r1 shell failed"; }
+bc2_run_in_sb "$CAT_SB" "$TMPDIR_TEST/bc2-cat-mixed-r2.sh" \
+    "$TMPDIR_TEST/bc2-cat-mixed-r2.log" \
+    || { cat "$TMPDIR_TEST/bc2-cat-mixed-r2.log" >&2; fail "BC2-A2 mixed cat_fastq_r2 shell failed"; }
+printf '@S1_L001_R1\n@S1_R1\n' > "$TMPDIR_TEST/bc2-cat-want-mixed-r1"
+printf '@S1_L001_R2\n@S1_R2\n' > "$TMPDIR_TEST/bc2-cat-want-mixed-r2"
+bc2_cat_expect_file "$CAT_SB/results/fastq/S1_R1.fastq.gz" \
+    "$TMPDIR_TEST/bc2-cat-want-mixed-r1" "mixed direct/unit S1_R1"
+bc2_cat_expect_file "$CAT_SB/results/fastq/S1_R2.fastq.gz" \
+    "$TMPDIR_TEST/bc2-cat-want-mixed-r2" "mixed direct/unit S1_R2"
+
+# 5. Mutations prove the output tests catch the old sibling-leak bug and a
+#    dropped direct-read branch; both mutant runs carry the mutant label.
+cp .phase3-bc2-cat-pe-direct.oxoflow .phase3-bc2-cat-mut-sibling.oxoflow
+python3 - .phase3-bc2-cat-mut-sibling.oxoflow <<'PY'
+import sys
+
+path = sys.argv[1]
+text = open(path, encoding="utf-8").read()
+old = 'if [ "$skip_direct" = true ]; then'
+if text.count(old) != 2:
+    raise SystemExit(f"cat_fastq sibling mutation target count={text.count(old)}")
+open(path, "w", encoding="utf-8").write(text.replace(old, "if false; then"))
+PY
+expanded_instance cat_fastq_r1 cat_fastq_r1_S1 .phase3-bc2-cat-mut-sibling.oxoflow \
+    "$TMPDIR_TEST/bc2-cat-mut-sibling-r1.sh"
+CAT_SB="$TMPDIR_TEST/bc2-cat-pe-direct-sb"
+bc2_run_in_sb "$CAT_SB" "$TMPDIR_TEST/bc2-cat-mut-sibling-r1.sh" \
+    "$TMPDIR_TEST/bc2-cat-mut-sibling-r1.log" OXO_EVIDENCE_LABEL=mutant \
+    || { cat "$TMPDIR_TEST/bc2-cat-mut-sibling-r1.log" >&2; fail "BC2-A2 mutated cat_fastq_r1 shell failed"; }
+grep -qFx '@S1_extra_R1' "$CAT_SB/results/fastq/S1_R1.fastq.gz" \
+    || fail "BC2-A2 cat_fastq sibling mutation did not reproduce sibling read leakage"
+
+cp .phase3-bc2-cat-mixed.oxoflow .phase3-bc2-cat-mut-mixed.oxoflow
+python3 - .phase3-bc2-cat-mut-mixed.oxoflow <<'PY'
+import sys
+
+path = sys.argv[1]
+text = open(path, encoding="utf-8").read()
+old = 'if [ "$rest" = "{sample}" ]; then'
+if text.count(old) != 2:
+    raise SystemExit(f"cat_fastq direct mutation target count={text.count(old)}")
+open(path, "w", encoding="utf-8").write(text.replace(old, "if false; then"))
+PY
+expanded_instance cat_fastq_r1 cat_fastq_r1_S1 .phase3-bc2-cat-mut-mixed.oxoflow \
+    "$TMPDIR_TEST/bc2-cat-mut-mixed-r1.sh"
+expanded_instance cat_fastq_r2 cat_fastq_r2_S1 .phase3-bc2-cat-mut-mixed.oxoflow \
+    "$TMPDIR_TEST/bc2-cat-mut-mixed-r2.sh"
+CAT_SB="$TMPDIR_TEST/bc2-cat-mixed-sb"
+bc2_run_in_sb "$CAT_SB" "$TMPDIR_TEST/bc2-cat-mut-mixed-r1.sh" \
+    "$TMPDIR_TEST/bc2-cat-mut-mixed-r1.log" OXO_EVIDENCE_LABEL=mutant \
+    || { cat "$TMPDIR_TEST/bc2-cat-mut-mixed-r1.log" >&2; fail "BC2-A2 mutated mixed cat_fastq_r1 shell failed"; }
+bc2_run_in_sb "$CAT_SB" "$TMPDIR_TEST/bc2-cat-mut-mixed-r2.sh" \
+    "$TMPDIR_TEST/bc2-cat-mut-mixed-r2.log" OXO_EVIDENCE_LABEL=mutant \
+    || { cat "$TMPDIR_TEST/bc2-cat-mut-mixed-r2.log" >&2; fail "BC2-A2 mutated mixed cat_fastq_r2 shell failed"; }
+printf '@S1_L001_R1\n' > "$TMPDIR_TEST/bc2-cat-want-mut-mixed-r1"
+printf '@S1_L001_R2\n' > "$TMPDIR_TEST/bc2-cat-want-mut-mixed-r2"
+bc2_cat_expect_file "$CAT_SB/results/fastq/S1_R1.fastq.gz" \
+    "$TMPDIR_TEST/bc2-cat-want-mut-mixed-r1" "mutated mixed S1_R1 (direct dropped)"
+bc2_cat_expect_file "$CAT_SB/results/fastq/S1_R2.fastq.gz" \
+    "$TMPDIR_TEST/bc2-cat-want-mut-mixed-r2" "mutated mixed S1_R2 (direct dropped)"
 
 # ---------------------------------------------------------------------------
 echo "==> BC2-B inventory drift checker mutations"
@@ -1029,6 +1384,64 @@ printf 'executed\tendedness_guard\tnot_a_rule_instance\ttest/run.sh\tproduction\
     >> "$BC2_INV_EVID"
 bc2_inv_expect_fail evidence_unknown_instance \
     "endedness_guard: evidence instance 'not_a_rule_instance' does not match any rule instance name"
+
+# 11b-2. A fake suffix under a real rule prefix must be rejected even when the
+#        evidence log, inventory instance list and summary count agree.
+bc2_inv_reset
+python3 - "$BC2_INV_EVID" "$BC2_INV_SB/inventory.json" <<'PY'
+import json
+import sys
+
+evid, inv_path = sys.argv[1:]
+with open(evid, "a", encoding="utf-8") as fh:
+    fh.write("executed\tbismark_align\tbismark_align_cohort_FAKE\ttest/run.sh\tproduction\n")
+inv = json.load(open(inv_path, encoding="utf-8"))
+rule = inv["rules"]["bismark_align"]
+if "bismark_align_cohort_FAKE" in rule["evidence"]["instances"]:
+    raise SystemExit("fake evidence instance already present")
+rule["evidence"]["instances"] = sorted(
+    rule["evidence"]["instances"] + ["bismark_align_cohort_FAKE"]
+)
+inv["summary"]["executed_shell_instances"] += 1
+with open(inv_path, "w", encoding="utf-8") as fh:
+    json.dump(inv, fh, indent=2)
+    fh.write("\n")
+PY
+bc2_inv_expect_fail evidence_fake_suffix \
+    "bismark_align: evidence instance 'bismark_align_cohort_FAKE' is not a declared instance of rule 'bismark_align'"
+
+# 11b-3. The same fake-suffix check applies to singleton rules.
+bc2_inv_reset
+python3 - "$BC2_INV_EVID" "$BC2_INV_SB/inventory.json" <<'PY'
+import json
+import sys
+
+evid, inv_path = sys.argv[1:]
+with open(evid, "a", encoding="utf-8") as fh:
+    fh.write("executed\tconfig_guard\tconfig_guard_FAKE\ttest/run.sh\tproduction\n")
+inv = json.load(open(inv_path, encoding="utf-8"))
+rule = inv["rules"]["config_guard"]
+rule["evidence"]["instances"] = sorted(rule["evidence"]["instances"] + ["config_guard_FAKE"])
+inv["summary"]["executed_shell_instances"] += 1
+with open(inv_path, "w", encoding="utf-8") as fh:
+    json.dump(inv, fh, indent=2)
+    fh.write("\n")
+PY
+bc2_inv_expect_fail evidence_fake_singleton \
+    "config_guard: evidence instance 'config_guard_FAKE' is not a declared instance of rule 'config_guard'"
+
+# 11b-4. Inventory known_sample_names drift is rejected.
+bc2_inv_reset
+python3 - "$BC2_INV_SB/inventory.json" <<'PY'
+import json
+import sys
+
+path = sys.argv[1]
+inv = json.load(open(path, encoding="utf-8"))
+inv["known_sample_names"].append("FAKE_SAMPLE")
+json.dump(inv, open(path, "w", encoding="utf-8"), indent=2)
+PY
+bc2_inv_expect_fail known_sample_names_drift 'known_sample_names drift'
 
 # 11c. mutant-labeled evidence is recorded but excluded; the same line with a
 #      production label is counted and rejected.
