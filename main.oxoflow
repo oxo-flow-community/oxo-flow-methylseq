@@ -60,10 +60,15 @@
 #   (default flag values are reproduced with bash conditionals driven by the
 #   same [config] keys the upstream `params.*` expose).
 # - Upstream process labels (cpus/memory/time) are baked into [rules.resources].
-# - Single-end reads are ported (upstream samplesheet `single_end` column):
+# - Single-end reads are ported (upstream derives per-row single_end from the
+#   samplesheet row's missing fastq_2, not from a dedicated column):
 #   per-sample endedness comes from the engine's metadata binding
-#   ([workflow] metadata_file + {meta.endedness}), gated on
-#   config.single_end_mode. Off by default — every sample stays paired-end.
+#   ([workflow] metadata_file points at metadata/samples.tsv, with
+#   {meta.endedness} bound to its `endedness` column),
+#   with a schema-validated PE/SE enum and endedness_guard failing closed on
+#   missing rows or read/metadata mismatches. config.single_end_mode still
+#   gates the SE chain (false by default, so the shipped PE rows stay on the
+#   paired-end path).
 # - CAT_FASTQ is ported (section 2) via the engine's input_groups primitive:
 #   samples with >1 fastq pair (unit-named raw files) are concatenated into
 #   one pair before QC/trimming; single-pair samples pass through unchanged.
@@ -142,12 +147,25 @@ name = "oxo-flow-methylseq"
 version = "1.1.1"
 description = "Bisulfite/TAPS methylation analysis: FastQC, TrimGalore, alignment (bismark/bismark_hisat/bwameth/bwamem/bwamem3, incl. Bismark 5-Base/TAPS), deduplication (deduplicate_bismark/Picard/dupblaster+mako), methylation calls (bismark/methyldackel/rastair/rastair2), QC (qualimap/preseq), targeted-sequencing metrics, MultiQC"
 author = "oxo-flow-community"
-# Single-end reads (upstream samplesheet `single_end` column): uncomment and
-# set config.single_end_mode = true to route each sample by its row in
-# metadata/samples.tsv (the `endedness` column, SE or PE). The sheet is a
-# lookup only — it does not define the sample set. Requires oxo-flow >= 0.17.0
-# (the {meta.*} binding).
-# metadata_file = "metadata/samples.tsv"
+# Single-end reads (upstream derives single_end per samplesheet row from an
+# absent fastq_2): every sample is
+# looked up in metadata/samples.tsv (the `endedness` column, SE or PE) and
+# `endedness_guard` fails closed when the sheet is missing/invalid or disagrees
+# with the reads. The sheet is a lookup only — it does not define the sample
+# set. Setting config.single_end_mode = true routes SE rows to the single-end
+# chain; paired-end rows always use the paired-end chain. Requires oxo-flow >=
+# 0.17.0 for the {meta.*} binding; the schema block validates the column and
+# enum at load time (oxo-flow >= 0.32.0).
+metadata_file = "metadata/samples.tsv"
+
+[workflow.metadata_schema]
+id_column = "sample"
+required_columns = ["endedness"]
+coverage = "off"
+
+[[workflow.metadata_schema.columns]]
+name = "endedness"
+enum = ["PE", "SE"]
 
 [config]
 # Reference genome (upstream: --fasta). Uncompressed FASTA (a .gz FASTA is
@@ -252,18 +270,20 @@ skip_multiqc = false
 # only when every sample has a single pair: multi-pair samples would then
 # lack the merged reads the downstream rules consume.
 cat_fastq = true
-# Single-end reads (upstream: the samplesheet `single_end` column, absent
-# fastq_2 -> single_end). Off by default (all samples paired-end, the
-# byte-identical default). Set to true AND uncomment [workflow]
-# metadata_file to route samples per-row: metadata/samples.tsv lists each
-# sample's `endedness` (SE or PE); a sample without a row — or with no
-# metadata_file at all — stays paired-end. The SE branches are separate
-# gated rules mirroring the upstream per-sample routing (bismark chain:
-# fastqc_se -> trimgalore_se -> bismark_align_se -> bismark_deduplicate_se
-# -> bismark_methylationextractor_se -> bismark_report_se; the bwameth/
-# bwamem aligners take the trimmed single read directly). Requires
-# oxo-flow >= 0.17.0: on older engines `{meta.*}` is inert, so the SE rules
-# stay closed while this key is false.
+# Single-end reads (upstream derives single_end per samplesheet row from an
+# absent fastq_2). metadata/samples.tsv is active by default (schema
+# validated PE/SE enum) and every sample is looked up there; endedness_guard
+# fails closed when a row is missing/invalid or disagrees with the reads.
+# config.single_end_mode stays false by default, so the shipped paired-end
+# rows use the byte-identical paired-end path; set it to true to route SE
+# rows through the single-end chain. metadata/samples.tsv is a lookup only
+# (it does not define the sample set). The SE branches are separate gated
+# rules mirroring upstream's per-sample routing (bismark chain: fastqc_se ->
+# trimgalore_se -> bismark_align_se -> bismark_deduplicate_se ->
+# bismark_methylationextractor_se -> bismark_report_se; the bwameth/bwamem
+# aligners take the trimmed single read directly). Requires oxo-flow >=
+# 0.17.0: on older engines `{meta.*}` is inert, so the SE rules stay closed
+# while this key is false and endedness_guard cannot read the sheet.
 single_end_mode = false
 # Library presets (upstream params with the same defaults). --slamseq was
 # removed in upstream 5.0.0 (Bismark 3.x has no SLAM-seq mode); the port
@@ -437,6 +457,196 @@ name = "cohort"
 samples = ["S1", "S2"]
 
 # ---------------------------------------------------------------------------
+# Per-sample endedness guard
+# ---------------------------------------------------------------------------
+# Upstream derives single_end per row from the samplesheet (no fastq_2),
+# rejects mixed single-end/paired-end datatypes across runs of one sample,
+# and rejects SE with Bismark 5-Base/TAPS. oxo-flow needs the endedness at
+# plan time from metadata/samples.tsv, so this rule verifies the sheet against
+# the reads before any expensive rule (config_guard depends on it):
+# - raw files are assigned to samples with the same exact ownership rules as
+#   cat_fastq_r1/r2: direct <sample>_R1.fastq.gz files belong to the declared
+#   sample of that exact name, remaining files use the exact greedy group-key
+#   parser, so a sibling sample sharing a name prefix (S1 vs S1_extra) never
+#   contributes reads to this sample;
+# - every R1 unit must have a matching R2 unit and vice versa for PE rows
+#   (partial multi-unit pairs fail closed, matching upstream's mixed-datatype
+#   rejection);
+# - SE rows must have R1, no R2 unit, and config.single_end_mode = true;
+# - every row must carry a valid SE/PE value. Any mismatch fails closed.
+[[rules]]
+name = "endedness_guard"
+description = "Fail closed when a sample's metadata endedness is missing, invalid, or disagrees with the reads"
+when = "true"
+input = []
+output = []
+depends_on = []
+shell = """
+set -euo pipefail
+smp="{sample}"
+endedness="{meta.endedness}"
+raw_dir="${OXO_CFG_RAW_DIR}"
+single_end_mode="${OXO_CFG_SINGLE_END_MODE}"
+samples_list="${OXO_CFG_SAMPLES_LIST:-}"
+case "$endedness" in
+    SE|PE) ;;
+    *) echo "error: endedness_guard: sample '$smp' has endedness '$endedness' in the metadata sheet; expected SE or PE" >&2; exit 1 ;;
+esac
+case "$raw_dir" in
+    /*) raw_abs="$raw_dir" ;;
+    *)  raw_abs="$PWD/$raw_dir" ;;
+esac
+samples=()
+if [ -n "$samples_list" ]; then
+    IFS=',' read -r -a samples <<< "$samples_list"
+fi
+r1_units=()
+r2_units=()
+# Assign each raw file to its owning sample with the same ownership rules
+# enforced by cat_fastq_r1/r2: direct single-pair names <sample>_R{1,2}.fastq.gz
+# belong to the declared sample of that exact name (declared siblings win
+# direct matches, so S1_extra_R1.fastq.gz belongs to S1_extra and is not S1's
+# unit "extra"), and remaining files use the exact greedy input_groups group
+# key parser. cat_fastq_r1/r2 use the same filter and also include the
+# sample's own direct file, so concatenated outputs contain only this
+# sample's reads. LC_ALL=C matches glob order only.
+LC_ALL=C
+for f in "$raw_abs/"*"_R1.fastq.gz" "$raw_abs/"*"_R2.fastq.gz"; do
+    [ -f "$f" ] || continue
+    base=$(basename "$f")
+    case "$base" in
+        *[[:space:]]*) continue ;;
+        *_R1.fastq.gz) mate=R1; rest=${base%_R1.fastq.gz} ;;
+        *_R2.fastq.gz) mate=R2; rest=${base%_R2.fastq.gz} ;;
+        *) continue ;;
+    esac
+    owner=""
+    unit=""
+    if [ "$rest" = "$smp" ]; then
+        owner="$smp"
+    else
+        if [ "${#samples[@]}" -gt 0 ]; then
+            for s in "${samples[@]}"; do
+                if [ -n "$s" ] && [ "$rest" = "$s" ]; then
+                    owner="$s"
+                    break
+                fi
+            done
+        fi
+        if [ -z "$owner" ]; then
+            stem=${rest%?}
+            group=${stem%_*}
+            [ -n "$group" ] && [ "$group" != "$stem" ] || continue
+            offset=$(( ${#group} + 1 ))
+            unit=${rest:$offset}
+            [ -n "$unit" ] || continue
+            owner="$group"
+        fi
+    fi
+    if [ "$owner" != "$smp" ]; then
+        continue
+    fi
+    if [ "$mate" = "R1" ]; then
+        r1_units+=("$unit")
+    else
+        r2_units+=("$unit")
+    fi
+done
+if [ "${#r1_units[@]}" -eq 0 ]; then
+    echo "error: endedness_guard: sample '$smp' has no R1 reads under $raw_dir" >&2
+    exit 1
+fi
+if [ "$endedness" = "SE" ] && [ "${#r2_units[@]}" -ne 0 ]; then
+    echo "error: endedness_guard: sample '$smp' is marked SE in the metadata sheet but paired-end reads exist under $raw_dir" >&2
+    exit 1
+fi
+if [ "$endedness" = "SE" ] && [ "$single_end_mode" != "true" ]; then
+    echo "error: endedness_guard: sample '$smp' is single-end (endedness=SE) but config.single_end_mode is false" >&2
+    exit 1
+fi
+if [ "$endedness" = "PE" ]; then
+    if [ "${#r1_units[@]}" -gt 0 ]; then
+        for u in "${r1_units[@]}"; do
+            matched=false
+            if [ "${#r2_units[@]}" -gt 0 ]; then
+                for v in "${r2_units[@]}"; do
+                    if [ "$u" = "$v" ]; then matched=true; break; fi
+                done
+            fi
+            if [ "$matched" = false ]; then
+                if [ -n "$u" ]; then
+                    echo "error: endedness_guard: sample '$smp' is marked PE in the metadata sheet but unit '$u' has R1 and no R2 reads under $raw_dir" >&2
+                elif [ "${#r2_units[@]}" -gt 0 ]; then
+                    echo "error: endedness_guard: sample '$smp' is marked PE in the metadata sheet but its direct single-pair R1 reads have no matching R2 reads (other R2 units exist) under $raw_dir" >&2
+                else
+                    echo "error: endedness_guard: sample '$smp' is marked PE in the metadata sheet but no R2 reads exist under $raw_dir" >&2
+                fi
+                exit 1
+            fi
+        done
+    fi
+    if [ "${#r2_units[@]}" -gt 0 ]; then
+        for u in "${r2_units[@]}"; do
+            matched=false
+            if [ "${#r1_units[@]}" -gt 0 ]; then
+                for v in "${r1_units[@]}"; do
+                    if [ "$u" = "$v" ]; then matched=true; break; fi
+                done
+            fi
+            if [ "$matched" = false ]; then
+                if [ -n "$u" ]; then
+                    echo "error: endedness_guard: sample '$smp' is marked PE in the metadata sheet but unit '$u' has R2 and no R1 reads under $raw_dir" >&2
+                elif [ "${#r1_units[@]}" -gt 0 ]; then
+                    echo "error: endedness_guard: sample '$smp' is marked PE in the metadata sheet but its direct single-pair R2 reads have no matching R1 reads (other R1 units exist) under $raw_dir" >&2
+                else
+                    echo "error: endedness_guard: sample '$smp' is marked PE in the metadata sheet but R2 reads exist with no R1 reads under $raw_dir" >&2
+                fi
+                exit 1
+            fi
+        done
+    fi
+fi
+# Direct single-pair names and unit-named reads cannot be mixed for one sample:
+# CAT_FASTQ and the downstream raw-vs-concatenated fallback assume one naming
+# convention per sample, so mixing them would make read selection ambiguous.
+mixed=false
+if [ "${#r1_units[@]}" -gt 0 ]; then
+    has_direct=false
+    has_unit=false
+    for u in "${r1_units[@]}"; do
+        if [ -n "$u" ]; then has_unit=true; else has_direct=true; fi
+    done
+    if [ "$has_direct" = true ] && [ "$has_unit" = true ]; then
+        mixed=true
+    fi
+fi
+if [ "${#r2_units[@]}" -gt 0 ]; then
+    has_direct=false
+    has_unit=false
+    for u in "${r2_units[@]}"; do
+        if [ -n "$u" ]; then has_unit=true; else has_direct=true; fi
+    done
+    if [ "$has_direct" = true ] && [ "$has_unit" = true ]; then
+        mixed=true
+    fi
+fi
+if [ "$mixed" = true ]; then
+    echo "error: endedness_guard: sample '$smp' mixes direct single-pair reads with unit-named reads under $raw_dir; use one naming convention per sample" >&2
+    exit 1
+fi
+"""
+
+[rules.resources]
+threads = 1
+memory = "1G"
+time_limit = "1h"
+
+[rules.envvars]
+OXO_CFG_RAW_DIR = "{config.raw_dir}"
+OXO_CFG_SINGLE_END_MODE = "{config.single_end_mode}"
+OXO_CFG_SAMPLES_LIST = "{config.samples_list}"
+
+# ---------------------------------------------------------------------------
 # 0. Configuration guard (fail fast before any expensive rule)
 # ---------------------------------------------------------------------------
 # Engine 0.35 warns about (but does not reject) undeclared config keys, so
@@ -453,6 +663,7 @@ description = "Fail fast on removed keys, invalid 5.0.0 combinations and the ras
 when = "true"
 input = []
 output = []
+depends_on = ["endedness_guard"]
 shell = """
 set -o pipefail
 failed=false
@@ -1371,7 +1582,7 @@ if [ -d "$src" ]; then
     cp -a "$src"/. refs/Bwamem3Index/
 elif [ -f "$src" ] && [[ "$src" == *.tar.gz ]]; then
     # Upstream strips a single top-level directory
-    if [ $(tar -taf "$src" | grep -o -P '^.*?/' | uniq | wc -l) -eq 1 ]; then
+    if [ $(tar -tzf "$src" | awk -F/ 'NF > 1 { print $1 "/" }' | sort -u | wc -l) -eq 1 ]; then
         tar -C refs/Bwamem3Index --strip-components 1 -xavf "$src"
     else
         tar -C refs/Bwamem3Index -xavf "$src"
@@ -1511,15 +1722,23 @@ case "$raw_dir" in
     *)  raw_abs="$PWD/$raw_dir" ;;
 esac
 inputs=()
-# Reproduce the engine's exact input_groups membership for the declared
-# pattern: raw directory literal, then sample and unit wildcards that are
-# greedy non-whitespace captures, then _<mate>.fastq.gz. The greedy sample
-# capture splits at the rightmost underscore that still has at least one
-# character after it (excluding the suffix), and the instance is keyed by
-# that sample value. A plain <sample>_* glob would also capture files of a
-# longer sample name sharing the prefix (e.g. S1_extra under S1); filter to
-# the exact group key. LC_ALL=C keeps glob order in byte order, matching
-# the engine's path sort regardless of the host locale.
+samples_list="${OXO_CFG_SAMPLES_LIST:-}"
+declared=()
+if [ -n "$samples_list" ]; then
+    IFS=',' read -r -a declared <<< "$samples_list"
+fi
+# Reproduce the engine's input_groups membership for the declared pattern
+# (greedy sample/unit captures split at the rightmost underscore before the
+# final character), plus the direct single-pair convention and the same
+# declared-sample ownership rules as endedness_guard. A file directly named
+# <sample>_R1.fastq.gz belongs to this sample and is included together with
+# its unit-named reads in sorted glob order (mixed direct/unit inputs are
+# deterministic; endedness_guard rejects ambiguous mixed naming). A file named
+# <declared_sibling>_R1.fastq.gz belongs to that declared sibling, even though
+# the greedy pattern would key it as this shorter sample with unit "extra";
+# exclude those so a prefix-sharing sibling never contributes reads. LC_ALL=C
+# keeps glob order in byte order, matching the engine's path sort regardless
+# of the host locale.
 LC_ALL=C
 for f in "$raw_abs/"*"_R1.fastq.gz"; do
     [ -f "$f" ] || continue
@@ -1529,6 +1748,22 @@ for f in "$raw_abs/"*"_R1.fastq.gz"; do
     esac
     rest=${base%_R1.fastq.gz}
     [ "$rest" != "$base" ] || continue
+    if [ "$rest" = "{sample}" ]; then
+        inputs+=("$f")
+        continue
+    fi
+    if [ "${#declared[@]}" -gt 0 ]; then
+        skip_direct=false
+        for s in "${declared[@]}"; do
+            if [ -n "$s" ] && [ "$rest" = "$s" ]; then
+                skip_direct=true
+                break
+            fi
+        done
+        if [ "$skip_direct" = true ]; then
+            continue
+        fi
+    fi
     # Drop the final character, then split at the last underscore before it.
     # That mirrors the greedy sample capture; no underscore or an empty
     # sample prefix means the pattern does not match.
@@ -1567,6 +1802,7 @@ conda = "envs/coreutils.lock.yml"
 [rules.envvars]
 OXO_CFG_OUT_DIR = "{config.out_dir}"
 OXO_CFG_RAW_DIR = "{config.raw_dir}"
+OXO_CFG_SAMPLES_LIST = "{config.samples_list}"
 
 [[rules]]
 name = "cat_fastq_r2"
@@ -1586,15 +1822,15 @@ case "$raw_dir" in
     *)  raw_abs="$PWD/$raw_dir" ;;
 esac
 inputs=()
-# Reproduce the engine's exact input_groups membership for the declared
-# pattern: raw directory literal, then sample and unit wildcards that are
-# greedy non-whitespace captures, then _<mate>.fastq.gz. The greedy sample
-# capture splits at the rightmost underscore that still has at least one
-# character after it (excluding the suffix), and the instance is keyed by
-# that sample value. A plain <sample>_* glob would also capture files of a
-# longer sample name sharing the prefix (e.g. S1_extra under S1); filter to
-# the exact group key. LC_ALL=C keeps glob order in byte order, matching
-# the engine's path sort regardless of the host locale.
+samples_list="${OXO_CFG_SAMPLES_LIST:-}"
+declared=()
+if [ -n "$samples_list" ]; then
+    IFS=',' read -r -a declared <<< "$samples_list"
+fi
+# Same ownership rules as cat_fastq_r1 and endedness_guard: include this
+# sample's direct <sample>_R2.fastq.gz file, exclude files directly owned by
+# declared sibling samples, and keep only exact greedy group-key matches for
+# unit-named reads. LC_ALL=C keeps glob order deterministic.
 LC_ALL=C
 for f in "$raw_abs/"*"_R2.fastq.gz"; do
     [ -f "$f" ] || continue
@@ -1604,6 +1840,22 @@ for f in "$raw_abs/"*"_R2.fastq.gz"; do
     esac
     rest=${base%_R2.fastq.gz}
     [ "$rest" != "$base" ] || continue
+    if [ "$rest" = "{sample}" ]; then
+        inputs+=("$f")
+        continue
+    fi
+    if [ "${#declared[@]}" -gt 0 ]; then
+        skip_direct=false
+        for s in "${declared[@]}"; do
+            if [ -n "$s" ] && [ "$rest" = "$s" ]; then
+                skip_direct=true
+                break
+            fi
+        done
+        if [ "$skip_direct" = true ]; then
+            continue
+        fi
+    fi
     # Drop the final character, then split at the last underscore before it.
     # That mirrors the greedy sample capture; no underscore or an empty
     # sample prefix means the pattern does not match.
@@ -1646,6 +1898,7 @@ conda = "envs/coreutils.lock.yml"
 [rules.envvars]
 OXO_CFG_OUT_DIR = "{config.out_dir}"
 OXO_CFG_RAW_DIR = "{config.raw_dir}"
+OXO_CFG_SAMPLES_LIST = "{config.samples_list}"
 
 [[rules]]
 name = "fastqc"

@@ -1,8 +1,10 @@
-# Per-sample endedness lookup for single-end mode (upstream samplesheet
-# `single_end` column). To enable: uncomment [workflow] metadata_file in
-# main.oxoflow, set config.single_end_mode = true, and list your samples
-# here — a sample without a row stays paired-end. The sheet is a lookup
-# only; the sample set comes from the [[sample_groups]] table (or
+# Per-sample endedness lookup (upstream derives single_end per samplesheet row
+# from an absent fastq_2; there is no `single_end` column in the samplesheet).
+# [workflow] metadata_file is active by default and endedness_guard fails
+# closed when a sample has no valid row or the value disagrees with the
+# reads. Set config.single_end_mode = true to route SE rows to the
+# single-end chain; PE rows always use the paired-end chain. The sheet is a
+# lookup only; the sample set comes from the [[sample_groups]] table (or
 # --samples @...).
 sample	endedness
 S1	PE
