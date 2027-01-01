@@ -48,8 +48,11 @@ if ! TMPDIR_TEST=$(mktemp -d "${TMPDIR:-/tmp}/oxo-methylseq-test.XXXXXX"); then
     exit 1
 fi
 # Runtime execution evidence: rendered rule shells append one line here only
-# when the test suite actually executes them to completion. The inventory
-# checker (test/check_branch_coverage.py) compares this log with the committed
+# when the test suite actually executes them to their end (or explicit final
+# exit). The marker records execution, not success; expected-failure and
+# fail-closed probes also contribute evidence while their tests assert the
+# expected pass/fail outcome separately. The inventory checker
+# (test/check_branch_coverage.py) compares this log with the committed
 # test/branch_coverage_inventory.json, so merely rendering or grepping a shell
 # never counts as executed.
 OXO_EVIDENCE_TEST="test/run.sh"
@@ -292,12 +295,16 @@ def shell_quote(v):
 
 def with_evidence_marker(shell, instance, template):
     # Append the runtime marker at the end of the shell body so it is only
-    # reached by a shell that actually ran to completion. Preserve the body's
+    # reached by a shell that actually ran to its end. Preserve the body's
     # exit status: several rules intentionally have no `set -e` and rely on
     # their final command's status, so a bare trailing printf would mask
     # failures. Explicit final `exit 0` / `exit N` statements (e.g.
     # config_guard and the fail-fast error rules) get the marker just before
-    # the exit.
+    # the exit. The marker records that execution reached the end (or the
+    # explicit final exit), not that the rule succeeded: a shell without a
+    # top-level final exit whose last command failed still emits the marker
+    # (the process rc is preserved), and expected-failure/fail-closed probes
+    # rely on this. Tests assert the expected pass/fail outcome separately.
     marker = (
         "printf 'executed\\t%s\\t%s\\t%s\\t%s\\n' "
         f"{shell_quote(template)} {shell_quote(instance)} "

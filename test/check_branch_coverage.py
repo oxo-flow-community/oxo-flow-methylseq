@@ -624,14 +624,19 @@ def parse_evidence(path: str) -> dict[str, dict]:
     """Parse runtime execution evidence written by rendered rule shells.
 
     Production shells write four fields (executed, template, instance,
-    test_file) or five with an explicit label (production by default).
-    Mutation self-tests set OXO_EVIDENCE_LABEL=mutant so their runs are
-    recorded in the log but never counted as production execution evidence.
+    test_file) or five with an explicit label. Only two labels are valid:
+    exact ``production`` (counted as production execution evidence) and
+    ``mutant`` or ``mutant:<detail>`` (recorded in the log but excluded from
+    production evidence; mutation self-tests set OXO_EVIDENCE_LABEL). Any
+    other label (wrong case such as MUTANT, empty, or a typo) is rejected as
+    an error instead of being silently counted as production or excluded.
     """
     observed: dict[str, dict[str, set]] = {}
     if not path or not os.path.exists(path):
         return {}
-    for raw in open(path, encoding="utf-8", errors="replace"):
+    for lineno, raw in enumerate(
+        open(path, encoding="utf-8", errors="replace"), start=1
+    ):
         line = raw.rstrip("\n")
         if not line:
             continue
@@ -640,8 +645,16 @@ def parse_evidence(path: str) -> dict[str, dict]:
             continue
         _, template, instance, test_file = fields[:4]
         label = fields[4] if len(fields) == 5 else "production"
-        if label == "mutant" or label.startswith("mutant:"):
+        if label == "production":
+            pass
+        elif label == "mutant" or label.startswith("mutant:"):
             continue
+        else:
+            raise CheckError(
+                f"evidence log {path}:{lineno}: unsupported evidence label "
+                f"{label!r} for instance {instance!r} "
+                "(allowed: 'production', 'mutant', 'mutant:*')"
+            )
         entry = observed.setdefault(template, {"test_files": set(), "instances": set()})
         entry["test_files"].add(test_file)
         entry["instances"].add(instance)
@@ -1000,8 +1013,9 @@ def build_inventory(model, plan_text, evidence):
         "notes": [
             "when/atoms/default truth table computed from main.oxoflow + metadata/samples.tsv (default cohort samples).",
             "plan_listing is the observed engine dry-run default-plan state (oxo-flow 0.38.1; optional-skip accepted as run boundary on newer engines).",
-            "evidence is compiled from the runtime marker written by rendered shells when the test suite executes them; shells merely rendered and grepped are not counted; mutant-labeled runs are excluded.",
-            "evidence instance names must match the rule's declared shape (singleton rule name, <rule>_<sample> for input_groups, or <rule>_<group>_<sample> for per-sample rules) with group and sample from known_sample_names; arbitrary suffixes after a rule prefix are rejected.",
+            "evidence is compiled from the runtime marker written by rendered shells when the test suite executes them; shells merely rendered and grepped are not counted; mutant-labeled runs are excluded. The marker records that the rendered shell body ran to its end (or reached its explicit final exit), not that the rule succeeded; expected-failure/fail-closed runs therefore also contribute evidence, and tests assert the expected pass/fail outcome separately.",
+            "evidence instance names must match the rule's declared shape (singleton rule name, <rule>_<sample> for input_groups, or <rule>_<group>_<sample> for per-sample rules) with group and sample from known_sample_names; arbitrary suffixes after a rule prefix are rejected. Validation is closed-set shape/sample-set validation, not plan/provenance authentication: a fabricated line with a real rule and known sample in a valid shape (e.g. fastqc_se_cohort_S1) is accepted when the evidence log, inventory instances and summary counts agree.",
+            "evidence lines may carry a fifth label field: exact production is counted, mutant/mutant:* is excluded for audit, and any other label is rejected as an error.",
             "known_sample_names is the closed set of default sample_groups entries, active metadata rows, and deterministic test fixture variant samples (Ctrl, Ctrl_2, S1_extra, tumor, tumor_rep2).",
         ],
         "live_default_run": {

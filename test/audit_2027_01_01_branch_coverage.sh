@@ -1461,6 +1461,37 @@ printf 'executed\tbwamem3_align_unsorted\tbwamem3_align_unsorted\ttest/run.sh\tp
 bc2_inv_expect_fail evidence_production_label \
     'bwamem3_align_unsorted: evidence instances drift'
 
+# 11c-2. label allowlist: mutant:* detail labels stay excluded, while any
+#        other fifth label (wrong case, empty field, typo) is rejected as an
+#        error rather than silently counted as production or excluded.
+bc2_inv_reset
+printf 'executed\tbwamem3_align_unsorted\tbwamem3_align_unsorted\ttest/run.sh\tmutant:guard-off\n' \
+    >> "$BC2_INV_EVID"
+if ! "${BC2_CHECK[@]}" > "$TMPDIR_TEST/bc2-inv-mutant-detail.log" 2>&1; then
+    cat "$TMPDIR_TEST/bc2-inv-mutant-detail.log" >&2
+    fail "BC2-B mutant:<detail>-labeled evidence was counted as production evidence"
+fi
+grep -q '^branch coverage inventory OK:' "$TMPDIR_TEST/bc2-inv-mutant-detail.log" \
+    || fail "BC2-B baseline with mutant:<detail>-labeled evidence did not report OK"
+
+bc2_inv_reset
+printf 'executed\tbwamem3_align_unsorted\tbwamem3_align_unsorted\ttest/run.sh\tMUTANT\n' \
+    >> "$BC2_INV_EVID"
+bc2_inv_expect_fail evidence_label_case \
+    "unsupported evidence label 'MUTANT'"
+
+bc2_inv_reset
+printf 'executed\tbwamem3_align_unsorted\tbwamem3_align_unsorted\ttest/run.sh\t\n' \
+    >> "$BC2_INV_EVID"
+bc2_inv_expect_fail evidence_label_empty \
+    "unsupported evidence label ''"
+
+bc2_inv_reset
+printf 'executed\tbwamem3_align_unsorted\tbwamem3_align_unsorted\ttest/run.sh\tprod\n' \
+    >> "$BC2_INV_EVID"
+bc2_inv_expect_fail evidence_label_typo \
+    "unsupported evidence label 'prod'"
+
 # 12. plan-only checker rejects a plan with a flipped default-eligible rule.
 if ! python3 test/check_branch_coverage.py --root "$BC2_ROOT" \
         --workflow main.oxoflow --plan "$TMPDIR_TEST/default-live.txt" --plan-only \
